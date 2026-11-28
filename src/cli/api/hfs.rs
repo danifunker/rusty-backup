@@ -8,8 +8,7 @@
 use crate::fs::entry::FileEntryTypeDisplay as _;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Subcommand;
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use crate::cli::io::{open_image_ro, open_image_rw};
@@ -481,15 +480,9 @@ pub(crate) fn cmd_put_boot(image: PathBuf, bb_file: PathBuf) -> Result<()> {
             bb.len()
         );
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .read(true)
-        .open(&image)
-        .with_context(|| format!("opening {} for write", image.display()))?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&bb)?;
-    file.flush()?;
-    Ok(())
+    // Through `put --boot`'s writer: it resolves the HFS volume (an APM disk's DDR at byte 0 is
+    // not it), refuses a non-HFS volume and applies the device rules (LCO-021).
+    crate::cli::verbs::put::write_boot_region(&image, None, &bb)
 }
 
 pub(crate) fn cmd_validate(image: PathBuf, partition: Option<u32>) -> Result<()> {

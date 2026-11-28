@@ -231,7 +231,8 @@ pub fn run(args: GetArgs) -> Result<()> {
         let target_root = if base_name.is_empty() {
             args.dst.clone()
         } else {
-            args.dst.join(&base_name)
+            args.dst
+                .join(fs_mac::resource_fork::sanitize_filename(&base_name))
         };
         ensure_dir(&target_root)?;
         let mut stats = ExtractStats::default();
@@ -567,8 +568,10 @@ fn write_bytes_to_host(host_target: &Path, bytes: &[u8], conflict: ConflictMode)
 fn decide_single_host_target(dst: &Path, entry: &FileEntry) -> PathBuf {
     let dst_str = dst.to_string_lossy();
     let trailing_sep = dst_str.ends_with('/') || dst_str.ends_with('\\');
+    // The on-disk name made safe for the host, as the glob and recursive paths do: an HFS `/`
+    // made a subfolder, and on Windows a `:` opened an alternate stream (LFI-009).
     if dst.is_dir() || trailing_sep {
-        dst.join(&entry.name)
+        dst.join(fs_mac::resource_fork::sanitize_filename(&entry.name))
     } else {
         dst.to_path_buf()
     }

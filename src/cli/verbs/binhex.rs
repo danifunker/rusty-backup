@@ -116,8 +116,9 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
         Some(ResourceForkSource::Data(decoded.resource_fork.clone()))
     };
     let options = CreateFileOptions {
-        type_code: Some(type_str.clone()),
-        creator_code: Some(creator_str.clone()),
+        // Text carries only an ASCII code; a high-bit one (`Po\xC4P`) is written raw below (LFI-019).
+        type_code: decoded.type_code.is_ascii().then(|| type_str.clone()),
+        creator_code: decoded.creator_code.is_ascii().then(|| creator_str.clone()),
         resource_fork,
         ..Default::default()
     };
@@ -181,6 +182,8 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
     let fxinfo = [0u8; 16];
     if let Err(e) = fs.set_finder_info(&created, finfo, fxinfo) {
         log_stderr(format!("warning: set_finder_info skipped: {e}"));
+        // The codes at least, from their raw bytes, where the volume keeps them.
+        let _ = fs.set_type_creator_raw(&created, decoded.type_code, decoded.creator_code);
     }
 
     fs.sync_metadata()

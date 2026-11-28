@@ -425,6 +425,18 @@ pub fn run_with_budget(
     }
     // Fills only what nobody set explicitly, so --type / --mode still win.
     preserved.apply_to_options(&mut options);
+    // Contents replace contents: a fork the host file does not bring is not kept, so say so (LFI-014).
+    let old_rsrc = existing
+        .as_ref()
+        .and_then(|e| e.resource_fork_size)
+        .unwrap_or(0);
+    if old_rsrc > 0 && options.resource_fork.is_none() {
+        log_stderr(format!(
+            "Warning: {dst}'s {} resource fork is not carried over; the host file has none \
+             (give a MacBinary / AppleDouble file to keep one)",
+            disk_core::display::format_size(old_rsrc)
+        ));
+    }
 
     let write_through = |fs: &mut dyn disk_core::filesystem::EditableFilesystem,
                          reader: &mut dyn std::io::Read,
@@ -456,7 +468,12 @@ pub fn run_with_budget(
         Ok(())
     };
 
-    if let Some(names) = expand_brace_range(&name) {
+    // A range makes zero-filled files; with a host file (or --literal) `{1..9}` is part of a name (LFI-018).
+    let range = match (args.zero, args.literal) {
+        (Some(_), false) => expand_brace_range(&name),
+        _ => None,
+    };
+    if let Some(names) = range {
         let n = args
             .zero
             .ok_or_else(|| anyhow!("a {{A..B}} destination range needs --zero N"))?;
@@ -654,7 +671,7 @@ fn is_boot_block_target(type_byte: u8, type_string: Option<&str>) -> bool {
 
 /// Shared write side for `--boot` / `--boot-from`: place `bb` (up to 1024
 /// bytes, zero-padded if shorter) at the selected partition's first sector.
-fn write_boot_region(
+pub(crate) fn write_boot_region(
     image: &std::path::Path,
     partition: Option<crate::cli::img_at::PartSelector>,
     bb: &[u8],

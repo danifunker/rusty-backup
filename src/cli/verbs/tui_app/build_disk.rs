@@ -372,16 +372,17 @@ impl BuildDiskState {
             }
             Row::Size => self.act(BuildDiskAction::SetSize(text)),
             Row::Align => self.act(BuildDiskAction::Table(BuildAction::SetAlign(text))),
-            Row::Heads => {
-                if let Ok(h) = text.trim().parse() {
-                    self.act(BuildDiskAction::Table(BuildAction::SetHeads(h)));
+            // A value that does not parse says so; it used to revert with no word (LTS-011).
+            Row::Heads => match text.trim().parse() {
+                Ok(h) => self.act(BuildDiskAction::Table(BuildAction::SetHeads(h))),
+                Err(_) => self.status = Some(format!("Heads must be a whole number, not {text:?}")),
+            },
+            Row::Sectors => match text.trim().parse() {
+                Ok(s) => self.act(BuildDiskAction::Table(BuildAction::SetSectorsPerTrack(s))),
+                Err(_) => {
+                    self.status = Some(format!("Sectors must be a whole number, not {text:?}"))
                 }
-            }
-            Row::Sectors => {
-                if let Ok(s) = text.trim().parse() {
-                    self.act(BuildDiskAction::Table(BuildAction::SetSectorsPerTrack(s)));
-                }
-            }
+            },
             Row::PSize(row) => self.act(BuildDiskAction::Table(BuildAction::SetRowSize {
                 row,
                 text,
@@ -417,13 +418,16 @@ impl BuildDiskState {
                 self.set_opts(r, o);
             }
             Row::Confirm => self.act(BuildDiskAction::SetConfirmText(text)),
-            Row::X68kParts => {
-                if let Ok(n) = text.trim().parse() {
+            Row::X68kParts => match text.trim().parse() {
+                Ok(n) => {
                     let mut p = self.ctl.preset().clone();
                     p.x68k_partitions = n;
                     self.act(BuildDiskAction::SetPreset(p));
                 }
-            }
+                Err(_) => {
+                    self.status = Some(format!("Partitions must be a whole number, not {text:?}"))
+                }
+            },
             Row::SgiLabel => {
                 let mut p = self.ctl.preset().clone();
                 p.sgi_label = text;
@@ -712,6 +716,11 @@ impl App {
             }
             KeyCode::Char('n') | KeyCode::PageDown => {
                 s.act(BuildDiskAction::Next);
+                s.sel = 0;
+            }
+            // Esc steps back like `b`; on the first step it leaves the tab as before (LTS-013).
+            KeyCode::Esc if step != Step::Kind => {
+                s.act(BuildDiskAction::Back);
                 s.sel = 0;
             }
             KeyCode::Char('b') | KeyCode::PageUp => {

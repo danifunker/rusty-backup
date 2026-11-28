@@ -221,7 +221,8 @@ pub fn run(args: LsArgs) -> Result<()> {
         let matches = collect_matches(&mut *fs, &includes, &excludes)?;
         if args.format == OutputFormat::Text {
             for (_, entry, full) in matches {
-                print_entry(&entry, &full, args.owner.then_some(&id_names), args.time);
+                let shown = terminal_safe(&full);
+                print_entry(&entry, &shown, args.owner.then_some(&id_names), args.time);
             }
             return Ok(());
         }
@@ -243,7 +244,7 @@ pub fn run(args: LsArgs) -> Result<()> {
     if args.format == OutputFormat::Text {
         for c in children {
             // A NeXTSTEP / EUC name's raw bytes print as `\xNN` rather than as placeholder glyphs.
-            let shown = disk_core::raw_name::display(&c.name);
+            let shown = terminal_safe(&c.name);
             print_entry(&c, &shown, args.owner.then_some(&id_names), args.time);
         }
         return Ok(());
@@ -418,6 +419,22 @@ pub fn colon_mode(fs: &dyn Filesystem, path: &str) -> bool {
 /// The path is tokenised with [`crate::cli::parse::split_image_path`], so a
 /// literal `/` inside a name can be addressed as `\/` (slash grammar) or by
 /// using `:` separators on HFS / HFS+ (colon grammar). See that function.
+/// A name for the terminal: raw bytes as `\xNN`, and control characters too, so a hostile name
+/// carrying ESC cannot drive the terminal (LFI-022).
+fn terminal_safe(name: &str) -> String {
+    let shown = disk_core::raw_name::display(name);
+    if !shown.chars().any(char::is_control) {
+        return shown.into_owned();
+    }
+    shown
+        .chars()
+        .map(|c| match c.is_control() {
+            true => format!("\\x{:02X}", c as u32),
+            false => c.to_string(),
+        })
+        .collect()
+}
+
 pub fn resolve_path(fs: &mut dyn Filesystem, path: &str) -> Result<disk_core::entry::FileEntry> {
     let colon = colon_mode(fs, path);
     let components = crate::cli::parse::split_image_path(path, colon);
@@ -499,6 +516,12 @@ pub fn resolve_parent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_with_control_bytes_print_escaped() {
+        assert_eq!(terminal_safe("a\u{1b}[2Jb"), "a\\x1B[2Jb");
+        assert_eq!(terminal_safe("plain"), "plain");
+    }
     use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions, EditableFilesystem};
     use fs_mac::hfs::{create_blank_hfs, HfsFilesystem};
     use std::io::Cursor;

@@ -61,6 +61,8 @@ pub(super) enum WriterKey {
 pub(super) struct WriterWindow {
     pub(super) sel: WRow,
     pub(super) image: String,
+    /// The typed file has not been handed to the controller yet.
+    image_edited: bool,
 }
 
 impl Default for WriterWindow {
@@ -68,6 +70,7 @@ impl Default for WriterWindow {
         WriterWindow {
             sel: WRow::Device,
             image: String::new(),
+            image_edited: false,
         }
     }
 }
@@ -204,15 +207,19 @@ impl WriterWindow {
     pub(super) fn key(&mut self, w: &DiskWriteController, code: KeyCode) -> WriterKey {
         let row = self.sel;
         let act = |a: Option<DiskWriteAction>| a.map_or(WriterKey::Done, WriterKey::Act);
+        // A file typed and left without Enter still becomes the target, or Write went to the
+        // device picked before (LTU-014).
+        let leaving = row == WRow::Image && std::mem::take(&mut self.image_edited);
+        let typed = leaving.then(|| self.image_target()).flatten();
         match code {
             KeyCode::Esc => WriterKey::Close,
             KeyCode::Down => {
                 self.step(w, 1);
-                WriterKey::Done
+                act(typed)
             }
             KeyCode::Up | KeyCode::BackTab => {
                 self.step(w, -1);
-                WriterKey::Done
+                act(typed)
             }
             KeyCode::Tab if row == WRow::Image => WriterKey::BrowseImage,
             KeyCode::Enter => match row {
@@ -228,11 +235,13 @@ impl WriterWindow {
             KeyCode::Left | KeyCode::Right => act(Self::change(w, row, code == KeyCode::Right)),
             KeyCode::Backspace if row == WRow::Image => {
                 self.image.pop();
+                self.image_edited = true;
                 WriterKey::Done
             }
             KeyCode::Backspace => act(Self::digit(w, row, None)),
             KeyCode::Char(c) if row == WRow::Image && !c.is_control() => {
                 self.image.push(c);
+                self.image_edited = true;
                 WriterKey::Done
             }
             KeyCode::Char('w') => WriterKey::Write,

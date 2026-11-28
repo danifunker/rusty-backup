@@ -79,7 +79,9 @@ pub fn run(args: Swab16Args) -> Result<()> {
     ));
 
     let mut last_pct: i32 = -1;
+    let swapped = std::cell::Cell::new(0u64);
     let mut progress = |done: u64, total: u64| {
+        swapped.set(done);
         if total == 0 {
             return;
         }
@@ -97,8 +99,15 @@ pub fn run(args: Swab16Args) -> Result<()> {
     let written = match &out {
         Some(o) => swab::swab16_file(&args.input, o, &mut progress)
             .with_context(|| format!("swapping {} into {}", args.input.display(), o.display()))?,
-        None => swab::swab16_file_in_place(&args.input, &mut progress)
-            .with_context(|| format!("swapping {} in place", args.input.display()))?,
+        // Swapping twice undoes it, so saying where it stopped lets the half-swapped rest be
+        // finished or the done part reverted (LWR-023).
+        None => swab::swab16_file_in_place(&args.input, &mut progress).with_context(|| {
+            format!(
+                "swapping {} in place; the first {} bytes are swapped and the rest are not",
+                args.input.display(),
+                swapped.get()
+            )
+        })?,
     };
 
     let after = describe(&target);
