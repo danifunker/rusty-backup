@@ -95,11 +95,12 @@ pub fn run(args: PutMacBinaryArgs) -> Result<()> {
     };
 
     let mut reader: &[u8] = &data_fork;
-    let exists = fs
+    // Found the way the replace will find it: case-folded where the filesystem folds.
+    let fold = fs.case_insensitive_lookup();
+    let siblings = fs
         .list_directory(&parent)
-        .map_err(|e| anyhow!("list_directory: {e}"))?
-        .iter()
-        .any(|e| e.name == target_name);
+        .map_err(|e| anyhow!("list_directory: {e}"))?;
+    let exists = disk_core::filesystem::find_child(fold, &siblings, &target_name).is_some();
     if exists && !args.overwrite {
         bail!(
             "{}/{} already exists (pass --overwrite to replace it)",

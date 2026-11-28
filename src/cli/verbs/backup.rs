@@ -9,7 +9,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::backup::{run_backup, BackupConfig, BackupProgress, ChecksumType, CompressionType};
@@ -134,14 +134,15 @@ pub fn run(args: BackupArgs) -> Result<()> {
         .name
         .clone()
         .unwrap_or_else(|| default_name(&args.source));
-    if crate::backup::backup_name_taken(&args.dest, &name) {
-        if !args.overwrite {
-            bail!(
-                "a backup named {name} already exists in {}; pass --overwrite to replace it or --name to pick another",
-                args.dest.display()
-            );
-        }
-        remove_old_backup(&args.dest, &name)?;
+    let taken = crate::backup::backup_name_taken(&args.dest, &name);
+    if taken && !args.overwrite {
+        bail!(
+            "a backup named {name} already exists in {}; pass --overwrite to replace it or --name to pick another",
+            args.dest.display()
+        );
+    }
+    if taken {
+        refuse_replacing_the_source(&args.source, &args.dest, &name)?;
     }
     let partition_filter = match &args.partitions {
         Some(list) => Some(resolve_partition_filter(&args.source, list)?),
@@ -206,8 +207,21 @@ pub fn run(args: BackupArgs) -> Result<()> {
         config.backup_name
     ));
 
+    // The old backup is set aside, not deleted, until the new one is written (LWR-002).
+    let aside = match taken {
+        true => Some(OldBackup::set_aside(
+            &config.destination_dir,
+            &config.backup_name,
+        )?),
+        false => None,
+    };
     let result = run_backup(config, progress);
     pump.finish();
+    match (&result, aside) {
+        (Ok(()), Some(old)) => old.discard(),
+        (Err(_), Some(old)) => old.restore(),
+        (_, None) => {}
+    }
     result.context("backup failed")
 }
 
@@ -324,25 +338,80 @@ fn spawn_progress_pump(progress: Arc<Mutex<BackupProgress>>) -> crate::cli::stat
     })
 }
 
-/// Clear an old backup of this name so none of its files survive into the new one.
-fn remove_old_backup(dest: &std::path::Path, name: &str) -> Result<()> {
+/// Refuse `--overwrite` when the source is the old backup or lives inside it.
+fn refuse_replacing_the_source(source: &Path, dest: &Path, name: &str) -> Result<()> {
+    let vhd = dest.join(format!("{name}.vhd"));
+    let inside = |dir: &Path| {
+        let (s, d) = (source.canonicalize(), dir.canonicalize());
+        matches!((s, d), (Ok(s), Ok(d)) if s.starts_with(&d))
+    };
+    if crate::model::same_file(source, &vhd) || inside(&dest.join(name)) {
+        bail!(
+            "the source is the backup {name} that --overwrite would replace; pick another --name"
+        );
+    }
     let folder = dest.join(name);
-    // Only a folder this app wrote is cleared; anything else under that name is the user's.
+    // Only a folder this app wrote is replaced; anything else under that name is the user's.
     if folder.is_dir() && !folder.join("metadata.json").is_file() {
         bail!(
             "{} is not a backup folder, so --overwrite leaves it alone; pick another --name",
             folder.display()
         );
     }
-    if folder.is_dir() {
-        std::fs::remove_dir_all(&folder)
-            .with_context(|| format!("removing the old backup {}", folder.display()))?;
-    }
-    let vhd = dest.join(format!("{name}.vhd"));
-    if vhd.is_file() {
-        std::fs::remove_file(&vhd).with_context(|| format!("removing {}", vhd.display()))?;
-    }
     Ok(())
+}
+
+/// An old backup moved out of the way while its replacement is written.
+struct OldBackup {
+    moved: Vec<(PathBuf, PathBuf)>,
+}
+
+impl OldBackup {
+    fn set_aside(dest: &Path, name: &str) -> Result<Self> {
+        let mut moved = Vec::new();
+        for path in [dest.join(name), dest.join(format!("{name}.vhd"))] {
+            if !path.exists() {
+                continue;
+            }
+            let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let hidden = dest.join(format!(".{}.replaced", file.unwrap_or_default()));
+            std::fs::rename(&path, &hidden)
+                .with_context(|| format!("moving the old backup {} aside", path.display()))?;
+            moved.push((path, hidden));
+        }
+        Ok(OldBackup { moved })
+    }
+
+    fn discard(self) {
+        for (_, hidden) in &self.moved {
+            let gone = match hidden.is_dir() {
+                true => std::fs::remove_dir_all(hidden),
+                false => std::fs::remove_file(hidden),
+            };
+            if let Err(e) = gone {
+                log_stderr(format!(
+                    "Warning: could not remove {}: {e}",
+                    hidden.display()
+                ));
+            }
+        }
+    }
+
+    /// The new backup failed: drop its partial files and put the old one back.
+    fn restore(self) {
+        for (path, hidden) in &self.moved {
+            let _ = match path.is_dir() {
+                true => std::fs::remove_dir_all(path),
+                false => std::fs::remove_file(path),
+            };
+            if let Err(e) = std::fs::rename(hidden, path) {
+                log_stderr(format!(
+                    "Warning: the old backup is at {}; moving it back failed: {e}",
+                    hidden.display()
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

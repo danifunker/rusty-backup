@@ -220,11 +220,11 @@ impl<T: Serialize> Envelope<T> {
     }
 }
 
-/// Emit an envelope as JSON or YAML to stdout, followed by a trailing
-/// newline. The caller decides whether to flush.
 /// Set once a verb prints its own envelope, so stdout holds a single document.
 static ENVELOPE_WRITTEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Emit an envelope as JSON or YAML to stdout, followed by a trailing
+/// newline. The caller decides whether to flush.
 pub fn emit_envelope<T: Serialize>(format: OutputFormat, env: &Envelope<T>) -> Result<()> {
     if format.is_structured() {
         ENVELOPE_WRITTEN.store(true, std::sync::atomic::Ordering::SeqCst);

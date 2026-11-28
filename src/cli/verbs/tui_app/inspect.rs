@@ -265,6 +265,9 @@ impl InspectState {
             || self.writer.is_writing()
             || self.resize.is_running()
             || self.wizard.is_running()
+            || self.hfs.is_running()
+            || self.alto.is_writing()
+            || self.ctl.remote_backup_running()
     }
 
     /// A job runs whose end the screen waits for, so the event loop polls faster.

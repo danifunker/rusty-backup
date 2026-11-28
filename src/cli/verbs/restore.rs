@@ -340,7 +340,8 @@ fn run_remote(args: RestoreArgs, remote: crate::remote::RemoteRef) -> Result<()>
         args.device,
         progress,
         None,
-        args.yes,
+        // An existing remote image is replaced with --overwrite, as a local one is.
+        args.yes || args.overwrite,
     );
     pump.finish();
     result.context("remote restore failed")

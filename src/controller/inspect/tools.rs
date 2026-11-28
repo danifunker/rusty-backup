@@ -96,6 +96,16 @@ impl ToolState {
             || self.swab.is_some()
     }
 
+    /// A write job is running (`writing` without the donor question still being asked).
+    fn job_writing(&self) -> bool {
+        self.repairing
+            || self.bootable.is_some()
+            || self.table_apply.is_some()
+            || self.expand.is_some()
+            || self.repack.is_some()
+            || self.swab.is_some()
+    }
+
     pub fn running(&self) -> Option<&'static str> {
         if self.expand.is_some() && self.expand_chd {
             Some("Inspect: Expand CHD")
@@ -325,7 +335,8 @@ impl InspectController {
 
     /// A tool or export is writing the disk or an output file; closing the app would cut it off.
     pub fn writing_now(&self) -> bool {
-        self.tools.writing() || self.export_running()
+        // A Bless donor picker waiting for an answer has written nothing yet.
+        self.tools.job_writing() || self.export_running()
     }
 
     pub fn swabbing(&self) -> bool {

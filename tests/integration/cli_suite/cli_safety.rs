@@ -59,7 +59,7 @@ fn boot_blocks_go_only_onto_hfs() {
     let bb = dir.path().join("bb.bin");
     std::fs::write(&bb, vec![0x4Cu8; 1024]).unwrap();
     let (ok, out) = run_raw(&["put", s(&img), "--boot", s(&bb)]);
-    assert!(!ok && out.contains("HFS-only"), "{out}");
+    assert!(!ok && out.contains("HFS / MFS only"), "{out}");
     assert_eq!(
         std::fs::read(&img).unwrap(),
         before,
@@ -149,6 +149,23 @@ fn a_second_backup_with_the_same_name_needs_overwrite() {
     again.push("--overwrite");
     run(&again);
     assert!(bk.join("job").join("metadata.json").is_file());
+    // A failed replacement leaves the old backup where it was.
+    let gone = dir.path().join("missing.img");
+    let (ok, _) = run_raw(&[
+        "backup",
+        s(&gone),
+        s(&bk),
+        "--name",
+        "job",
+        "--format",
+        "zstd",
+        "--overwrite",
+    ]);
+    assert!(!ok);
+    assert!(
+        bk.join("job").join("metadata.json").is_file(),
+        "the old backup survives"
+    );
 }
 
 #[test]

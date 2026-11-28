@@ -2057,6 +2057,8 @@ impl App {
             w.overwrite_ok = Some(path);
             return;
         }
+        // One confirmation covers one build, not every later Enter on that path.
+        self.newdisk.as_mut().unwrap().overwrite_ok = None;
         let w = self.newdisk.as_ref().unwrap();
         let size = w.size.trim().to_string();
         let name = w.name.trim().to_string();

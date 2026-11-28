@@ -234,7 +234,10 @@ pub fn run(args: BatchArgs) -> Result<()> {
     }
     // Building a fresh image replaces the target, so an existing one needs --overwrite (LCO-002).
     if has_format || script.disk.is_some() {
-        crate::cli::outputs::check_new_output(&target.path, args.overwrite)?;
+        match crate::cli::outputs::check_new_output(&target.path, args.overwrite) {
+            Err(e) if args.dry_run => log_stderr(format!("Note: a real run would stop here: {e}")),
+            other => other?,
+        }
     }
 
     if args.dry_run {
