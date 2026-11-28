@@ -114,6 +114,8 @@ pub fn run(args: UntarArgs) -> Result<()> {
 
     fs.sync_metadata()
         .map_err(|e| anyhow!("sync_metadata: {e}"))?;
+    // The edit handle goes before the container is re-encoded from the flat it wrote (LFI-011).
+    drop(fs);
     commit.commit()?;
 
     summarize(&args.archive, &args.dest, &stats);

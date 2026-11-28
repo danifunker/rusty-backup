@@ -69,6 +69,10 @@ pub struct GetBinHexArgs {
     #[arg(long)]
     pub password: Option<String>,
 
+    /// Replace the output file if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
+
     /// Accepted for consistency with `ls`/`get`/`rm`; `get-binhex` always
     /// treats the source as an exact literal path (it never globs), so glob
     /// metacharacters in a name are addressed verbatim with or without it.
@@ -244,6 +248,7 @@ pub fn run_get(args: GetBinHexArgs) -> Result<()> {
     };
 
     let text = binhex::build_binhex(&file);
+    crate::cli::outputs::check_new_output(&args.dst, args.overwrite)?;
     std::fs::write(&args.dst, text.as_bytes())
         .with_context(|| format!("writing {}", args.dst.display()))?;
 

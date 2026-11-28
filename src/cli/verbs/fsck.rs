@@ -49,10 +49,8 @@ pub struct FsckArgs {
     #[arg(long = "discard-log", requires = "repair")]
     pub discard_log: bool,
 
-    /// Seconds to wait for an interactive repair confirmation before
-    /// resolving to "No" (default 30; or `[fsck] prompt-timeout` from
-    /// the config file when set). `0` waits indefinitely (TTY only).
-    #[arg(long = "prompt-timeout")]
+    /// Accepted so older scripts still run; `--repair` asks nothing, so it has no effect.
+    #[arg(long = "prompt-timeout", hide = true)]
     pub prompt_timeout: Option<u64>,
 
     /// Output format. `text` (default) emits the human-readable report;
@@ -86,19 +84,6 @@ struct RepairPayload<'a> {
 }
 
 pub fn run(args: FsckArgs) -> Result<()> {
-    let _timeout = args
-        .prompt_timeout
-        .or_else(|| {
-            crate::cli::logging::loaded_config()
-                .and_then(|c| c.get("fsck", "prompt-timeout"))
-                .and_then(|s| s.parse().ok())
-        })
-        .unwrap_or(30u64);
-    // Note: the interactive prompt is still on the roadmap; the flag is
-    // resolved here so callers / scripts get a deterministic value once
-    // it lands. The current `check_mode` / `repair_mode` paths don't
-    // prompt — they exit immediately.
-
     // fsck's payload is the nested FsckResult, so CSV/TSV doesn't apply.
     require_non_flat(args.format, "fsck")?;
 

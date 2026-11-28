@@ -269,7 +269,15 @@ fn run_remote(args: RestoreArgs, remote: crate::remote::RemoteRef) -> Result<()>
         );
     }
 
-    let target_size = match args.target_size {
+    let conn = RemoteConnection::connect_shared(&remote.addr())
+        .with_context(|| format!("connecting to {}", remote.addr()))?;
+    // A remote device is sized from the daemon, so `fill` reaches its end and a GPT's backup
+    // header lands there, as the local path and the GUI do (LWR-009, CWR-004).
+    let device_size = match args.device && args.target_size.is_none() {
+        true => remote_device_size(&conn, &remote.path)?,
+        false => None,
+    };
+    let target_size = match args.target_size.or(device_size) {
         Some(n) => n,
         None => read_source_size_from_metadata(&args.backup_dir)?,
     };
@@ -331,8 +339,6 @@ fn run_remote(args: RestoreArgs, remote: crate::remote::RemoteRef) -> Result<()>
         if args.device { "device" } else { "image" },
     ));
 
-    let conn = RemoteConnection::connect_shared(&remote.addr())
-        .with_context(|| format!("connecting to {}", remote.addr()))?;
     let result = restore_to_remote(
         config,
         conn,
@@ -345,6 +351,23 @@ fn run_remote(args: RestoreArgs, remote: crate::remote::RemoteRef) -> Result<()>
     );
     pump.finish();
     result.context("remote restore failed")
+}
+
+/// The size the daemon reports for its device at `path`; `None` when it does not list it.
+#[cfg(feature = "remote")]
+fn remote_device_size(
+    conn: &std::sync::Arc<std::sync::Mutex<crate::remote::RemoteConnection>>,
+    path: &str,
+) -> Result<Option<u64>> {
+    let mut c = conn
+        .lock()
+        .map_err(|_| anyhow::anyhow!("the remote connection is poisoned"))?;
+    let devices = c.list_devices().context("listing the remote devices")?;
+    Ok(devices
+        .into_iter()
+        .find(|d| d.path == path)
+        .map(|d| d.size_bytes)
+        .filter(|&n| n > 0))
 }
 
 /// Expand the uniform `--size` policy across every partition in the backup.
@@ -405,9 +428,9 @@ fn report_caveats(
 ) -> Result<()> {
     use crate::model::fs_limits::CaveatLevel;
     use crate::model::restore_plan::{load_backup, plan_caveats};
-    let Ok(loaded) = load_backup(backup_dir) else {
-        return Ok(());
-    };
+    // A backup the planner cannot read skipped every Blocked caveat and restored anyway (LWR-015).
+    let loaded = load_backup(backup_dir)
+        .map_err(|e| anyhow::anyhow!("reading the backup to check the layout: {e}"))?;
     let caveats = plan_caveats(&loaded, alignment, sizes, target_size, install_mac_driver);
     for c in &caveats {
         log_stderr(format!("rb-cli restore: {}", c.line()));

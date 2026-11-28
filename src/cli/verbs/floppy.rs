@@ -48,6 +48,9 @@ pub struct ConvertArgs {
     /// Walk the input directory recursively. Only meaningful in bulk mode.
     #[arg(long)]
     pub recursive: bool,
+    /// Replace output files that already exist.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 fn run_convert(args: ConvertArgs) -> Result<()> {
@@ -65,6 +68,7 @@ fn run_convert_single(args: ConvertArgs) -> Result<()> {
             args.output.display()
         )
     })?;
+    crate::cli::outputs::check_new_output(&args.output, args.overwrite)?;
     let report = convert_floppy_container(&args.input, &args.output, target)?;
     if report.identity {
         log_stderr(format!(
@@ -115,10 +119,23 @@ fn run_convert_bulk(args: ConvertArgs) -> Result<()> {
     let mut copied = 0usize;
     let mut failed = 0usize;
 
+    // `a.xdf` and `a.dim` (or `x/a.hdm` and `y/a.hdm`) both became `a.d88`, the second replacing
+    // the first (LWR-007, as MJB-003 in Convert); folded, as macOS and Windows match names.
+    let mut taken = std::collections::HashSet::new();
     for (idx, src) in candidates.iter().enumerate() {
-        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("disk");
-        let dst = args.output.join(format!("{stem}.{target_ext}"));
-        match convert_floppy_container(src, &dst, target) {
+        let dst = distinct_output(&args.output, src, &target_ext, &mut taken);
+        let refused = match dst.exists() && !args.overwrite {
+            true => Some(anyhow::anyhow!(
+                "{} already exists; pass --overwrite to replace it",
+                dst.display()
+            )),
+            false => None,
+        };
+        let outcome = match refused {
+            Some(e) => Err(e),
+            None => convert_floppy_container(src, &dst, target),
+        };
+        match outcome {
             Ok(report) => {
                 if report.identity {
                     copied += 1;
@@ -166,6 +183,27 @@ fn run_convert_bulk(args: ConvertArgs) -> Result<()> {
         bail!("{failed} of {total} conversions failed");
     }
     Ok(())
+}
+
+/// `OUT/<stem>.<ext>`, or with the source's extension (then a number) added when an earlier
+/// input already took that name in this run.
+fn distinct_output(
+    out_dir: &Path,
+    src: &Path,
+    ext: &str,
+    taken: &mut std::collections::HashSet<String>,
+) -> PathBuf {
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("disk");
+    let src_ext = src.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let names = std::iter::once(format!("{stem}.{ext}"))
+        .chain(std::iter::once(format!("{stem}-{src_ext}.{ext}")))
+        .chain((2..10_000).map(|n| format!("{stem}-{src_ext}-{n}.{ext}")));
+    for name in names {
+        if taken.insert(name.to_lowercase()) {
+            return out_dir.join(name);
+        }
+    }
+    out_dir.join(format!("{stem}.{ext}"))
 }
 
 fn collect_floppy_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<()> {

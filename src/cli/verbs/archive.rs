@@ -47,6 +47,10 @@ pub struct CreateArgs {
     /// Compress forks with RLE90 (method 1) instead of storing uncompressed.
     #[arg(long)]
     pub rle: bool,
+
+    /// Replace the output file if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Args)]
@@ -114,7 +118,7 @@ fn run_list(args: ListArgs) -> Result<()> {
     }
     for e in &archive.entries {
         if e.is_dir {
-            println!("DIR   {}/", e.display_path());
+            crate::cli::logging::out_stdout(format!("DIR   {}/", e.display_path()));
             continue;
         }
         let data_desc = e
@@ -131,14 +135,14 @@ fn run_list(args: ListArgs) -> Result<()> {
             .unwrap_or_default();
         let type_str = fs_mac::hfs::format_ostype(&e.type_code);
         let creator_str = fs_mac::hfs::format_ostype(&e.creator_code);
-        println!(
+        crate::cli::logging::out_stdout(format!(
             "FILE  {:<40} {:>4} {:>4}  {}  {}",
             e.display_path(),
             type_str,
             creator_str,
             data_desc,
             rsrc_desc,
-        );
+        ));
     }
     Ok(())
 }
@@ -209,6 +213,7 @@ fn run_create(args: CreateArgs) -> Result<()> {
             .map(stuffit::StuffItInputNode::File)
             .collect();
         let bytes = mar::build_archive(root_name, &nodes)?;
+        crate::cli::outputs::check_new_output(&args.output, args.overwrite)?;
         std::fs::write(&args.output, &bytes)
             .with_context(|| format!("writing {}", args.output.display()))?;
         log_stderr(format!(
@@ -244,6 +249,7 @@ fn run_create(args: CreateArgs) -> Result<()> {
         (sit_bytes, "sit")
     };
 
+    crate::cli::outputs::check_new_output(&args.output, args.overwrite)?;
     std::fs::write(&args.output, &out_bytes)
         .with_context(|| format!("writing {}", args.output.display()))?;
 

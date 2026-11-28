@@ -106,7 +106,7 @@ pub struct Node {
     entry: FileEntry,
     name: String,
     depth: usize,
-    /// Full Mac path, e.g. `/System Folder/Extensions`.
+    /// Full path in the slash grammar (`/` in a name is `\/`), e.g. `/System Folder/Extensions`.
     path: String,
     expanded: bool,
     child_state: ChildState,
@@ -115,7 +115,11 @@ pub struct Node {
 impl Node {
     fn new(entry: FileEntry, depth: usize, parent_path: &str) -> Self {
         let name = entry.name.clone();
-        let path = format!("{parent_path}/{name}");
+        // Escaped, so an HFS folder named `Disk/Tools` resolves as one name, not two (LWR-011).
+        let path = format!(
+            "{parent_path}/{}",
+            crate::cli::parse::escape_path_component(&name)
+        );
         Node {
             entry,
             name,

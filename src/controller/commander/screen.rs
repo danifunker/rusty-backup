@@ -1091,6 +1091,11 @@ impl CommanderController {
         &self.status
     }
 
+    /// Put a message the controller returned as an effect on its status line, as the GUI shows it.
+    pub fn show_message(&mut self, msg: String) {
+        self.report(msg);
+    }
+
     /// Problems found loading the key map, for the status line and the session log.
     pub fn report_keymap_problems(&mut self, problems: Vec<String>) {
         for p in &problems {

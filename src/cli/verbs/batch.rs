@@ -299,47 +299,16 @@ pub fn run(args: BatchArgs) -> Result<()> {
         return Ok(());
     }
 
-    // Archive-edit path: when target is a backup folder, decompress
-    // partition N to a temp file, run ops on the temp, then recompress
-    // + update metadata.json checksum. Detected by the presence of a
-    // sibling metadata.json.
-    let archive_ctx = detect_archive_target(&target.path, target.partition.clone())?;
-
-    let (applied, failures) = if let Some(arch) = archive_ctx {
-        log_stderr(format!(
-            "archive-edit: decompressing partition {} from {}",
-            arch.partition_index,
-            arch.folder.display()
-        ));
-        let temp_path = arch
-            .folder
-            .join(format!(".batch-partition-{}.tmp", arch.partition_index));
-        let progress = crate::model::archive_edit::start_extract(&arch.edit_ctx, temp_path.clone());
-        drain_archive(progress)?;
-
-        let (applied, failures) = run_fs_ops_on_path(
-            &temp_path,
-            target.partition,
-            &script.operations,
-            fs_ops_start,
-            &defaults,
-            args.continue_on_error,
-        )?;
-
-        log_stderr("archive-edit: recompressing");
-        let cprog = crate::model::archive_edit::start_compress(&arch.edit_ctx, temp_path.clone());
-        drain_archive(cprog)?;
-        (applied, failures)
-    } else {
-        run_fs_ops_on_path(
-            &target.path,
-            target.partition,
-            &script.operations,
-            fs_ops_start,
-            &defaults,
-            args.continue_on_error,
-        )?
-    };
+    // A backup folder (`folder@N`) is resolved like any image: `resolve_partition_rw` unpacks the
+    // partition and `commit` packs it back, as for the per-file verbs (LCO-007).
+    let (applied, failures) = run_fs_ops_on_path(
+        &target.path,
+        target.partition,
+        &script.operations,
+        fs_ops_start,
+        &defaults,
+        args.continue_on_error,
+    )?;
 
     out_stdout(format!(
         "Applied {applied}/{} op(s); {} failure(s)",
@@ -353,108 +322,6 @@ pub fn run(args: BatchArgs) -> Result<()> {
         bail!("batch completed with failures");
     }
     Ok(())
-}
-
-struct ArchiveTarget {
-    folder: std::path::PathBuf,
-    partition_index: usize,
-    edit_ctx: crate::model::archive_edit::ArchiveEditContext,
-}
-
-/// Inspect `target_path`. If it's a regular folder containing
-/// `metadata.json`, treat it as a backup-archive target and build the
-/// [`ArchiveEditContext`] for partition `partition` (1-based). Returns
-/// `None` for plain image files.
-fn detect_archive_target(
-    target_path: &std::path::Path,
-    partition: Option<PartSelector>,
-) -> Result<Option<ArchiveTarget>> {
-    if !target_path.is_dir() {
-        return Ok(None);
-    }
-    let metadata_path = target_path.join("metadata.json");
-    if !metadata_path.exists() {
-        return Ok(None);
-    }
-    let sel = partition.clone().ok_or_else(|| {
-        anyhow!(
-            "{} is a backup folder; pass IMG@N to pick a partition",
-            target_path.display()
-        )
-    })?;
-    let outcome = crate::model::backup_loader::load_backup_metadata(target_path)?;
-    let meta = outcome.metadata;
-    // metadata.json keys by slot, so `@sN` hits directly and `@N` counts.
-    let pmeta = match &sel {
-        PartSelector::Slot(slot) => meta.partitions.iter().find(|p| p.index as u32 == *slot),
-        PartSelector::Position(n) => meta.partitions.get((*n as usize).saturating_sub(1)),
-        PartSelector::Name(_) => None,
-    }
-    .ok_or_else(|| anyhow!("partition {sel} not found in backup metadata"))?;
-    let part = pmeta.index;
-    let archive_path = target_path.join(crate::model::commander_source::editable_member(pmeta)?);
-    if !archive_path.exists() {
-        bail!("archive {} missing", archive_path.display());
-    }
-    if !matches!(meta.compression_type.as_str(), "zstd" | "none") {
-        bail!(
-            "archive-edit currently supports zstd / raw partition archives; got {}",
-            meta.compression_type
-        );
-    }
-    let edit_ctx = crate::model::archive_edit::ArchiveEditContext {
-        archive_path,
-        compression_type: meta.compression_type.clone(),
-        original_size: pmeta.original_size_bytes,
-        compacted: pmeta.compacted,
-        metadata_path,
-        // metadata.json keeps partitions keyed by their `index` field
-        // (often 0-based), not by user-facing 1-based selector position.
-        partition_index: pmeta.index,
-        checksum_type: meta.checksum_type.clone(),
-    };
-    Ok(Some(ArchiveTarget {
-        folder: target_path.to_path_buf(),
-        partition_index: part,
-        edit_ctx,
-    }))
-}
-
-fn drain_archive(
-    progress: std::sync::Arc<std::sync::Mutex<crate::model::archive_edit::ArchiveEditProgress>>,
-) -> Result<()> {
-    use std::time::Duration;
-    let mut last_pct: i32 = -1;
-    loop {
-        std::thread::sleep(Duration::from_millis(250));
-        let (phase, cur, total, finished, error) = match progress.lock() {
-            Ok(p) => (
-                p.phase.clone(),
-                p.current,
-                p.total,
-                p.finished,
-                p.error.clone(),
-            ),
-            Err(_) => bail!("archive_edit worker poisoned its status mutex"),
-        };
-        if total > 0 {
-            let pct = ((cur as f64 / total as f64) * 100.0) as i32;
-            if pct / 10 != last_pct / 10 {
-                log_stderr(format!(
-                    "  {phase}: {pct:>3}% ({}/{})",
-                    disk_core::display::format_size(cur),
-                    disk_core::display::format_size(total)
-                ));
-                last_pct = pct;
-            }
-        }
-        if finished {
-            if let Some(e) = error {
-                bail!("{phase}: {e}");
-            }
-            return Ok(());
-        }
-    }
 }
 
 fn run_fs_ops_on_path(
@@ -768,7 +635,10 @@ fn apply_disk_block(path: &std::path::Path, disk: &DiskBlock) -> Result<()> {
                 .checked_add(fs_sectors)
                 .ok_or_else(|| anyhow!("partition layout overflowed u32 LBA"))?;
             // 1-MiB alignment between partitions.
-            cursor_lba = cursor_lba.div_ceil(ALIGN_SECTORS) * ALIGN_SECTORS;
+            cursor_lba = cursor_lba
+                .div_ceil(ALIGN_SECTORS)
+                .checked_mul(ALIGN_SECTORS)
+                .ok_or_else(|| anyhow!("partition layout overflowed u32 LBA"))?;
         }
         let mbr = part_tables::mbr::build_minimal_mbr(0xDEADBEEF, &entries, 16, 63);
         file.seek(SeekFrom::Start(0))?;

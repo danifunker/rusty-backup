@@ -202,17 +202,25 @@ fn walk(
         if name.starts_with('.') {
             continue;
         }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if !matches(includes, excludes, &rel) {
-            continue;
-        }
+        // Rooted with `/`, so an anchored pattern matches as it does in `ls` / `get` (LCO-008).
+        let rel = format!(
+            "/{}",
+            path.strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/")
+        );
         let dst = format!("{dst_prefix}/{name}");
         let ft = entry.file_type().ok();
-        if ft.map(|t| t.is_dir()).unwrap_or(false) {
+        let is_dir = ft.map(|t| t.is_dir()).unwrap_or(false);
+        // Includes pick files; a folder is always walked so its matching files are found.
+        if excludes.iter().any(|p| p.is_match(&rel))
+            || (!is_dir && !matches(includes, excludes, &rel))
+        {
+            continue;
+        }
+        if is_dir {
+            let before = ops.len();
             ops.push(Op::Mkdir { path: dst.clone() });
             walk(
                 root,
@@ -224,6 +232,10 @@ fn walk(
                 default_creator,
                 ops,
             )?;
+            // Under an include filter, a folder with no matching file is not created.
+            if !includes.is_empty() && ops.len() == before + 1 {
+                ops.pop();
+            }
         } else if ft.map(|t| t.is_file()).unwrap_or(false) {
             let (type_code, creator) = infer_type_creator(name, default_type, default_creator);
             ops.push(Op::Put {
@@ -267,5 +279,57 @@ fn infer_type_creator(name: &str, default_type: &str, default_creator: &str) -> 
     match pair {
         Some((t, c)) => (t.to_string(), c.to_string()),
         None => (default_type.to_string(), default_creator.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dsts(ops: &[Op]) -> Vec<String> {
+        ops.iter()
+            .map(|o| match o {
+                Op::Mkdir { path } => format!("d {path}"),
+                Op::Put { dst, .. } => format!("f {dst}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn includes_reach_nested_files_and_anchor_at_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs/sub")).unwrap();
+        std::fs::create_dir_all(dir.path().join("empty")).unwrap();
+        std::fs::write(dir.path().join("docs/a.txt"), b"a").unwrap();
+        std::fs::write(dir.path().join("docs/sub/b.txt"), b"b").unwrap();
+        std::fs::write(dir.path().join("c.bin"), b"c").unwrap();
+        let run = |pat: &str| {
+            let inc = compile_patterns(&[pat.to_string()], true).unwrap();
+            let mut ops = Vec::new();
+            walk(
+                dir.path(),
+                dir.path(),
+                "",
+                &inc,
+                &[],
+                "TEXT",
+                "ttxt",
+                &mut ops,
+            )
+            .unwrap();
+            dsts(&ops)
+        };
+        let all = run("*.txt");
+        assert!(all.contains(&"f /docs/sub/b.txt".to_string()), "{all:?}");
+        assert!(
+            !all.iter()
+                .any(|d| d.contains("empty") || d.contains("c.bin")),
+            "{all:?}"
+        );
+        let anchored = run("/docs/*");
+        assert!(
+            anchored.contains(&"f /docs/a.txt".to_string()),
+            "{anchored:?}"
+        );
     }
 }

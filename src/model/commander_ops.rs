@@ -1751,6 +1751,7 @@ fn upload_dir_files_to_remote(
 
 /// Write one file to the daemon under the conflict policy: uploads always forced before, so the
 /// daemon's existing files were replaced without the review local copies get (MCM-002).
+#[cfg(feature = "remote")]
 fn put_remote(
     conn: &mut RemoteConnection,
     dest: &str,

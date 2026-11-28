@@ -105,12 +105,12 @@ pub fn run_chmod(args: ChmodArgs) -> Result<()> {
     } else {
         0o100_000
     }) & 0o170_000;
-    println!(
+    crate::cli::logging::out_stdout(format!(
         "{}: mode {:04o} ({})",
         args.path,
         mode,
         unix_mode_string(type_bits | mode)
-    );
+    ));
     Ok(())
 }
 
@@ -130,7 +130,7 @@ pub fn run_chown(args: ChownArgs) -> Result<()> {
     drop(fs);
     commit.commit()?;
 
-    println!("{}: owner {uid}:{gid}", args.path);
+    crate::cli::logging::out_stdout(format!("{}: owner {uid}:{gid}", args.path));
     Ok(())
 }
 

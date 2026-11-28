@@ -500,10 +500,41 @@ fn extract_file_to_host(
             return Ok(true);
         }
     }
-    let mut out = std::fs::File::create(host_target)
-        .with_context(|| format!("creating {}", host_target.display()))?;
-    fs.write_file_to(entry, &mut out)
+    // A regular file is written beside the target and moved over it, so a read error leaves no
+    // truncated file and keeps the one it replaced (LFI-015); a pipe or device is written directly.
+    let regular = std::fs::symlink_metadata(host_target).map_or(true, |m| m.is_file());
+    if !regular {
+        let mut out = std::fs::File::create(host_target)
+            .with_context(|| format!("opening {}", host_target.display()))?;
+        fs.write_file_to(entry, &mut out)
+            .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
+        return Ok(true);
+    }
+    let dir = host_target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // A replaced file keeps its mode, a new one gets what `File::create` gave (0666 less umask).
+    let kept = std::fs::metadata(host_target).ok().map(|m| m.permissions());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".rb-");
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut part = builder
+        .tempfile_in(dir)
+        .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
+    fs.write_file_to(entry, part.as_file_mut())
         .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
+    part.persist(host_target).map_err(|e| {
+        anyhow!(
+            "moving it into place at {}: {}",
+            host_target.display(),
+            e.error
+        )
+    })?;
+    if let Some(mode) = kept {
+        let _ = std::fs::set_permissions(host_target, mode);
+    }
     Ok(true)
 }
 

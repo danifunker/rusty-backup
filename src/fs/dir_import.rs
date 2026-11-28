@@ -133,14 +133,22 @@ pub fn import_dir_cancellable(
     progress: &dyn Fn(&ImportStats),
     cancel: &dyn Fn() -> bool,
 ) -> Result<ImportStats> {
-    rb_fsimporter::import_dir_with(
+    let done = rb_fsimporter::import_dir_with(
         efs,
         dest,
         root,
         opts,
         Some(&AppExpander::default()),
         &ProgressHost { progress, cancel },
-    )
+    );
+    // A cancel stops between entries, with every finished one consistent in memory, so it is
+    // flushed (LWR-012); a driver error mid-entry is not, as that could write a half-made record.
+    if let Err(e) = &done {
+        if e.downcast_ref::<Cancelled>().is_some() {
+            let _ = efs.sync_metadata();
+        }
+    }
+    done
 }
 
 /// What an import would skip and write, without writing; see [`rb_fsimporter::preflight_dir_with`].
