@@ -38,9 +38,9 @@ pub struct PutMacBinaryArgs {
     #[arg(long)]
     pub rename: Option<String>,
 
-    /// Overwrite an existing entry at the destination path.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace an existing entry at the destination path (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 }
 
 pub fn run(args: PutMacBinaryArgs) -> Result<()> {
@@ -75,23 +75,6 @@ pub fn run(args: PutMacBinaryArgs) -> Result<()> {
         bail!("destination is not a directory: {}", args.dst_dir);
     }
 
-    let existing = fs
-        .list_directory(&parent)
-        .map_err(|e| anyhow!("list_directory: {e}"))?
-        .into_iter()
-        .find(|e| e.name == target_name);
-    if let Some(ref e) = existing {
-        if !args.force {
-            bail!(
-                "{}/{} already exists (pass --force to overwrite)",
-                args.dst_dir.trim_end_matches('/'),
-                target_name
-            );
-        }
-        fs.delete_entry(&parent, e)
-            .map_err(|e| anyhow!("delete existing: {e}"))?;
-    }
-
     let type_str = std::str::from_utf8(&hdr.type_code)
         .map(|s| s.to_string())
         .unwrap_or_else(|_| "BINA".to_string());
@@ -112,8 +95,39 @@ pub fn run(args: PutMacBinaryArgs) -> Result<()> {
     };
 
     let mut reader: &[u8] = &data_fork;
-    fs.create_file(&parent, &target_name, &mut reader, data_length, &options)
-        .map_err(|e| anyhow!("create_file: {e}"))?;
+    let exists = fs
+        .list_directory(&parent)
+        .map_err(|e| anyhow!("list_directory: {e}"))?
+        .iter()
+        .any(|e| e.name == target_name);
+    if exists && !args.overwrite {
+        bail!(
+            "{}/{} already exists (pass --overwrite to replace it)",
+            args.dst_dir.trim_end_matches('/'),
+            target_name
+        );
+    }
+    // The old entry goes only once the new one is written, so a failed create keeps it (LFI-002).
+    let policy = crate::fs::replace::ReplacePolicy {
+        on_conflict: crate::fs::replace::OnConflict::Replace,
+        preserve_meta: false,
+    };
+    let outcome = crate::fs::replace::create_or_replace(
+        fs.as_mut(),
+        &parent,
+        &target_name,
+        &mut reader,
+        data_length,
+        &options,
+        policy,
+    )
+    .map_err(|e| crate::cli::resolve::write_open_error("create_file", e))?;
+    if outcome.unsafe_fallback {
+        log_stderr(
+            "Note: this filesystem cannot stage a replace (no rename), so the original \
+             was removed before the new contents were written",
+        );
+    }
 
     // Look up the entry we just created so we can apply the rest of the
     // Finder info + dates. `resolve_path` invalidates between calls but

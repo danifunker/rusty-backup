@@ -464,7 +464,9 @@ fn resolve_components_strict(
         }
         let next = idx
             .map(|i| children.into_iter().nth(i).expect("index within listing"))
-            .ok_or_else(|| anyhow!("path component not found: {component}"))?;
+            .ok_or_else(|| {
+                crate::cli::exit::not_found(format!("path component not found: {component}"))
+            })?;
         current = next;
     }
     Ok(current)

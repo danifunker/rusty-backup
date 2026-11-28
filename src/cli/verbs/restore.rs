@@ -65,6 +65,10 @@ pub struct RestoreArgs {
     #[arg(long)]
     pub yes: bool,
 
+    /// Replace an existing local image file at the target.
+    #[arg(long)]
+    pub overwrite: bool,
+
     /// Allow writing to the system boot disk (refused by default; only
     /// meaningful with `--device`).
     #[arg(long = "write-to-system-disk")]
@@ -127,6 +131,20 @@ fn prepare_source(backup_dir: &mut PathBuf, drop_swap: bool) -> Result<Option<te
 
 pub fn run(args: RestoreArgs) -> Result<()> {
     let mut args = args;
+    // Writing the image being read destroys it before it is copied (LWR-001, CWR-008).
+    let into_source = if args.backup_dir.is_file() {
+        crate::model::same_file(&args.target, &args.backup_dir)
+    } else {
+        let folder = args.backup_dir.canonicalize().ok();
+        let target = args.target.canonicalize().ok();
+        target.zip(folder).is_some_and(|(t, f)| t.starts_with(f))
+    };
+    if into_source {
+        bail!(
+            "{} is the backup being restored; choose another target",
+            args.target.display()
+        );
+    }
     let _source_guard = prepare_source(&mut args.backup_dir, args.drop_swap_files)?;
     // Remote target (`rb://host[:port]/path`): restore over the block tier. The
     // local device-safety preflight below is for local device paths only; a
@@ -143,6 +161,12 @@ pub fn run(args: RestoreArgs) -> Result<()> {
              as if it were an image file — skipping the safety preflight, the unmount \
              and the write-protect check. Pass --device --yes to restore to it, or \
              give an image-file path.",
+            args.target.display()
+        );
+    }
+    if !args.device && args.target.is_file() && !args.overwrite {
+        bail!(
+            "{} already exists; pass --overwrite to replace it",
             args.target.display()
         );
     }

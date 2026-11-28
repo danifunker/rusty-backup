@@ -218,7 +218,12 @@ fn du_counts_both_forks_and_distinguishes_missing_from_empty() {
     assert!(ls.contains("TheApp"));
 
     // du --json must reflect the real resource-fork bytes.
-    let out = run(&["du", img_s, "/App", "/App/Empty", "/Nope", "--json"]);
+    let out = Command::new(cli_bin())
+        .args(["du", img_s, "/App", "/App/Empty", "/Nope", "--json"])
+        .output()
+        .expect("spawn rb-cli");
+    // The missing path makes the run exit NOT_FOUND, with every path still reported.
+    assert_eq!(out.status.code(), Some(3), "a missing path exits NOT_FOUND");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let paths = v["result"]["paths"].as_array().unwrap();
 

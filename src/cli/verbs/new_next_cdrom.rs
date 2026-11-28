@@ -29,8 +29,12 @@ const LABEL_MAX: usize = 23;
 
 #[derive(Debug, Args)]
 pub struct NewNextCdromArgs {
-    /// Image file to create (conventionally `.iso`). Overwritten if it exists.
+    /// Image file to create (conventionally `.iso`).
     pub image: PathBuf,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 
     /// Disc size (`600M`, `650M`, ...) or `auto` to fit `--from-dir`; rounded up to a 2048-byte
     /// sector. Past ~700M suits an emulator, not a burner.
@@ -94,6 +98,7 @@ pub struct NewNextCdromArgs {
 }
 
 pub fn run(args: NewNextCdromArgs) -> Result<()> {
+    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
     if args.name.len() > LABEL_MAX {
         log_stderr(format!(
             "Warning: --name is {} bytes; the NeXT label keeps the first {LABEL_MAX}",

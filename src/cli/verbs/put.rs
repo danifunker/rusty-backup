@@ -674,6 +674,19 @@ fn write_boot_region(
         );
     }
 
+    // Type 0x00 is every partitionless image, so the volume itself must be HFS: a FAT boot
+    // sector or an MBR sat where the boot blocks would go (LFI-001).
+    let found = crate::fs::detect_filesystem_type(&mut file, ctx.offset);
+    if !matches!(found, "hfs" | "hfsplus") {
+        bail!(
+            "boot-block writes are HFS-only; the volume there is {}",
+            if found == "unknown" {
+                "not recognised"
+            } else {
+                found
+            }
+        );
+    }
     file.seek(SeekFrom::Start(ctx.offset))?;
     file.write_all(bb)?;
     file.flush()?;

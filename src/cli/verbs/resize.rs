@@ -57,7 +57,27 @@ pub fn run(args: ResizeArgs) -> Result<()> {
     // Resolving the partition is a table parse; the filesystem is only opened
     // when we are actually shrinking. `repack` opens the same two handles in
     // the same order, so the pattern is known to work on Windows.
-    let (ro_file, probe) = resolve_partition_ro(&args.image.path, args.image.partition.clone())?;
+    let (mut ro_file, probe) =
+        resolve_partition_ro(&args.image.path, args.image.partition.clone())?;
+    // A filesystem with no resizer is left as it was, so cutting or padding the image around it
+    // and saying "resize complete" damaged it (LWR-003, LWR-008).
+    match crate::fs::in_place_resize_support(
+        &mut ro_file,
+        probe.offset,
+        probe.type_string.as_deref(),
+    ) {
+        crate::fs::InPlaceResize::Supported(_) => {}
+        crate::fs::InPlaceResize::Unsupported(name) => {
+            return Err(crate::cli::exit::usage(format!(
+                "{name} has no in-place resizer, so its size cannot be changed here"
+            )))
+        }
+        crate::fs::InPlaceResize::NoFilesystem => {
+            return Err(crate::cli::exit::usage(
+                "no filesystem was recognised there, so there is nothing to resize".to_string(),
+            ))
+        }
+    }
     let shrinking = new_size < probe.size;
     if shrinking {
         refuse_unsafe_shrink(ro_file, &probe, new_size, args.confirm_shrink)?;

@@ -34,9 +34,9 @@ pub struct ExportArgs {
     #[arg(long, value_name = "FORMAT")]
     pub format: Option<String>,
 
-    /// Overwrite OUT if it already exists.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace OUT if it already exists (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 
     /// Password for encrypted containers or an encrypted filesystem (APFS FileVault).
     #[arg(long)]
@@ -51,9 +51,9 @@ pub struct ExportArgs {
 }
 
 pub fn run(args: ExportArgs) -> Result<()> {
-    if args.out.exists() && !args.force {
+    if args.out.exists() && !args.overwrite {
         bail!(
-            "output exists: {} (pass --force to overwrite)",
+            "output exists: {} (pass --overwrite to replace it)",
             args.out.display()
         );
     }

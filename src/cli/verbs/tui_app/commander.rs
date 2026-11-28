@@ -153,6 +153,11 @@ impl CommanderView {
         self.ctl.is_working()
     }
 
+    /// A write is running that quitting would cut off.
+    pub(super) fn writing(&self) -> bool {
+        self.ctl.writing()
+    }
+
     /// Drain finished jobs; called on every turn of the event loop.
     pub(super) fn tick(&mut self) {
         let fx = self.ctl.tick();

@@ -1037,6 +1037,8 @@ struct NewWizard {
     /// Result of the last create attempt (success or error text).
     status: Option<String>,
     is_error: bool,
+    /// The existing path the user agreed to replace with a second Enter.
+    overwrite_ok: Option<std::path::PathBuf>,
 }
 
 impl Default for NewWizard {
@@ -1056,6 +1058,7 @@ impl Default for NewWizard {
             picker: None,
             status: None,
             is_error: false,
+            overwrite_ok: None,
         }
     }
 }
@@ -1179,6 +1182,8 @@ struct App {
     /// silently stopping at the bottom edge.
     help_scroll: usize,
     should_quit: bool,
+    /// When Ctrl-C was last pressed, so a second press can force a quit mid-write.
+    ctrl_c_at: Option<std::time::Instant>,
     /// A slow operation running as a job behind a "Working" box; keys wait until it ends.
     task: TuiTask,
 }
@@ -1234,6 +1239,7 @@ impl App {
             show_help: false,
             help_scroll: 0,
             should_quit: false,
+            ctrl_c_at: None,
             task: TuiTask::new(Arc::new(crate::controller::task::NoNotify)),
         };
         app.on_tab_changed();
@@ -1353,7 +1359,21 @@ impl App {
 
     fn on_key_inner(&mut self, key: crossterm::event::KeyEvent) {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            self.should_quit = true;
+            // A second Ctrl-C while a write runs is the way out of a hung job (LTU-001).
+            let pressed = std::time::Instant::now();
+            let again = self
+                .ctrl_c_at
+                .replace(pressed)
+                .is_some_and(|at| pressed.duration_since(at).as_secs() < 3);
+            if again {
+                self.should_quit = true;
+            } else if let Some(what) = self.running_write() {
+                self.status = Some(format!(
+                    "{what} is still running; quitting now leaves its target damaged. Press Ctrl-C again to quit anyway."
+                ));
+            } else {
+                self.request_quit();
+            }
             return;
         }
         // A running task owns the keyboard: Esc asks it to stop, everything else waits.
@@ -1627,6 +1647,13 @@ impl App {
     /// then quit.
     /// Quit, unless Commander holds staged edits: then its controller asks first, on its tab.
     fn request_quit(&mut self) {
+        // Quitting kills the worker threads, so a write in flight would be cut off (LTU-002/003).
+        if let Some(what) = self.running_write() {
+            self.status = Some(format!(
+                "{what} is still running; wait for it to finish (Esc cancels it) before quitting."
+            ));
+            return;
+        }
         // Edit Mode's writes on a copy are saved or dropped by its question first.
         if let Some(ex) = self
             .explorer
@@ -1634,6 +1661,11 @@ impl App {
             .filter(|e| e.has_unsaved_mode_edits())
         {
             ex.request_mode_close();
+            return;
+        }
+        // The Explorer's staged queue gets the same question as Commander's.
+        if let Some(ex) = self.explorer.as_mut().filter(|e| e.has_staged_edits()) {
+            ex.request_quit();
             return;
         }
         if !self
@@ -1654,6 +1686,46 @@ impl App {
         if let Some(c) = self.commander.as_mut() {
             c.request_quit();
         }
+    }
+
+    /// The first job that writes something, named for the status line; quitting would cut it off.
+    fn running_write(&self) -> Option<&'static str> {
+        if self.task.is_active() {
+            return Some("A task");
+        }
+        if self.commander.as_ref().is_some_and(|c| c.writing()) {
+            return Some("A Commander write");
+        }
+        if self.explorer.as_ref().is_some_and(|e| e.writing()) {
+            return Some("An Explorer write");
+        }
+        if self.inspect.as_ref().is_some_and(|i| i.writing()) {
+            return Some("An Inspect tool");
+        }
+        if self.backup.as_ref().is_some_and(|b| b.busy()) {
+            return Some("The backup");
+        }
+        if self.restore.as_ref().is_some_and(|r| r.busy()) {
+            return Some("The restore");
+        }
+        if self.build_disk.as_ref().is_some_and(|b| b.ctl.is_running()) {
+            return Some("The disk build");
+        }
+        if self.convert.as_ref().is_some_and(|c| c.ctl.is_running()) {
+            return Some("The conversion");
+        }
+        #[cfg(feature = "optical")]
+        if self.optical.as_ref().is_some_and(|o| o.ctl.is_running()) {
+            return Some("The rip");
+        }
+        if self
+            .archive
+            .as_ref()
+            .is_some_and(|a| a.ctl.is_extracting() || a.ctl.is_mounting())
+        {
+            return Some("The archive extraction");
+        }
+        None
     }
 
     /// Commander's Close: drop its controller and go back to the tab it was opened from.
@@ -1974,6 +2046,18 @@ impl App {
             w.is_error = true;
             return;
         }
+        // An existing file is replaced only after a second Enter on the same path (LTU-004).
+        if path.exists() && w.overwrite_ok.as_deref() != Some(path.as_path()) {
+            let w = self.newdisk.as_mut().unwrap();
+            w.status = Some(format!(
+                "{} already exists. Press Enter again to replace it.",
+                path.display()
+            ));
+            w.is_error = true;
+            w.overwrite_ok = Some(path);
+            return;
+        }
+        let w = self.newdisk.as_ref().unwrap();
         let size = w.size.trim().to_string();
         let name = w.name.trim().to_string();
         let from_dir = w.from_dir.trim().to_string();
@@ -1997,6 +2081,7 @@ impl App {
             cmd: match platform {
                 HdPlatform::X68k => {
                     HdCommand::X68k(crate::cli::verbs::new_x68k_hdd::NewX68kHddArgs {
+                        overwrite: true,
                         image: path.clone(),
                         size,
                         variant: crate::cli::verbs::new_x68k_hdd::CliVariant::Sasi,
@@ -2009,6 +2094,7 @@ impl App {
                 }
                 HdPlatform::SgiEfs => {
                     HdCommand::SgiEfs(crate::cli::verbs::new_sgi_hdd::NewSgiHddArgs {
+                        overwrite: true,
                         image: path.clone(),
                         size,
                         name,
@@ -2105,6 +2191,7 @@ impl App {
             let outcome = match target {
                 CdTarget::SgiEfs => crate::cli::verbs::new_sgi_cdrom::run(
                     crate::cli::verbs::new_sgi_cdrom::NewSgiCdromArgs {
+                        overwrite: true,
                         image: path.clone(),
                         size,
                         name,
@@ -2130,6 +2217,7 @@ impl App {
                     crate::cli::verbs::new_mac_cdrom::run(
                         fs,
                         crate::cli::verbs::new_mac_cdrom::NewMacCdromArgs {
+                            overwrite: true,
                             image: path.clone(),
                             size,
                             name,
@@ -2146,6 +2234,7 @@ impl App {
                 }
                 CdTarget::NextUfs => crate::cli::verbs::new_next_cdrom::run(
                     crate::cli::verbs::new_next_cdrom::NewNextCdromArgs {
+                        overwrite: true,
                         image: path.clone(),
                         size,
                         name,
@@ -5653,5 +5742,21 @@ mod tests {
         let status = app.status.clone().unwrap_or_default();
         assert!(status.starts_with("Refreshed: "), "{status}");
         assert!(status.ends_with("device(s) found"), "{status}");
+    }
+
+    #[test]
+    fn ctrl_c_waits_for_a_running_task_unless_pressed_twice() {
+        let mut app = App::headless_on(0);
+        app.start_task("Writing", |ctx| loop {
+            ctx.check_cancel()?;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        });
+        let ctrl_c = crossterm::event::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        app.on_key(ctrl_c);
+        assert!(!app.should_quit, "a running write keeps the app open");
+        assert!(app.status.as_deref().unwrap_or("").contains("Ctrl-C again"));
+        app.on_key(ctrl_c);
+        assert!(app.should_quit, "a second press quits anyway");
+        app.task.cancel();
     }
 }

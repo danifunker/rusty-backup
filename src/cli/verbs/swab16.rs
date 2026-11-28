@@ -32,9 +32,9 @@ pub struct Swab16Args {
     /// Rewrite INPUT itself instead of writing a separate OUTPUT.
     #[arg(long)]
     pub in_place: bool,
-    /// Overwrite OUTPUT when it already exists.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace OUTPUT when it already exists (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 }
 
 pub fn run(args: Swab16Args) -> Result<()> {
@@ -49,8 +49,11 @@ pub fn run(args: Swab16Args) -> Result<()> {
     };
 
     if let Some(o) = &out {
-        if o.exists() && !args.force {
-            bail!("{} already exists; pass --force to overwrite", o.display());
+        if o.exists() && !args.overwrite {
+            bail!(
+                "{} already exists; pass --overwrite to replace it",
+                o.display()
+            );
         }
         if same_file(&args.input, o) {
             bail!("OUTPUT is the same file as INPUT; use --in-place instead");

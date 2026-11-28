@@ -323,6 +323,11 @@ impl InspectController {
             .collect()
     }
 
+    /// A tool or export is writing the disk or an output file; closing the app would cut it off.
+    pub fn writing_now(&self) -> bool {
+        self.tools.writing() || self.export_running()
+    }
+
     pub fn swabbing(&self) -> bool {
         self.tools.swab.is_some()
     }

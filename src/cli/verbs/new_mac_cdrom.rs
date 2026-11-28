@@ -25,8 +25,12 @@ use crate::partition::mac_cd_builder::{write_mac_hfs_cd, MacCdFs, MacCdOptions};
 
 #[derive(Debug, Args)]
 pub struct NewMacCdromArgs {
-    /// Image file to create (conventionally `.iso`). Overwritten if it exists.
+    /// Image file to create (conventionally `.iso`).
     pub image: PathBuf,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 
     /// Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto`
     /// to size it to `--from-dir` plus filesystem overhead and headroom.
@@ -92,6 +96,7 @@ pub struct NewMacCdromArgs {
 }
 
 pub fn run(fs: MacCdFs, args: NewMacCdromArgs) -> Result<()> {
+    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
     let size_bytes = resolve_disc_size(&args, fs)?;
     let mut opts = MacCdOptions::new(size_bytes, args.name.clone(), fs);
     opts.block_size = args.block_size;

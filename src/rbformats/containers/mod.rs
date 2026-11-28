@@ -204,6 +204,13 @@ pub fn convert_floppy_container(
     out_path: &Path,
     target: ContainerKind,
 ) -> Result<ConvertReport> {
+    // The copy and the writers truncate the output first, which would empty the input (LWR-005).
+    if crate::model::same_file(in_path, out_path) {
+        anyhow::bail!(
+            "{} is both the input and the output; write the converted floppy to another file",
+            in_path.display()
+        );
+    }
     let head = crate::compat::read_head(in_path, 256)
         .with_context(|| format!("reading source {}", in_path.display()))?;
     let source = detect_container_kind(&head, Some(in_path));

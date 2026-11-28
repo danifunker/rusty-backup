@@ -36,6 +36,7 @@ mod cli_put_case;
 mod cli_ql;
 mod cli_restore_apm_driver;
 mod cli_restore_hfs;
+mod cli_safety;
 mod cli_sgi_hdd;
 mod cli_show_partmap;
 mod cli_x68000;

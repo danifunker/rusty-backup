@@ -84,6 +84,9 @@ pub fn run(args: MakeBootableArgs) -> Result<()> {
     if report.now_bootable {
         out_stdout(format!("{verb}: disk is bootable."));
         Ok(())
+    } else if !args.dry_run && report.still_missing.is_empty() {
+        // The re-check could not show a bootable disk, whatever was applied (LWR-013).
+        bail!("the disk is still not bootable after the changes (the re-check failed)");
     } else if report.still_missing.is_empty() {
         out_stdout(format!("{verb}: no changes needed."));
         Ok(())

@@ -1582,10 +1582,15 @@ impl CommanderController {
         Vec::new()
     }
 
+    /// A write is in flight (a pane's apply or tool, a copy, an Edit Mode save): closing kills it.
+    pub fn writing(&self) -> bool {
+        let panes = [&self.left, &self.right].iter().any(|p| p.writing_now());
+        panes || self.copy.is_some() || self.mode_busy()
+    }
+
     fn request_close(&mut self, quit: bool) -> Vec<Effect> {
         // A write in flight is not "unapplied": closing then killed it halfway (CCM-002).
-        let writing = [&self.left, &self.right].iter().any(|p| p.writing_now());
-        if writing || self.copy.is_some() || self.mode_busy() {
+        if self.writing() {
             return vec![Effect::Message(
                 "A write is still running; wait for it to finish before closing.".into(),
             )];

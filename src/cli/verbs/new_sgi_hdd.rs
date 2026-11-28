@@ -38,8 +38,12 @@ pub enum SgiFs {
 
 #[derive(Debug, Args)]
 pub struct NewSgiHddArgs {
-    /// Image file to create. Overwritten if it already exists.
+    /// Image file to create.
     pub image: PathBuf,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 
     /// Disk size (bytes or `K`/`M`/`G` suffixes, e.g. `50M`), or `auto` to fit `--from-dir` plus the
     /// volume header, `--swap` and filesystem overhead. Rounded up to a whole cylinder. Default 50M.
@@ -145,6 +149,7 @@ pub struct NewSgiHddArgs {
 }
 
 pub fn run(args: NewSgiHddArgs) -> Result<()> {
+    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
     let root_fs = match args.fs {
         SgiFs::Efs => SgiRootFs::Efs,
         SgiFs::Xfs => SgiRootFs::Xfs,

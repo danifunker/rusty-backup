@@ -13,10 +13,12 @@
 <h2>Arguments</h2>
 <dl class="args">
 <dt><code>&lt;IMAGE&gt;</code></dt>
-<dd>Image file to create (conventionally `.iso`). Overwritten if it exists</dd>
+<dd>Image file to create (conventionally `.iso`)</dd>
 </dl>
 <h2>Options</h2>
 <dl class="args">
+<dt><code>--overwrite</code></dt>
+<dd>Replace the image if it already exists</dd>
 <dt><code>--size</code></dt>
 <dd>Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto` to size it to `--from-dir` plus filesystem overhead and headroom. Defaults to 600M (a CD-R); keep an explicit size at or below your target media (~650-700 MiB for a CD), and use `auto` for an image you intend to mount rather than burn</dd>
 <dt><code>--from-dir</code></dt>

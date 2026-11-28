@@ -114,9 +114,9 @@ pub struct PartitionedHdArgs {
     #[arg(long, default_value = "1M")]
     pub align: String,
 
-    /// Overwrite `image` if it already exists.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace `image` if it already exists (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 }
 
 pub fn run(cmd: PartitionedHdCommand) -> Result<()> {
@@ -189,12 +189,7 @@ pub fn run(cmd: PartitionedHdCommand) -> Result<()> {
     let placed = provision::place(&specs, kind, disk_size, align, geometry)?;
     let sources = parse_fills(&args.fills, placed.len())?;
 
-    if args.image.exists() && !args.force {
-        bail!(
-            "{} already exists; pass --force to overwrite",
-            args.image.display()
-        );
-    }
+    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
 
     let req = ProvisionRequest {
         target_path: args.image.clone(),

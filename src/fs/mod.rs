@@ -637,7 +637,10 @@ pub use disk_core::filesystem::CompactResult;
 /// All reads are done at 512-byte-aligned offsets with 512-byte buffers so this
 /// function works on both regular files and raw character devices (e.g. /dev/rdiskN
 /// on macOS, which requires sector-aligned I/O).
-fn detect_filesystem_type<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> &'static str {
+pub(crate) fn detect_filesystem_type<R: Read + Seek>(
+    reader: &mut R,
+    partition_offset: u64,
+) -> &'static str {
     // Sector 0: FAT/NTFS/exFAT detection (boot sector, OEM ID at bytes 3-10).
     // Read a full 512-byte sector so the underlying raw-device read is aligned.
     if reader.seek(SeekFrom::Start(partition_offset)).is_err() {

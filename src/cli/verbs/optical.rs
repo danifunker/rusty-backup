@@ -404,33 +404,30 @@ fn run_rip_verb(args: RipArgs) -> Result<()> {
             })
         }
     });
-    drain_rip(progress)?;
+    drain_rip(progress, || worker.is_finished())?;
     worker
         .join()
         .map_err(|_| anyhow::anyhow!("rip worker thread panicked"))?
         .context("rip failed")
 }
 
-fn drain_rip(progress: Arc<Mutex<RipProgress>>) -> Result<()> {
+/// One look at a worker's shared status: (new log lines, step, done, total, finished, error).
+type Tick = (Vec<LogMessage>, String, u64, u64, bool, Option<String>);
+
+/// Print a worker's progress until it says it finished, or until its thread ends without
+/// saying so: the engines set `finished` only on success, so a failure hung here (LOP-001).
+fn drain(
+    what: &str,
+    worker_ended: impl Fn() -> bool,
+    mut tick: impl FnMut() -> Result<Tick>,
+) -> Result<()> {
     let mut last_op = String::new();
     let mut last_pct: i32 = -1;
     let mut tracker = crate::model::rate_tracker::RateTracker::default();
     loop {
         std::thread::sleep(Duration::from_millis(250));
-        let (logs, op, cur, total, finished, error) = match progress.lock() {
-            Ok(mut p) => {
-                let drained: Vec<LogMessage> = p.log_messages.drain(..).collect();
-                (
-                    drained,
-                    p.operation.clone(),
-                    p.current_bytes,
-                    p.total_bytes,
-                    p.finished,
-                    p.error.clone(),
-                )
-            }
-            Err(_) => bail!("rip worker poisoned its status mutex"),
-        };
+        let ended = worker_ended();
+        let (logs, op, cur, total, finished, error) = tick()?;
         for LogMessage { level, message } in logs {
             log_stderr(format!("[{level:?}] {message}"));
         }
@@ -454,13 +451,28 @@ fn drain_rip(progress: Arc<Mutex<RipProgress>>) -> Result<()> {
                 last_pct = pct;
             }
         }
-        if finished {
-            if let Some(e) = error {
-                bail!("rip failed: {e}");
-            }
+        if let (true, Some(e)) = (finished, error) {
+            bail!("{what} failed: {e}");
+        }
+        // The thread's own result (taken by the caller's join) says how it ended.
+        if finished || ended {
             return Ok(());
         }
     }
+}
+
+fn drain_rip(progress: Arc<Mutex<RipProgress>>, worker_ended: impl Fn() -> bool) -> Result<()> {
+    drain("rip", worker_ended, || match progress.lock() {
+        Ok(mut p) => Ok((
+            p.log_messages.drain(..).collect(),
+            p.operation.clone(),
+            p.current_bytes,
+            p.total_bytes,
+            p.finished,
+            p.error.clone(),
+        )),
+        Err(_) => bail!("rip worker poisoned its status mutex"),
+    })
 }
 
 // ---------------- convert ----------------
@@ -560,63 +572,28 @@ fn run_convert_verb(args: ConvertArgs) -> Result<()> {
             })
         }
     });
-    drain_convert(progress)?;
+    drain_convert(progress, || worker.is_finished())?;
     worker
         .join()
         .map_err(|_| anyhow::anyhow!("convert worker thread panicked"))?
         .context("convert failed")
 }
 
-fn drain_convert(progress: Arc<Mutex<ConvertProgress>>) -> Result<()> {
-    let mut last_op = String::new();
-    let mut last_pct: i32 = -1;
-    let mut tracker = crate::model::rate_tracker::RateTracker::default();
-    loop {
-        std::thread::sleep(Duration::from_millis(250));
-        let (logs, op, cur, total, finished, error) = match progress.lock() {
-            Ok(mut p) => {
-                let drained: Vec<LogMessage> = p.log_messages.drain(..).collect();
-                (
-                    drained,
-                    p.operation.clone(),
-                    p.current_bytes,
-                    p.total_bytes,
-                    p.finished,
-                    p.error.clone(),
-                )
-            }
-            Err(_) => bail!("convert worker poisoned its status mutex"),
-        };
-        for LogMessage { level, message } in logs {
-            log_stderr(format!("[{level:?}] {message}"));
-        }
-        // Sample every tick (the stage label resets the window between phases),
-        // even though we only print every 5%, so the rate/ETA is warm by then.
-        tracker.record(cur, &op);
-        if op != last_op {
-            log_stderr(format!("status: {op}"));
-            last_op = op;
-            last_pct = -1;
-        }
-        if total > 0 {
-            let pct = ((cur as f64 / total as f64) * 100.0) as i32;
-            if pct / 5 != last_pct / 5 {
-                log_stderr(format!(
-                    "  progress: {pct:>3}% ({}/{}){}",
-                    format_size(cur),
-                    format_size(total),
-                    tracker.suffix(cur, total),
-                ));
-                last_pct = pct;
-            }
-        }
-        if finished {
-            if let Some(e) = error {
-                bail!("convert failed: {e}");
-            }
-            return Ok(());
-        }
-    }
+fn drain_convert(
+    progress: Arc<Mutex<ConvertProgress>>,
+    worker_ended: impl Fn() -> bool,
+) -> Result<()> {
+    drain("convert", worker_ended, || match progress.lock() {
+        Ok(mut p) => Ok((
+            p.log_messages.drain(..).collect(),
+            p.operation.clone(),
+            p.current_bytes,
+            p.total_bytes,
+            p.finished,
+            p.error.clone(),
+        )),
+        Err(_) => bail!("convert worker poisoned its status mutex"),
+    })
 }
 
 // ---------------- browse ----------------

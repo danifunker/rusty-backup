@@ -122,6 +122,11 @@ pub struct BackupArgs {
     /// images them as-is. (The desktop sibling of cb-dos `/KEEPSWAP`.)
     #[arg(long = "keep-swap")]
     pub keep_swap: bool,
+
+    /// Write over a backup of the same name already in the destination: its old
+    /// files are removed first, so none of them mix into the new backup.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 pub fn run(args: BackupArgs) -> Result<()> {
@@ -129,6 +134,15 @@ pub fn run(args: BackupArgs) -> Result<()> {
         .name
         .clone()
         .unwrap_or_else(|| default_name(&args.source));
+    if crate::backup::backup_name_taken(&args.dest, &name) {
+        if !args.overwrite {
+            bail!(
+                "a backup named {name} already exists in {}; pass --overwrite to replace it or --name to pick another",
+                args.dest.display()
+            );
+        }
+        remove_old_backup(&args.dest, &name)?;
+    }
     let partition_filter = match &args.partitions {
         Some(list) => Some(resolve_partition_filter(&args.source, list)?),
         None => None,
@@ -308,6 +322,27 @@ fn spawn_progress_pump(progress: Arc<Mutex<BackupProgress>>) -> crate::cli::stat
             }
         }
     })
+}
+
+/// Clear an old backup of this name so none of its files survive into the new one.
+fn remove_old_backup(dest: &std::path::Path, name: &str) -> Result<()> {
+    let folder = dest.join(name);
+    // Only a folder this app wrote is cleared; anything else under that name is the user's.
+    if folder.is_dir() && !folder.join("metadata.json").is_file() {
+        bail!(
+            "{} is not a backup folder, so --overwrite leaves it alone; pick another --name",
+            folder.display()
+        );
+    }
+    if folder.is_dir() {
+        std::fs::remove_dir_all(&folder)
+            .with_context(|| format!("removing the old backup {}", folder.display()))?;
+    }
+    let vhd = dest.join(format!("{name}.vhd"));
+    if vhd.is_file() {
+        std::fs::remove_file(&vhd).with_context(|| format!("removing {}", vhd.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

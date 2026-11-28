@@ -46,6 +46,10 @@ pub struct BatchArgs {
     /// is stop-on-first-error.
     #[arg(long = "continue-on-error")]
     pub continue_on_error: bool,
+
+    /// Let a `disk` block or a `format` op replace a target image that already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -172,7 +176,8 @@ pub struct PutOp {
     pub type_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator: Option<String>,
-    #[serde(default)]
+    /// Replace an existing file; the script may spell it `overwrite`.
+    #[serde(default, alias = "overwrite")]
     pub force: bool,
     /// Allocate a zero-filled file of this size instead of copying
     /// `src`. When set, `src` is ignored (use `"src": "/dev/null"` to
@@ -226,6 +231,10 @@ pub fn run(args: BatchArgs) -> Result<()> {
     }
     if has_format && script.disk.is_some() {
         bail!("script cannot carry both a `disk` block and a `format` op");
+    }
+    // Building a fresh image replaces the target, so an existing one needs --overwrite (LCO-002).
+    if has_format || script.disk.is_some() {
+        crate::cli::outputs::check_new_output(&target.path, args.overwrite)?;
     }
 
     if args.dry_run {
@@ -865,13 +874,14 @@ fn apply_put(
         .list_directory(&parent)
         .map_err(|e| anyhow!("list_directory: {e}"))?;
     let existing = disk_core::filesystem::find_child(fold, &children, &name).cloned();
-    if let Some(ref e) = existing {
-        if !force {
-            bail!("{} already exists (set \"force\": true)", op.dst);
-        }
-        fs.delete_entry(&parent, e)
-            .map_err(|e| anyhow!("delete existing: {e}"))?;
+    if existing.is_some() && !force {
+        bail!("{} already exists (set \"overwrite\": true)", op.dst);
     }
+    // The old file goes only once the new one is written, so a failed create keeps it (LCO-001).
+    let policy = crate::fs::replace::ReplacePolicy {
+        on_conflict: crate::fs::replace::OnConflict::Replace,
+        preserve_meta: false,
+    };
 
     let type_code = op
         .type_code
@@ -891,7 +901,7 @@ fn apply_put(
 
     if let Some(n) = op.zero {
         let mut zr = crate::cli::parse::ZeroReader { remaining: n };
-        fs.create_file(&parent, &name, &mut zr, n, &options)
+        crate::fs::replace::create_or_replace(fs, &parent, &name, &mut zr, n, &options, policy)
             .map_err(|e| anyhow!("create_file: {e}"))?;
     } else {
         let meta =
@@ -899,7 +909,7 @@ fn apply_put(
         let len = meta.len();
         let mut hf =
             std::fs::File::open(&op.src).map_err(|e| anyhow!("open {}: {e}", op.src.display()))?;
-        fs.create_file(&parent, &name, &mut hf, len, &options)
+        crate::fs::replace::create_or_replace(fs, &parent, &name, &mut hf, len, &options, policy)
             .map_err(|e| anyhow!("create_file: {e}"))?;
     }
     Ok(())
