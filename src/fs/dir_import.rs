@@ -133,14 +133,20 @@ pub fn import_dir_cancellable(
     progress: &dyn Fn(&ImportStats),
     cancel: &dyn Fn() -> bool,
 ) -> Result<ImportStats> {
-    rb_fsimporter::import_dir_with(
+    let done = rb_fsimporter::import_dir_with(
         efs,
         dest,
         root,
         opts,
         Some(&AppExpander::default()),
         &ProgressHost { progress, cancel },
-    )
+    );
+    // What was written before a failure is on disk already; flushing the allocation state the
+    // driver holds keeps its directories from pointing at blocks still marked free (LWR-012).
+    if done.is_err() {
+        let _ = efs.sync_metadata();
+    }
+    done
 }
 
 /// What an import would skip and write, without writing; see [`rb_fsimporter::preflight_dir_with`].

@@ -363,7 +363,8 @@ impl BuildDiskState {
     fn commit(&mut self, row: Row, text: String) {
         match row {
             Row::OutputImage => {
-                let path = (!text.trim().is_empty()).then(|| std::path::PathBuf::from(text.trim()));
+                // `~/disk.img` names the home folder, as Backup, Restore and the picker read it (LTS-010).
+                let path = (!text.trim().is_empty()).then(|| super::expand_tilde(text.trim()));
                 self.act(BuildDiskAction::Picked {
                     purpose: purpose::OUTPUT_IMAGE,
                     path,

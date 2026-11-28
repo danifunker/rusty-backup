@@ -291,6 +291,7 @@ Usage: create [OPTIONS] <OUTPUT> <INPUTS>...
 **Options**
 
 - `--rle` — Compress forks with RLE90 (method 1) instead of storing uncompressed
+- `--overwrite` — Replace the output file if it already exists
 
 ### `archive extract`
 
@@ -782,6 +783,7 @@ Usage: convert [OPTIONS] <INPUT> <OUTPUT>
 
 - `--to` — Output format for directory (bulk) mode. Required when `input` is a directory; ignored for single-file mode (extension wins there)
 - `--recursive` — Walk the input directory recursively. Only meaningful in bulk mode
+- `--overwrite` — Replace output files that already exist
 
 ### `floppy info`
 
@@ -812,7 +814,7 @@ Usage: fsck [OPTIONS] <IMAGE>
 - `--checkonly` — Scan only. Never prompt, never repair. Exits non-zero on issues
 - `--repair` — Auto-repair detected issues without prompting
 - `--discard-log` — XFS only, with `--repair`: throw away a log that cannot be replayed (`xfs_repair -L`) before repairing. The changes the log holds are lost
-- `--prompt-timeout` — Seconds to wait for an interactive repair confirmation before resolving to "No" (default 30; or `[fsck] prompt-timeout` from the config file when set). `0` waits indefinitely (TTY only)
+- `--prompt-timeout` — Accepted so older scripts still run; `--repair` asks nothing, so it has no effect (LWR-018)
 - `--format` — Output format. `text` (default) emits the human-readable report; `json` / `yaml` emit a status-wrapped envelope mirroring the other read-only verbs. `csv` / `tsv` are rejected — the report is nested
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
 - `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
@@ -864,6 +866,7 @@ Usage: get-binhex [OPTIONS] <IMAGE> <SRC> <DST>
 **Options**
 
 - `--password` — Password for encrypted containers (WinImage IMZ) or an encrypted filesystem (APFS FileVault — the volume password or recovery key)
+- `--overwrite` — Replace the output file if it already exists
 - `-L` / `--literal` — Accepted for consistency with `ls`/`get`/`rm`; `get-binhex` always treats the source as an exact literal path (it never globs), so glob metacharacters in a name are addressed verbatim with or without it. A literal `/` in a name is written `\/` (or use a `:`-separated path on HFS / HFS+)
 
 ### `grow`
@@ -1547,7 +1550,7 @@ Usage: browse [OPTIONS] <SOURCE>
 Re-encode an optical image into a different format
 
 ```
-Usage: convert --format <FORMAT> <SOURCE> <DEST>
+Usage: convert [OPTIONS] --format <FORMAT> <SOURCE> <DEST>
 ```
 
 **Arguments**
@@ -1558,6 +1561,7 @@ Usage: convert --format <FORMAT> <SOURCE> <DEST>
 **Options**
 
 - `--format` — Output format
+- `--overwrite` — Replace the output files if it already exists
 
 ### `optical drives`
 
@@ -1765,6 +1769,7 @@ Usage: rip [OPTIONS] --device <DEVICE> --output <OUTPUT>
 - `--output` — Output path: `.iso` for `--format iso`, `.cue` for `--format bincue`
 - `--format` — 
 - `--eject` — Eject the disc after a successful rip
+- `--overwrite` — Replace the output files if it already exists
 
 ### `partmap`
 

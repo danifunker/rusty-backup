@@ -193,3 +193,38 @@ fn a_glob_on_a_case_sensitive_volume_matches_case() {
     assert!(listing.contains("a.c"), "a.c must survive:\n{listing}");
     assert!(!listing.contains("B.C"), "{listing}");
 }
+
+#[test]
+fn a_batch_on_a_backup_folder_edits_the_partition_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("src.img");
+    run(&["new", "volume", "fat", s(&img), "--size", "4M"]);
+    let bk = dir.path().join("bk");
+    run(&[
+        "backup",
+        s(&img),
+        s(&bk),
+        "--name",
+        "job",
+        "--format",
+        "zstd",
+    ]);
+    let folder = bk.join("job");
+    let script = dir.path().join("s.json");
+    let target = format!("{}@1", folder.display());
+    let body = serde_json::json!({
+        "schema": "rb-cli-batch/1",
+        "target": target,
+        "operations": [{"op": "mkdir", "path": "/NEWDIR"}],
+    });
+    std::fs::write(&script, body.to_string()).unwrap();
+    run(&["batch", s(&script)]);
+    let listing = run(&["ls", &target, "/"]);
+    assert!(listing.contains("NEWDIR"), "{listing}");
+    let leftovers: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "no temp file is left in the backup");
+}

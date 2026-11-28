@@ -152,6 +152,14 @@ static EFFECTIVE: OnceLock<EffectiveLogging> = OnceLock::new();
 
 static LOADED_CONFIG: OnceLock<crate::cli::config::Config> = OnceLock::new();
 
+/// The config file `install` read: `--config`, else the platform default.
+static LOADED_CONFIG_PATH: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// The config file in effect, for `config path` (LCO-017).
+pub fn loaded_config_path() -> Option<&'static std::path::Path> {
+    LOADED_CONFIG_PATH.get().map(|p| p.as_path())
+}
+
 /// Return the config loaded at startup by [`install`]. Empty `Config` if
 /// no file existed; `None` only if `install` hasn't been called yet
 /// (shouldn't happen outside of unit tests).
@@ -168,9 +176,23 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
         .config
         .clone()
         .or_else(crate::cli::config::default_path);
+    // A broken file at the default place no longer stops every verb, `config init --force`
+    // included (LCO-016); one named with --config still does, as asked for.
+    let mut config_warning = None;
     if let Some(path) = config_path {
-        let cfg = crate::cli::config::Config::load(&path)?;
+        let cfg = match crate::cli::config::Config::load(&path) {
+            Ok(cfg) => cfg,
+            Err(e) if flags.config.is_none() => {
+                config_warning = Some(format!(
+                    "Warning: ignoring {} ({e:#}); fix it or rewrite it with `rb-cli config init --force`",
+                    path.display()
+                ));
+                crate::cli::config::Config::default()
+            }
+            Err(e) => return Err(e),
+        };
         let _ = LOADED_CONFIG.set(cfg);
+        let _ = LOADED_CONFIG_PATH.set(path);
     } else {
         let _ = LOADED_CONFIG.set(crate::cli::config::Config::default());
     }
@@ -261,7 +283,11 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
         log_file: flags.log_file.clone(),
     };
 
-    Ok(EFFECTIVE.get_or_init(|| effective))
+    let installed = EFFECTIVE.get_or_init(|| effective);
+    if let Some(w) = config_warning {
+        log_stderr(w);
+    }
+    Ok(installed)
 }
 
 /// Return the effective configuration if `install` has been called.

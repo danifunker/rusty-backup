@@ -9,7 +9,7 @@
 <h1><code>rb-cli optical convert</code></h1>
 <p>Re-encode an optical image into a different format</p>
 <h2>Usage</h2>
-<pre><code>Usage: convert --format &lt;FORMAT&gt; &lt;SOURCE&gt; &lt;DEST&gt;</code></pre>
+<pre><code>Usage: convert [OPTIONS] --format &lt;FORMAT&gt; &lt;SOURCE&gt; &lt;DEST&gt;</code></pre>
 <h2>Arguments</h2>
 <dl class="args">
 <dt><code>&lt;SOURCE&gt;</code></dt>
@@ -21,6 +21,8 @@
 <dl class="args">
 <dt><code>--format</code></dt>
 <dd>Output format</dd>
+<dt><code>--overwrite</code></dt>
+<dd>Replace the output files if it already exists</dd>
 </dl>
 <footer>Auto-generated from the clap argument definitions in <code>src/cli/</code>. Re-run <code>cargo run --example generate_cli_docs</code> after grammar changes. rb-cli version reflects the binary built when this bundle was generated.</footer>
 </body></html>

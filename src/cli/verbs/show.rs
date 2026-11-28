@@ -122,8 +122,11 @@ fn show_partmap(
     let apm = Apm::parse(&mut file).map_err(|e| anyhow::anyhow!("parsing APM: {e}"))?;
     let bs = apm.ddr.block_size as u64;
 
+    // The map entry a data partition is, to the `IMG@N` position it is selected by (LCO-004).
+    let listed: Vec<usize> = table.partitions().iter().map(|p| p.index).collect();
+    let position = |i: usize| listed.iter().position(|&raw| raw == i).map(|n| n + 1);
     if format == OutputFormat::Text {
-        print_partmap_text(&apm);
+        print_partmap_text(&apm, &position);
         return Ok(());
     }
 
@@ -134,6 +137,7 @@ fn show_partmap(
         .enumerate()
         .map(|(i, e)| PartmapRow {
             index: i + 1,
+            position: position(i),
             type_: e.partition_type.clone(),
             name: e.name.clone(),
             start_block: e.start_block,
@@ -186,17 +190,26 @@ fn show_partmap_generic(
     table: &crate::partition::PartitionTable,
     format: OutputFormat,
 ) -> Result<()> {
+    // `idx` is the position `IMG@N`, `partmap` and `inspect` take; the table's own slot number
+    // (MBR logicals at 5+, SGI's volume-header slot) differs when entries are sparse (LCO-004).
     let parts = table.partitions();
+    let slot = |p: &crate::partition::PartitionInfo| table.native_slot(p);
+    let slots = table.has_native_slots();
     if format == OutputFormat::Text {
         out_stdout(format!("Partition table: {}", table.type_name()));
+        let head = if slots { "  slot" } else { "" };
         out_stdout(format!(
-            "{:>3}  {:<28}  {:>12}  {:>14}",
+            "{:>3}  {:<28}  {:>12}  {:>14}{head}",
             "idx", "type", "start_lba", "bytes"
         ));
-        for p in &parts {
+        for (i, p) in parts.iter().enumerate() {
+            let tail = match (slots, slot(p)) {
+                (true, Some(n)) => format!("  @s{n}"),
+                _ => String::new(),
+            };
             out_stdout(format!(
-                "{:>3}  {:<28}  {:>12}  {:>14}",
-                p.index + 1,
+                "{:>3}  {:<28}  {:>12}  {:>14}{tail}",
+                i + 1,
                 p.type_name,
                 p.start_lba,
                 p.size_bytes
@@ -206,8 +219,10 @@ fn show_partmap_generic(
     }
     let rows: Vec<GenericPartRow> = parts
         .iter()
-        .map(|p| GenericPartRow {
-            index: p.index + 1,
+        .enumerate()
+        .map(|(i, p)| GenericPartRow {
+            index: i + 1,
+            slot: slot(p).filter(|_| slots),
             type_: p.type_name.clone(),
             type_string: p.partition_type_string.clone(),
             start_lba: p.start_lba,
@@ -236,6 +251,8 @@ struct GenericPartmapPayload {
 #[derive(serde::Serialize)]
 struct GenericPartRow {
     index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<u32>,
     #[serde(rename = "type")]
     type_: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -246,7 +263,7 @@ struct GenericPartRow {
 
 /// Render the APM as text: DDR + driver descriptor map, then one row per
 /// partition entry with boot metadata appended for driver partitions.
-fn print_partmap_text(apm: &Apm) {
+fn print_partmap_text(apm: &Apm, position: &dyn Fn(usize) -> Option<usize>) {
     let bs = apm.ddr.block_size as u64;
     out_stdout(format!(
         "DDR: block_size={} block_count={} drivers={}",
@@ -263,12 +280,14 @@ fn print_partmap_text(apm: &Apm) {
     }
     out_stdout(format!("Map entries: {}", apm.map_entry_count));
     out_stdout(format!(
-        "{:>3}  {:<24}  {:<24}  {:>10}  {:>10}  {:>10}  status",
-        "idx", "type", "name", "start", "blocks", "bytes"
+        "{:>3}  {:>5}  {:<24}  {:<24}  {:>10}  {:>10}  {:>10}  status",
+        "idx", "entry", "type", "name", "start", "blocks", "bytes"
     ));
     for (i, e) in apm.entries.iter().enumerate() {
+        let idx = position(i).map_or_else(|| "-".to_string(), |n| n.to_string());
         let mut line = format!(
-            "{:>3}  {:<24}  {:<24}  {:>10}  {:>10}  {:>10}  0x{:08x}",
+            "{:>3}  {:>5}  {:<24}  {:<24}  {:>10}  {:>10}  {:>10}  0x{:08x}",
+            idx,
             i + 1,
             e.partition_type,
             e.name,
@@ -318,7 +337,10 @@ struct DriverRow {
 
 #[derive(Debug, Serialize)]
 struct PartmapRow {
+    /// The map entry, counting the map and drivers.
     index: usize,
+    /// What `IMG@N` selects it as; none for the map and drivers.
+    position: Option<usize>,
     #[serde(rename = "type")]
     type_: String,
     name: String,
@@ -496,7 +518,41 @@ fn show_devices(removable_only: bool, format: OutputFormat) -> Result<()> {
             Ok(())
         }
         OutputFormat::Json | OutputFormat::Yaml => emit_envelope(format, &Envelope::ok(filtered)),
-        OutputFormat::Csv | OutputFormat::Tsv => emit_csv_or_tsv(format, &filtered),
+        OutputFormat::Csv | OutputFormat::Tsv => {
+            // A flat row can't hold a list, so the mount points join with `;` (LCO-009).
+            let flat: Vec<DeviceCsvRow> = filtered.iter().map(DeviceCsvRow::from).collect();
+            emit_csv_or_tsv(format, &flat)
+        }
+    }
+}
+
+/// [`DeviceRow`] for CSV / TSV, whose cells are scalars.
+#[derive(Debug, Serialize)]
+struct DeviceCsvRow {
+    path: String,
+    name: String,
+    size_bytes: u64,
+    removable: bool,
+    read_only: bool,
+    system_disk: bool,
+    bus_protocol: String,
+    media_name: String,
+    mount_points: String,
+}
+
+impl From<&DeviceRow> for DeviceCsvRow {
+    fn from(d: &DeviceRow) -> Self {
+        DeviceCsvRow {
+            path: d.path.clone(),
+            name: d.name.clone(),
+            size_bytes: d.size_bytes,
+            removable: d.removable,
+            read_only: d.read_only,
+            system_disk: d.system_disk,
+            bus_protocol: d.bus_protocol.clone(),
+            media_name: d.media_name.clone(),
+            mount_points: d.mount_points.join(";"),
+        }
     }
 }
 
@@ -519,4 +575,28 @@ struct DeviceRow {
 
 fn emit_csv_or_tsv<T: Serialize>(format: OutputFormat, rows: &[T]) -> Result<()> {
     crate::cli::output::emit_csv_or_tsv(format, rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_row_writes_as_csv() {
+        let row = DeviceRow {
+            path: "/dev/disk4".into(),
+            name: "Card".into(),
+            size_bytes: 1 << 30,
+            removable: true,
+            read_only: false,
+            system_disk: false,
+            bus_protocol: "USB".into(),
+            media_name: "SD".into(),
+            mount_points: vec!["/Volumes/A".into(), "/Volumes/B".into()],
+        };
+        let mut w = csv::Writer::from_writer(Vec::new());
+        w.serialize(DeviceCsvRow::from(&row)).unwrap();
+        let text = String::from_utf8(w.into_inner().unwrap()).unwrap();
+        assert!(text.contains("/Volumes/A;/Volumes/B"), "{text}");
+    }
 }

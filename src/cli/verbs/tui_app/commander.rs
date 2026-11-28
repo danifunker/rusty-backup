@@ -184,8 +184,8 @@ impl CommanderView {
             match effect {
                 Effect::CloseScreen => self.closed = true,
                 Effect::Quit => self.quit = true,
-                // The controller turns pane messages into its status line; a stray one goes there too.
-                Effect::Message(_) => {}
+                // A refusal such as "a write is still running" came back only as an effect (LTS-004).
+                Effect::Message(msg) => self.ctl.show_message(msg),
                 other => self.waiting.push_back(other),
             }
         }
@@ -602,7 +602,9 @@ impl CommanderView {
                 }),
                 None => None,
             },
+            // Enter answers yes only to a safe question; a destructive one needs `y`, as `Ask` does (LTS-005).
             Modal::Confirm(spec) => match code {
+                KeyCode::Enter if spec.destructive => None,
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => Some(A::Confirmed {
                     purpose: spec.purpose,
                     yes: true,

@@ -58,8 +58,12 @@ fn init(path: Option<std::path::PathBuf>, force: bool) -> Result<()> {
 }
 
 fn path_cmd() -> Result<()> {
-    let p =
-        default_path().ok_or_else(|| anyhow::anyhow!("can't locate config home (HOME unset)"))?;
+    // The file `--config` named wins, as it does for every verb (LCO-017).
+    let p = match crate::cli::logging::loaded_config_path() {
+        Some(p) => p.to_path_buf(),
+        None => default_path()
+            .ok_or_else(|| anyhow::anyhow!("can't locate config home (HOME unset)"))?,
+    };
     out_stdout(p.display().to_string());
     Ok(())
 }

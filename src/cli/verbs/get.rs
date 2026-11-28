@@ -500,11 +500,27 @@ fn extract_file_to_host(
             return Ok(true);
         }
     }
-    let mut out = std::fs::File::create(host_target)
-        .with_context(|| format!("creating {}", host_target.display()))?;
-    fs.write_file_to(entry, &mut out)
-        .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
-    Ok(true)
+    // Written beside the target and renamed over it, so a read error leaves no truncated file
+    // and, under --force, keeps the one it was replacing (LFI-015).
+    let name = host_target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    let part = host_target.with_file_name(format!(".{}.part", name.unwrap_or_default()));
+    let written = std::fs::File::create(&part)
+        .with_context(|| format!("creating {}", part.display()))
+        .and_then(|mut out| {
+            fs.write_file_to(entry, &mut out)
+                .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
+            out.sync_all().context("flushing the extracted file")
+        })
+        .and_then(|()| {
+            std::fs::rename(&part, host_target)
+                .with_context(|| format!("moving it into place at {}", host_target.display()))
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written.map(|()| true)
 }
 
 /// Write raw bytes to the host with conflict-handling. Used for

@@ -139,13 +139,13 @@ pub fn run(args: ConvertArgs) -> Result<()> {
             .iter()
             .any(|i| matches!(&i.found, Ok(c) if c.kind == kind));
         if explicit && pick.is_none() && present && kind != ImageKind::HardDisk {
-            eprintln!(
+            log_stderr(format!(
                 "Warning: {} is not a {} format; those go to {} (choose with --{}-to)",
                 format.label(),
                 kind.label().to_ascii_lowercase(),
                 kind.default_format().label(),
                 kind.label().to_ascii_lowercase()
-            );
+            ));
         }
         if let Some(f) = pick {
             if let Some(why) = f.unavailable() {
