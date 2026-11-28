@@ -114,6 +114,15 @@ impl WriterWindow {
         }
     }
 
+    /// Moving off the file row with a path typed hands it over, as Enter does.
+    fn leave_image(&mut self, edited: bool) -> Option<DiskWriteAction> {
+        if !edited {
+            return None;
+        }
+        self.image_edited = false;
+        self.image_target()
+    }
+
     /// The typed image file as the controller's target, when one was typed.
     pub(super) fn image_target(&self) -> Option<DiskWriteAction> {
         let path = expand_tilde(self.image.trim());
@@ -209,22 +218,26 @@ impl WriterWindow {
         let act = |a: Option<DiskWriteAction>| a.map_or(WriterKey::Done, WriterKey::Act);
         // A file typed and left without Enter still becomes the target, or Write went to the
         // device picked before (LTU-014).
-        let leaving = row == WRow::Image && std::mem::take(&mut self.image_edited);
-        let typed = leaving.then(|| self.image_target()).flatten();
+        let edited = row == WRow::Image && self.image_edited;
         match code {
             KeyCode::Esc => WriterKey::Close,
             KeyCode::Down => {
+                let typed = self.leave_image(edited);
                 self.step(w, 1);
                 act(typed)
             }
             KeyCode::Up | KeyCode::BackTab => {
+                let typed = self.leave_image(edited);
                 self.step(w, -1);
                 act(typed)
             }
             KeyCode::Tab if row == WRow::Image => WriterKey::BrowseImage,
             KeyCode::Enter => match row {
                 WRow::Device => WriterKey::PickDevice,
-                WRow::Image => act(self.image_target()),
+                WRow::Image => {
+                    self.image_edited = false;
+                    act(self.image_target())
+                }
                 WRow::Write => WriterKey::Write,
                 _ => {
                     self.step(w, 1);

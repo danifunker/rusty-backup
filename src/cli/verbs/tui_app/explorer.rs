@@ -767,13 +767,13 @@ impl CommanderView {
                     shape: ed.shape,
                 };
                 let name = ed.name.clone();
-                // Clean only once the save was taken: staged, or already being written. A refused
-                // one left the buffer looking saved, and Esc then lost the edits (LTS-006).
+                // Clean only once the save was staged (an auto-apply pane keeps it queued while it
+                // writes); a refused one left the buffer looking saved, and Esc lost the edits (LTS-006).
                 let pane = self.ctl.pane(Side::Left);
                 let before = pane.queue.len();
                 self.send(CommanderAction::Pane(Side::Left, save));
                 let pane = self.ctl.pane(Side::Left);
-                let taken = pane.queue.len() > before || pane.writing_now();
+                let taken = pane.queue.len() > before;
                 if let Some(ed) = self.ex.as_mut().and_then(|e| e.editor.as_mut()) {
                     match taken {
                         true => {

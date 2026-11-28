@@ -181,7 +181,7 @@ Usage: put [OPTIONS] <IMAGE> <HOST_FILE> <MAC_PATH>
 
 ### `api hfs put-boot`
 
-Overwrite the 1024-byte boot block region at offset 0. The source must be at most 1024 bytes and is written verbatim — no padding, no HFS B-tree touch. Operates on the file's byte 0 regardless of any APM wrapping
+Write up to 1024 bytes verbatim over the HFS volume's boot blocks: byte 0 of a flat image, the HFS partition of an APM disk. A disk with more than one candidate volume is refused
 
 ```
 Usage: put-boot <IMAGE> <BB_FILE>

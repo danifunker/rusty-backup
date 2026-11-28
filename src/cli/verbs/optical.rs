@@ -2273,7 +2273,10 @@ fn extract_to_tar(
 ) -> Result<()> {
     let recursive = args.path.is_none() || args.recursive;
     // A tar holds data forks only, so asking for forks there is refused, not ignored (LOP-011).
-    if args.resource_forks.is_some() {
+    if args
+        .resource_forks
+        .is_some_and(|m| !matches!(m, CliResourceForkMode::DataOnly))
+    {
         bail!("--tar keeps data forks only; extract with --to to keep resource forks");
     }
     let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;

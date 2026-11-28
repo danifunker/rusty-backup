@@ -342,7 +342,8 @@ fn print_wire_entry(entry: &crate::remote::protocol::WireEntry) {
     let cr = cr.as_deref().unwrap_or("    ");
     out_stdout(format!(
         "{kind}  {:>10}  {t} {cr}  {}",
-        entry.size, entry.name
+        entry.size,
+        terminal_safe(&entry.name)
     ));
 }
 
@@ -355,7 +356,9 @@ fn print_entry(
     let kind = kind_of(entry);
     // A symlink's target follows its name, as `ls -l` shows it.
     let display_name = match (&entry.entry_type, &entry.symlink_target) {
-        (disk_core::entry::EntryType::Symlink, Some(t)) => format!("{display_name} -> {t}"),
+        (disk_core::entry::EntryType::Symlink, Some(t)) => {
+            format!("{display_name} -> {}", terminal_safe(t))
+        }
         _ => display_name.to_string(),
     };
     let date = if time {
@@ -414,11 +417,6 @@ pub fn colon_mode(fs: &dyn Filesystem, path: &str) -> bool {
     fs.uses_colon_paths() && path.contains(':')
 }
 
-/// Walk `path` inside a generic filesystem, one component at a time.
-///
-/// The path is tokenised with [`crate::cli::parse::split_image_path`], so a
-/// literal `/` inside a name can be addressed as `\/` (slash grammar) or by
-/// using `:` separators on HFS / HFS+ (colon grammar). See that function.
 /// A name for the terminal: raw bytes as `\xNN`, and control characters too, so a hostile name
 /// carrying ESC cannot drive the terminal (LFI-022).
 fn terminal_safe(name: &str) -> String {
@@ -435,6 +433,11 @@ fn terminal_safe(name: &str) -> String {
         .collect()
 }
 
+/// Walk `path` inside a generic filesystem, one component at a time.
+///
+/// The path is tokenised with [`crate::cli::parse::split_image_path`], so a
+/// literal `/` inside a name can be addressed as `\/` (slash grammar) or by
+/// using `:` separators on HFS / HFS+ (colon grammar). See that function.
 pub fn resolve_path(fs: &mut dyn Filesystem, path: &str) -> Result<disk_core::entry::FileEntry> {
     let colon = colon_mode(fs, path);
     let components = crate::cli::parse::split_image_path(path, colon);
