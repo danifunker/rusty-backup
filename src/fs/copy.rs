@@ -229,7 +229,7 @@ pub fn copy_into(
 }
 
 /// The deepest folder nesting a copy follows before calling the source damaged.
-const MAX_DEPTH: usize = 512;
+pub const MAX_DEPTH: usize = 512;
 
 #[allow(clippy::too_many_arguments)]
 fn copy_recursive(

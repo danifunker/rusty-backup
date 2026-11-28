@@ -188,15 +188,12 @@ pub fn run(args: LsArgs) -> Result<()> {
         ));
     }
 
-    // Default case rule: insensitive on classic case-insensitive
-    // filesystems, sensitive elsewhere. Phase B is conservative and
-    // simply leaves the default insensitive on every filesystem because
-    // it's the safer match for retro disks; CLI flags override.
-    let case_insensitive = match (args.ignore_case, args.case_sensitive) {
-        (true, _) => true,
-        (_, true) => false,
-        _ => true,
-    };
+    // With neither flag, match the way the filesystem looks names up (LFI-005).
+    let case_insensitive = crate::cli::glob::case_insensitive(
+        args.ignore_case,
+        args.case_sensitive,
+        fs.case_insensitive_lookup(),
+    );
 
     // `--owner`: build the uid/gid → name map once from the image's own account
     // files. Cheap and best-effort; an image with no `/etc/passwd` yields an

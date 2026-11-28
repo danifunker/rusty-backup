@@ -125,11 +125,12 @@ pub fn run(args: TarArgs) -> Result<()> {
     };
 
     // Build the exclude matcher from the compiled glob patterns.
-    let case_insensitive = match (args.ignore_case, args.case_sensitive) {
-        (true, _) => true,
-        (_, true) => false,
-        _ => true,
-    };
+    // With neither flag, match the way the filesystem looks names up (LFI-005).
+    let case_insensitive = crate::cli::glob::case_insensitive(
+        args.ignore_case,
+        args.case_sensitive,
+        fs.case_insensitive_lookup(),
+    );
     let mut excludes = Vec::new();
     for ex in &args.exclude {
         excludes.extend(compile_patterns(ex, case_insensitive)?);

@@ -177,6 +177,37 @@ fn split_top_level(s: &str) -> Vec<String> {
 /// Returns `(parent_entry, child_entry, full_path_string)` triples so
 /// callers (e.g. `rm`) have both the parent FileEntry needed for
 /// delete operations and the leaf entry to act on.
+/// Whether a glob folds case: a flag decides, else the filesystem's own lookup rule.
+pub fn case_insensitive(ignore_case: bool, case_sensitive: bool, fs_folds: bool) -> bool {
+    match (ignore_case, case_sensitive) {
+        (true, _) => true,
+        (_, true) => false,
+        _ => fs_folds,
+    }
+}
+
+/// Refuse a folder nested past [`crate::fs::copy::MAX_DEPTH`]: a damaged catalog whose
+/// folder lists an ancestor would otherwise recurse until the stack ran out (LFI-007).
+pub fn check_depth(path: &str) -> Result<()> {
+    let max = crate::fs::copy::MAX_DEPTH;
+    if path.matches('/').count() > max {
+        return Err(anyhow!(
+            "{path} is nested more than {max} folders deep; the volume may be damaged"
+        ));
+    }
+    Ok(())
+}
+
+/// With `-r` a matched folder brings its whole tree, so a match inside it would land twice (LFI-008).
+pub fn drop_nested(matches: &mut Vec<(FileEntry, FileEntry, String)>) {
+    let dirs: Vec<String> = matches
+        .iter()
+        .filter(|(_, e, _)| e.is_directory())
+        .map(|(_, _, full)| format!("{full}/"))
+        .collect();
+    matches.retain(|(_, _, full)| !dirs.iter().any(|d| full.starts_with(d.as_str())));
+}
+
 pub fn collect_matches(
     fs: &mut dyn Filesystem,
     includes: &[Pattern],
@@ -196,6 +227,7 @@ fn walk(
     excludes: &[Pattern],
     out: &mut Vec<(FileEntry, FileEntry, String)>,
 ) -> Result<()> {
+    check_depth(parent_path)?;
     let children = fs
         .list_directory(parent)
         .map_err(|e| anyhow!("list_directory({parent_path:?}): {e}"))?;

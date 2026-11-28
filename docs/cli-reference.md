@@ -1503,6 +1503,7 @@ Usage: extract [OPTIONS] --to <TO> <SOURCE>
 
 - `--to` — Destination file for the extracted boot image
 - `--index` — Which boot entry to extract (default 0; see `optical info`)
+- `--overwrite` — Replace `--to` if it already exists
 
 ### `optical boot replace`
 
@@ -1615,6 +1616,7 @@ Usage: extract [OPTIONS] <SOURCE>
 - `--on-error` — What to do when an entry can't be extracted (a read error, a file the destination refuses). `ask` prompts on the terminal: skip it, continue with all errors, or stop. Defaults to `ask` when stdin and stderr are a terminal, otherwise `stop`. Ignored with `--tar`
 - `--filesystem` — Which filesystem to extract from on a hybrid Mac/PC disc. `auto` (default) uses the primary (ISO 9660); `hfs` extracts the Apple HFS side; `iso` forces the ISO 9660 tree. See `optical info`
 - `--filesystem-index` — Which filesystem to open when a disc carries more than one of the same kind — Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the list `optical info` prints. Overrides `--filesystem`
+- `--overwrite` — With `--tar`: replace the tar file if it already exists
 
 ### `optical info`
 

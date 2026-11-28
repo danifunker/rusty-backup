@@ -190,7 +190,6 @@ pub fn run(args: CpArgs) -> Result<()> {
         flatten: args.flatten,
         preserve_times: args.preserve_times,
     };
-    let case_insensitive = !args.case_sensitive; // default-insensitive, like get
 
     // --- Open source (read-only, streaming) ------------------------------
     let pw = args.password.as_deref().map(|s| s.as_bytes());
@@ -232,6 +231,12 @@ pub fn run(args: CpArgs) -> Result<()> {
         .map_err(|e| anyhow!("opening destination filesystem for write: {e}"))?;
 
     // --- Selection + copy ------------------------------------------------
+    // With neither flag, match the way the source filesystem looks names up (LFI-005).
+    let case_insensitive = crate::cli::glob::case_insensitive(
+        args.ignore_case,
+        args.case_sensitive,
+        src.case_insensitive_lookup(),
+    );
     let stats = if has_glob_chars(&args.src) || !args.exclude.is_empty() {
         copy_glob(&mut *src, &mut *dst, &args, &opts, case_insensitive)?
     } else {
@@ -381,6 +386,9 @@ fn copy_glob(
     }
     // Shallowest-first so parent directories are created before their files.
     matches.sort_by_key(|(_, _, full)| full.matches('/').count());
+    if args.recursive {
+        crate::cli::glob::drop_nested(&mut matches);
+    }
 
     // Free-space preflight. Project each match non-recursively (so `**`
     // file matches are counted once); recursion undercounts directory-only

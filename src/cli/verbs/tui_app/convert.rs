@@ -114,7 +114,8 @@ fn step<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
     match list.iter().position(|x| *x == cur) {
         Some(i) if forward => list[(i + 1) % n],
         Some(i) => list[(i + n - 1) % n],
-        None => list[0],
+        // An empty list (a slim build with no usable format) keeps the value (LTU-007).
+        None => list.first().copied().unwrap_or(cur),
     }
 }
 
@@ -589,6 +590,7 @@ impl App {
         self.progress = Some(Progress {
             shared: Arc::new(Mutex::new(ProgressShared::default())),
             tracker: RateTracker::default(),
+            tab: super::TabId::Convert,
             label: "Converting".to_string(),
         });
     }

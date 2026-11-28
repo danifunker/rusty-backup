@@ -95,6 +95,8 @@ struct Progress {
     shared: Arc<Mutex<ProgressShared>>,
     tracker: RateTracker,
     label: String,
+    /// The screen whose job this bar shows; only Esc there cancels it (LTU-005).
+    tab: TabId,
 }
 
 /// One row of a disk's partition table read without elevation (the Inspect screen's fallback).
@@ -225,6 +227,10 @@ struct FilePicker {
     new_folder: Option<String>,
     /// The flow suite's answer (`controller::picks`), given on the [`SCRIPTED_PICK`] key.
     scripted: Option<std::path::PathBuf>,
+    /// The existing file a Save pick was told about, so the next confirm replaces it.
+    replace_ok: Option<std::path::PathBuf>,
+    /// The flow suite answered; its script handles any replace question itself.
+    scripted_answer: bool,
 }
 
 /// Set when a picker with a scripted answer opens; the run loop then sends it [`SCRIPTED_PICK`].
@@ -253,6 +259,8 @@ impl FilePicker {
             sel: 0,
             new_folder: None,
             scripted,
+            replace_ok: None,
+            scripted_answer: false,
         }
     }
     fn with_recent(mut self, recent: Vec<String>) -> Self {
@@ -269,6 +277,7 @@ impl FilePicker {
     fn handle_key(&mut self, code: KeyCode) -> Option<PickResult> {
         if code == SCRIPTED_PICK {
             let path = self.scripted.take()?;
+            self.scripted_answer = true;
             self.browse = false;
             self.input = path.display().to_string();
             return self.confirm_input();
@@ -337,7 +346,9 @@ impl FilePicker {
                 !path.is_dir() && parent.is_some_and(|p| p.is_dir())
             }
         };
-        if ok {
+        if ok && self.kind == PickKind::Save {
+            self.confirm_save(path)
+        } else if ok {
             Some(PickResult::Confirm(path))
         } else {
             let what = match self.kind {
@@ -354,6 +365,21 @@ impl FilePicker {
             });
             None
         }
+    }
+
+    /// A Save onto an existing file takes a second confirm, as a native save panel asks (LTU-008).
+    fn confirm_save(&mut self, path: std::path::PathBuf) -> Option<PickResult> {
+        let asked = self.replace_ok.as_deref() == Some(path.as_path());
+        if path.is_file() && !asked && !self.scripted_answer {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            self.error = Some(format!(
+                "{} already exists. Press Enter again to replace it.",
+                name.unwrap_or_else(|| path.display().to_string())
+            ));
+            self.replace_ok = Some(path);
+            return None;
+        }
+        Some(PickResult::Confirm(path))
     }
 
     fn enter_browse(&mut self) {
@@ -515,12 +541,14 @@ impl FilePicker {
                 }
                 None
             }
-            // File mode: descend dirs, confirm files; Save overwrites the file picked.
+            // File mode: descend dirs, confirm files; Save asks before replacing the file picked.
             PickKind::File | PickKind::Save => {
                 if is_dir {
                     self.populate(path);
                     self.sel = 0;
                     None
+                } else if self.kind == PickKind::Save {
+                    self.confirm_save(path)
                 } else {
                     Some(PickResult::Confirm(path))
                 }
@@ -1749,7 +1777,8 @@ impl App {
     }
 
     fn on_back(&mut self) {
-        if self.progress.is_some() {
+        let here = self.current();
+        if self.progress.as_ref().is_some_and(|p| p.tab == here) {
             self.cancel_progress();
         } else {
             self.request_quit();
@@ -1757,34 +1786,46 @@ impl App {
     }
 
     fn cancel_progress(&mut self) {
-        if let Some(p) = &self.progress {
+        // Only the job of the screen the Esc came from stops; another tab's run goes on (LTU-005).
+        let here = self.current();
+        if let Some(p) = self.progress.as_ref().filter(|p| p.tab == here) {
             if let Ok(mut s) = p.shared.lock() {
                 s.cancel = true;
             }
         }
-        // Also signal a running backup / restore to stop.
-        if let Some(b) = self.backup.as_mut() {
-            use crate::controller::backup::BackupAction;
-            if b.ctl.is_running() {
-                b.act(BackupAction::Cancel);
-                b.cancel_note = true;
-            } else if b.ctl.start_pending() {
-                b.act(BackupAction::CancelPendingStart);
+        match here {
+            TabId::Backup => {
+                if let Some(b) = self.backup.as_mut() {
+                    use crate::controller::backup::BackupAction;
+                    if b.ctl.is_running() {
+                        b.act(BackupAction::Cancel);
+                        b.cancel_note = true;
+                    } else if b.ctl.start_pending() {
+                        b.act(BackupAction::CancelPendingStart);
+                    }
+                }
             }
-        }
-        self.restore_cancel();
-        if let Some(c) = self.convert.as_mut() {
-            if c.ctl.is_running() {
-                c.act(crate::controller::convert::ConvertAction::Cancel);
+            TabId::Restore => self.restore_cancel(),
+            TabId::Convert => {
+                if let Some(c) = self.convert.as_mut() {
+                    if c.ctl.is_running() {
+                        c.act(crate::controller::convert::ConvertAction::Cancel);
+                    }
+                }
             }
-        }
-        #[cfg(feature = "optical")]
-        if let Some(o) = self.optical.as_mut() {
-            if o.ctl.is_running() {
-                o.act(crate::controller::optical::OpticalAction::Cancel);
+            #[cfg(feature = "optical")]
+            TabId::Optical => {
+                if let Some(o) = self.optical.as_mut() {
+                    if o.ctl.is_running() {
+                        o.act(crate::controller::optical::OpticalAction::Cancel);
+                    }
+                }
             }
+            _ => {}
         }
-        self.progress = None;
+        if self.progress.as_ref().is_some_and(|p| p.tab == here) {
+            self.progress = None;
+        }
     }
 
     /// Land a finished device refresh on the status line.
@@ -4907,6 +4948,8 @@ mod tests {
             s.writer.target_image(),
             s.log
         );
+        // A frame passes while the question is up; it must not close the writer (LTS-002).
+        app.tick();
         ikey(&mut app, KeyCode::Char('y'));
         inspect_settle(&mut app);
         let note = inspect_note(&app);

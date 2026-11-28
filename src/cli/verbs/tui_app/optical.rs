@@ -743,6 +743,7 @@ impl App {
             self.progress = Some(Progress {
                 shared: Arc::new(Mutex::new(ProgressShared::default())),
                 tracker: RateTracker::default(),
+                tab: super::TabId::Optical,
                 label: label.to_string(),
             });
         }

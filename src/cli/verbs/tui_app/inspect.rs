@@ -198,6 +198,8 @@ pub(super) struct InspectState {
     convert: Option<PathBuf>,
     /// The writer's run is on screen; its end becomes the note.
     writing: bool,
+    /// Write was pressed and the writer is still asking (Confirm, typed device name).
+    write_asked: bool,
     /// A backup was closed here; the app closes the shared folder (Restore too).
     pub(super) closed_backup: bool,
 }
@@ -250,6 +252,7 @@ impl InspectState {
             optical: None,
             convert: None,
             writing: false,
+            write_asked: false,
             closed_backup: false,
         }
     }
@@ -1327,8 +1330,9 @@ impl App {
                     p.input = s.win.image.clone();
                     s.picker = Some((Pick::WriterImage, p));
                 }
+                // The run starts only once its question is answered (LTS-002).
                 WriterKey::Write => {
-                    s.writing = true;
+                    s.write_asked = true;
                     s.wact(DiskWriteAction::Write);
                 }
                 WriterKey::Close => s.wact(DiskWriteAction::Close),
@@ -1419,6 +1423,15 @@ impl App {
         let fx = s.hfs.tick();
         s.absorb(Who::Hfs, fx);
         s.after();
+        // A run that started (or already ended) after its question becomes `writing`.
+        let started = s.writer.is_writing() || s.writer.result().is_some();
+        if !s.writer.is_open() {
+            s.write_asked = false;
+        }
+        if s.write_asked && started {
+            s.write_asked = false;
+            s.writing = true;
+        }
         if s.writing && !s.writer.is_writing() {
             s.writing = false;
             s.note = match s.writer.result() {

@@ -77,11 +77,12 @@ pub fn run_with_budget(
         .open_editable(file)
         .map_err(|e| crate::cli::resolve::write_open_error("opening filesystem for write", e))?;
 
-    let case_insensitive = match (args.ignore_case, args.case_sensitive) {
-        (true, _) => true,
-        (_, true) => false,
-        _ => true,
-    };
+    // With neither flag, match the way the filesystem looks names up (LFI-005).
+    let case_insensitive = crate::cli::glob::case_insensitive(
+        args.ignore_case,
+        args.case_sensitive,
+        fs.case_insensitive_lookup(),
+    );
 
     // `--literal` (or a colon-grammar path on HFS / HFS+) forces the exact
     // single-path delete even for names that contain glob metacharacters.
