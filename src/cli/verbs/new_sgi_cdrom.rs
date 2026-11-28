@@ -27,8 +27,12 @@ use fs_unix::efs::resolve_bytes_per_inode;
 
 #[derive(Debug, Args)]
 pub struct NewSgiCdromArgs {
-    /// Image file to create (conventionally `.iso`). Overwritten if it exists.
+    /// Image file to create (conventionally `.iso`).
     pub image: PathBuf,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 
     /// Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto`
     /// to size it to `--from-dir` plus filesystem overhead and headroom.
@@ -115,6 +119,7 @@ pub struct NewSgiCdromArgs {
 }
 
 pub fn run(args: NewSgiCdromArgs) -> Result<()> {
+    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
     let size_bytes = resolve_disc_size(&args)?;
     let mut opts = SgiHddOptions::new_cdrom(size_bytes, args.name.clone());
     opts.bytes_per_inode = resolve_bytes_per_inode(size_bytes, args.inodes, args.bytes_per_inode);

@@ -110,9 +110,17 @@ fn refusals_name_the_reason() {
     assert!(!ok && out.contains("ProDOS"), "{out}");
     std::fs::write(&img, b"keep").unwrap();
     let (ok, out) = run_raw(&["build", s, "--size", "8M", "--fs", "fat"]);
-    assert!(!ok && out.contains("--force"), "{out}");
+    assert!(!ok && out.contains("--overwrite"), "{out}");
     let (ok, out) = run_raw(&[
-        "build", s, "--force", "--size", "64M", "--table", "mbr", "--format", "2=fat",
+        "build",
+        s,
+        "--overwrite",
+        "--size",
+        "64M",
+        "--table",
+        "mbr",
+        "--format",
+        "2=fat",
     ]);
     assert!(!ok && out.contains("only 1"), "{out}");
 }

@@ -386,8 +386,15 @@ fn apply_mbr_edits(
                 new_type_byte,
                 ..
             } => {
+                // A skipped edit used to return Ok, so the caller believed it applied (LWR-010).
                 if *index >= 4 {
-                    continue;
+                    bail!("cannot change logical partition {index}'s type: EBR editing is not supported");
+                }
+                // Type 0x00 marks an MBR slot unused, so the partition would drop out (LWR-004).
+                if *new_type_byte == 0 {
+                    bail!(
+                        "an MBR partition needs a non-zero type byte (0x00 marks the slot unused)"
+                    );
                 }
                 let offset = 446 + index * 16;
                 mbr_bytes[offset + 4] = *new_type_byte;
@@ -398,7 +405,7 @@ fn apply_mbr_edits(
             }
             PartitionTableEdit::DeleteEntry { index } => {
                 if *index >= 4 {
-                    continue;
+                    bail!("cannot delete logical partition {index}: EBR editing is not supported");
                 }
                 let offset = 446 + index * 16;
                 mbr_bytes[offset..offset + 16].fill(0);
@@ -411,6 +418,11 @@ fn apply_mbr_edits(
                 bootable,
                 ..
             } => {
+                if *partition_type == 0 {
+                    bail!(
+                        "an MBR partition needs a non-zero type byte (0x00 marks the slot unused)"
+                    );
+                }
                 // Find first empty slot
                 let slot = (0..4).find(|i| {
                     let offset = 446 + i * 16;

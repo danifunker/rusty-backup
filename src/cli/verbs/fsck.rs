@@ -163,15 +163,17 @@ fn emit_check_report(report: &FsckResult, format: OutputFormat) -> Result<()> {
             clean: report.is_clean(),
             report,
         };
-        let env = Envelope::ok(payload);
-        emit_envelope(format, &env)?;
-        return if report.is_clean() {
-            Ok(())
-        } else {
-            // Non-zero exit even in structured mode so shell `$?`
-            // branching still works alongside `status.error`.
-            Err(anyhow!("fsck: {} error(s)", report.errors.len()))
-        };
+        // A dirty volume is an error envelope, so `status.error` agrees with `$?` (LCO-003).
+        if report.is_clean() {
+            emit_envelope(format, &Envelope::ok(payload))?;
+            return Ok(());
+        }
+        let why = format!("fsck: {} error(s)", report.errors.len());
+        emit_envelope(
+            format,
+            &Envelope::error(exit::GENERIC_FAILURE, why.clone(), Some(payload)),
+        )?;
+        return Err(anyhow!(why));
     }
 
     print_report(report);
@@ -238,7 +240,33 @@ fn repair_mode(
     drop(fs);
     commit.commit()?;
 
-    emit_repair_done(&report, &repair, format)
+    // Check the written volume again: a repair that failed a fix or left errors is a failure,
+    // not a success with notes (LWR-006).
+    // The repair is written either way, so a re-check that cannot run still shows its report.
+    let after = recheck(image, fs_override).unwrap_or_else(|e| {
+        log_stderr(format!(
+            "Warning: could not re-check after the repair: {e:#}"
+        ));
+        None
+    });
+    emit_repair_done(&report, &repair, after.as_ref(), format)
+}
+
+/// Check the volume again from what was written; `None` when the check cannot run.
+fn recheck(image: &ImageRef, fs_override: &FsDispatchOverride) -> Result<Option<FsckResult>> {
+    let (file, mut ctx) = resolve_partition_streaming_forced(
+        &image.path,
+        image.partition.clone(),
+        None,
+        fs_override.fs_type.as_deref(),
+    )?;
+    fs_override.apply(&mut ctx);
+    let mut fs = ctx
+        .open_ro(file, None)
+        .map_err(|e| anyhow!("opening filesystem to re-check it: {e}"))?;
+    fs.fsck()
+        .transpose()
+        .map_err(|e| anyhow!("re-check after repair: {e}"))
 }
 
 /// Clean-before-repair: nothing to do. Shared emit path.
@@ -280,16 +308,34 @@ fn emit_repair_unrepairable(report: &FsckResult, format: OutputFormat) -> Result
 fn emit_repair_done(
     report: &FsckResult,
     repair: &RepairReport,
+    after: Option<&FsckResult>,
     format: OutputFormat,
 ) -> Result<()> {
+    let still_dirty = after.is_some_and(|a| !a.is_clean());
+    let failure = match (repair.fixes_failed.len(), still_dirty) {
+        (0, false) => None,
+        (0, true) => Some("fsck: the volume still has errors after the repair".to_string()),
+        (n, _) => Some(format!(
+            "fsck: {n} fix(es) failed; the volume is not fully repaired"
+        )),
+    };
     if format.is_structured() {
-        let env = Envelope::ok(RepairPayload {
+        let payload = RepairPayload {
             clean_before: false,
             report,
             repair: Some(repair),
-        });
-        emit_envelope(format, &env)?;
-        return Ok(());
+        };
+        match &failure {
+            None => emit_envelope(format, &Envelope::ok(payload))?,
+            Some(why) => emit_envelope(
+                format,
+                &Envelope::error(exit::GENERIC_FAILURE, why.clone(), Some(payload)),
+            )?,
+        }
+        return match failure {
+            None => Ok(()),
+            Some(why) => Err(anyhow!(why)),
+        };
     }
 
     print_report(report);
@@ -305,7 +351,14 @@ fn emit_repair_done(
     for f in &repair.fixes_failed {
         out_stdout(format!("  ! {f}"));
     }
-    Ok(())
+    if let Some(a) = after.filter(|a| !a.is_clean()) {
+        out_stdout("After the repair:");
+        print_report(a);
+    }
+    match failure {
+        None => Ok(()),
+        Some(why) => Err(anyhow!(why)),
+    }
 }
 
 /// Emit a structured "unsupported" response when the filesystem can't
@@ -446,7 +499,11 @@ fn alto_repair(
     // BfsFilesystem::repair() rebuilds the DiskDescriptor and writes the PDI to
     // the save path (the original file) itself — no container commit step.
     let repair = fs.repair().map_err(|e| anyhow!("repair: {e}"))?;
-    emit_repair_done(&report, &repair, format)
+    let after = fs
+        .fsck()
+        .transpose()
+        .map_err(|e| anyhow!("re-check after repair: {e}"))?;
+    emit_repair_done(&report, &repair, after.as_ref(), format)
 }
 
 #[cfg(test)]

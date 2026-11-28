@@ -54,9 +54,9 @@ pub struct BsdAlphaHdArgs {
     #[arg(long, default_value = "1M")]
     pub align: String,
 
-    /// Overwrite `image` if it already exists.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace `image` if it already exists (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 }
 
 /// One `LETTER:SIZE[:FSTYPE[:MOUNT]]` argument.
@@ -137,12 +137,7 @@ pub fn run(args: BsdAlphaHdArgs) -> Result<()> {
         Some(p) => Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?),
         None => None,
     };
-    if args.image.exists() && !args.force {
-        bail!(
-            "{} already exists; pass --force to overwrite",
-            args.image.display()
-        );
-    }
+    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
     let ffs = |p: &provision::Placed| {
         part_tables::bsd::fstype_from_text(&p.type_text) == Some(part_tables::bsd::FS_BSDFFS)
     };

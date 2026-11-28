@@ -269,9 +269,9 @@ pub struct BuildArgs {
     #[arg(long, value_enum)]
     pub container: Option<BuildContainer>,
 
-    /// Overwrite an existing image file.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace an existing image file (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 
     /// Required to build on a device; everything on it is erased.
     #[arg(long)]
@@ -328,12 +328,7 @@ pub fn run(args: BuildArgs) -> Result<()> {
             },
         );
     } else {
-        if args.target.exists() && !args.force {
-            bail!(
-                "{} already exists; pass --force to overwrite",
-                args.target.display()
-            );
-        }
+        crate::cli::outputs::check_new_output(&args.target, args.overwrite)?;
         act(
             &mut c,
             A::Picked {

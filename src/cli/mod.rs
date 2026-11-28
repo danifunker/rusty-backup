@@ -30,6 +30,7 @@ pub mod glob;
 pub use crate::model::image_io as io;
 pub use crate::model::img_at;
 pub mod logging;
+pub mod outputs;
 pub use crate::model::optical_hint;
 pub mod output;
 pub mod parse;

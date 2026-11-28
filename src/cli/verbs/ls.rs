@@ -452,6 +452,13 @@ fn resolve_components_strict(
     let fold_case = fs.case_insensitive_lookup();
     let mut current = fs.root().map_err(|e| anyhow!("root: {e}"))?;
     for component in components {
+        // A name under a file is not there, like any other missing path.
+        if !current.is_directory() {
+            return Err(crate::cli::exit::not_found(format!(
+                "path component not found: {component} ({} is a file)",
+                current.name
+            )));
+        }
         let children = fs
             .list_directory(&current)
             .map_err(|e| anyhow!("list_directory: {e}"))?;
@@ -464,7 +471,9 @@ fn resolve_components_strict(
         }
         let next = idx
             .map(|i| children.into_iter().nth(i).expect("index within listing"))
-            .ok_or_else(|| anyhow!("path component not found: {component}"))?;
+            .ok_or_else(|| {
+                crate::cli::exit::not_found(format!("path component not found: {component}"))
+            })?;
         current = next;
     }
     Ok(current)

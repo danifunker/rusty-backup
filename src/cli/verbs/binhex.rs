@@ -40,9 +40,9 @@ pub struct PutBinHexArgs {
     #[arg(long)]
     pub rename: Option<String>,
 
-    /// Overwrite an existing entry at the destination path.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace an existing entry at the destination path (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 
     /// Clear the `hasBeenInited` Finder flag (0x0100) on the written file. Use
     /// when injecting an app onto a fresh disk so the Finder re-reads its `BNDL`
@@ -103,23 +103,6 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
         bail!("destination is not a directory: {}", args.dst_dir);
     }
 
-    let existing = fs
-        .list_directory(&parent)
-        .map_err(|e| anyhow!("list_directory: {e}"))?
-        .into_iter()
-        .find(|e| e.name == target_name);
-    if let Some(ref e) = existing {
-        if !args.force {
-            bail!(
-                "{}/{} already exists (pass --force to overwrite)",
-                args.dst_dir.trim_end_matches('/'),
-                target_name
-            );
-        }
-        fs.delete_entry(&parent, e)
-            .map_err(|e| anyhow!("delete existing: {e}"))?;
-    }
-
     let type_str = String::from_utf8_lossy(&decoded.type_code).into_owned();
     let creator_str = String::from_utf8_lossy(&decoded.creator_code).into_owned();
 
@@ -137,8 +120,40 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
 
     let data_len = decoded.data_fork.len() as u64;
     let mut reader: &[u8] = &decoded.data_fork;
-    fs.create_file(&parent, &target_name, &mut reader, data_len, &options)
-        .map_err(|e| anyhow!("create_file: {e}"))?;
+    // Found the way the replace will find it: case-folded where the filesystem folds.
+    let fold = fs.case_insensitive_lookup();
+    let siblings = fs
+        .list_directory(&parent)
+        .map_err(|e| anyhow!("list_directory: {e}"))?;
+    let exists = disk_core::filesystem::find_child(fold, &siblings, &target_name).is_some();
+    if exists && !args.overwrite {
+        bail!(
+            "{}/{} already exists (pass --overwrite to replace it)",
+            args.dst_dir.trim_end_matches('/'),
+            target_name
+        );
+    }
+    // The old entry goes only once the new one is written, so a failed create keeps it (LFI-002).
+    let policy = crate::fs::replace::ReplacePolicy {
+        on_conflict: crate::fs::replace::OnConflict::Replace,
+        preserve_meta: false,
+    };
+    let outcome = crate::fs::replace::create_or_replace(
+        fs.as_mut(),
+        &parent,
+        &target_name,
+        &mut reader,
+        data_len,
+        &options,
+        policy,
+    )
+    .map_err(|e| crate::cli::resolve::write_open_error("create_file", e))?;
+    if outcome.unsafe_fallback {
+        log_stderr(
+            "Note: this filesystem cannot stage a replace (no rename), so the original \
+             was removed before the new contents were written",
+        );
+    }
 
     // Apply Finder flags (BinHex carries them; type/creator already set above).
     let created = fs

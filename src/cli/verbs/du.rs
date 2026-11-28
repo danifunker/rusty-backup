@@ -235,20 +235,39 @@ pub(crate) fn emit_du(
                 node.path = path.clone();
                 results.push(PathResult::Found(node));
             }
-            Err(_) => results.push(PathResult::Missing(path.clone())),
+            // Only a path that is not there is "missing"; a read error is the run's failure (LCO-018).
+            Err(e) if crate::cli::exit::code_for(&e) == crate::cli::exit::NOT_FOUND => {
+                results.push(PathResult::Missing(path.clone()))
+            }
+            Err(e) => return Err(e),
         }
     }
+    let missing = results
+        .iter()
+        .filter(|r| matches!(r, PathResult::Missing(_)))
+        .count();
+    let failure = (missing > 0).then(|| format!("du: {missing} path(s) not found"));
 
     match format {
-        OutputFormat::Text => emit_text(&results, alloc_unit),
+        OutputFormat::Text => emit_text(&results, alloc_unit)?,
         OutputFormat::Json | OutputFormat::Yaml => {
             let payload = DuPayload {
                 allocation_unit: alloc_unit,
                 paths: results.iter().map(|r| entry_json(r, alloc_unit)).collect(),
             };
-            emit_envelope(format, &Envelope::ok(payload))
+            match &failure {
+                None => emit_envelope(format, &Envelope::ok(payload))?,
+                Some(why) => emit_envelope(
+                    format,
+                    &Envelope::error(crate::cli::exit::NOT_FOUND, why.clone(), Some(payload)),
+                )?,
+            }
         }
         _ => unreachable!("require_non_flat rejects csv/tsv above"),
+    }
+    match failure {
+        None => Ok(()),
+        Some(why) => Err(crate::cli::exit::not_found(why)),
     }
 }
 

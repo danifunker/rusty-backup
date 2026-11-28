@@ -58,9 +58,9 @@ pub struct TarArgs {
     #[arg(long = "no-compress", conflicts_with_all = ["gzip", "zstd"])]
     pub no_compress: bool,
 
-    /// Overwrite OUT if it already exists.
-    #[arg(long)]
-    pub force: bool,
+    /// Replace OUT if it already exists (`--force` is the old spelling).
+    #[arg(long, alias = "force")]
+    pub overwrite: bool,
 
     /// Match `--exclude` globs case-insensitively (default follows the
     /// filesystem's native rule).
@@ -88,9 +88,9 @@ pub struct TarArgs {
 }
 
 pub fn run(args: TarArgs) -> Result<()> {
-    if args.out.exists() && !args.force {
+    if args.out.exists() && !args.overwrite {
         bail!(
-            "output exists: {} (pass --force to overwrite)",
+            "output exists: {} (pass --overwrite to replace it)",
             args.out.display()
         );
     }

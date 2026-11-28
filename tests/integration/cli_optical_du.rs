@@ -97,19 +97,25 @@ fn generic_verbs_on_disc_redirect_to_optical() {
 }
 
 #[test]
-fn optical_du_missing_path_is_clean() {
+fn optical_du_missing_path_is_reported_and_exits_not_found() {
     let (disc, _guard) = fixture_disc();
     let disc = disc.to_str().unwrap();
-    let out = run(&[
-        "optical",
-        "du",
-        disc,
-        "/Nope",
-        "--filesystem",
-        "hfs",
-        "--json",
-    ]);
+    let out = Command::new(cli_bin())
+        .args([
+            "optical",
+            "du",
+            disc,
+            "/Nope",
+            "--filesystem",
+            "hfs",
+            "--json",
+        ])
+        .output()
+        .expect("spawn");
+    // A path that is not there is a failure a script must see, with the report still printed.
+    assert_eq!(out.status.code(), Some(3), "missing path exits NOT_FOUND");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"]["error"], true);
     let miss = &v["result"]["paths"][0];
     assert_eq!(miss["path"], "/Nope");
     assert_eq!(miss["found"], false);

@@ -259,6 +259,17 @@ impl InspectState {
         self.ctl.has_source() || self.ctl.is_preparing()
     }
 
+    /// Something writes the disk or an output now (a tool, an export, the writer, a resize).
+    pub(super) fn writing(&self) -> bool {
+        self.ctl.writing_now()
+            || self.writer.is_writing()
+            || self.resize.is_running()
+            || self.wizard.is_running()
+            || self.hfs.is_running()
+            || self.alto.is_writing()
+            || self.ctl.remote_backup_running()
+    }
+
     /// A job runs whose end the screen waits for, so the event loop polls faster.
     pub(super) fn busy(&self) -> bool {
         let remote = {

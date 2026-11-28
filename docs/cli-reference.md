@@ -344,6 +344,7 @@ Usage: backup [OPTIONS] <SOURCE> <DEST>
 - `--partitions` — Per-partition filter — comma-separated selectors to include, in any of the `IMG@…` forms: `1,3` (the `idx` column of `inspect`), `s6,s7` (the table's own slots) or `DH0,DH1`. Default is "all partitions"
 - `--split-size` — Split the output after this many MiB. Raw (`--format raw`) only: a `.chd` is a single self-contained container and refuses to be split, and the compressed codecs currently ignore this
 - `--keep-swap` — Image swap/page files verbatim instead of excluding them. By default a FAT volume's swap/page files (`386SPART.PAR`, `WIN386.SWP`, `PAGEFILE.SYS`, `HIBERFIL.SYS`, `SWAPPER.DAT`) are kept full-size but their content is zeroed (they reinitialize on boot), which the codec crushes; `--keep-swap` images them as-is. (The desktop sibling of cb-dos `/KEEPSWAP`.)
+- `--overwrite` — Write over a backup of the same name already in the destination: its old files are removed first, so none of them mix into the new backup
 
 ### `batch`
 
@@ -362,6 +363,7 @@ Usage: batch [OPTIONS] <SCRIPT>
 - `--target` — Override the script's `target` field (`path` or `path@N`)
 - `--dry-run` — Validate + print the plan, don't apply
 - `--continue-on-error` — Continue with remaining ops after a non-fatal failure. Default is stop-on-first-error
+- `--overwrite` — Let a `disk` block or a `format` op replace a target image that already exists
 
 ### `batch-template`
 
@@ -469,7 +471,7 @@ Usage: build [OPTIONS] <TARGET>
 - `--geometry` — With no `--table`: the fixed geometry of a floppy format, e.g. `d71` for a 1571 disk (`cbm`), `80` tracks (`dfs`, `rsdos`), `80ds` (`dragondos`). The default is the format's first
 - `--ntfs-version` — The on-disk version of every NTFS volume or partition this builds: `1.2` (alias `nt4`) for Windows NT 3.5 / 3.51 / 4.0, `3.1` (alias `xp`, the default)
 - `--container` — Container to encode an image target into: raw, vhd, vhd-dynamic, qcow2, vmdk, chd, 2mg, dc42, woz or moof. Defaults to the one the target's extension names (`.chd`, `.vhd`, ...), else raw
-- `--force` — Overwrite an existing image file
+- `--overwrite` — Replace an existing image file (`--force` is the old spelling)
 - `--yes` — Required to build on a device; everything on it is erased
 
 ### `cbk`
@@ -749,7 +751,7 @@ Usage: export [OPTIONS] <IMAGE> <OUT>
 **Options**
 
 - `--format` — The archive format: zip, tar, tar.gz (tgz), tar.zst, and on a Mac volume mar, sit or sit.hqx. Without it, OUT's extension decides, then the filesystem
-- `--force` — Overwrite OUT if it already exists
+- `--overwrite` — Replace OUT if it already exists (`--force` is the old spelling)
 - `--password` — Password for encrypted containers or an encrypted filesystem (APFS FileVault)
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
@@ -1094,10 +1096,11 @@ Usage: floppy [OPTIONS] <FS> <IMAGE>
 **Arguments**
 
 - `<FS>` — Filesystem to format (see the per-value help above)
-- `<IMAGE>` — Image file to create. Overwritten if it already exists
+- `<IMAGE>` — Image file to create
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Volume size (bytes or `K`/`M`/`G` suffixes). Ignored by the fixed-geometry filesystems. Defaults to 800K
 - `--name` — Volume label/name. Defaults to `rusty-backup`
 - `--block-size` — HFS allocation block size in bytes (multiple of 512). Auto when unset
@@ -1133,7 +1136,7 @@ Usage: apm [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 
 ### `new hd atari`
 
@@ -1154,7 +1157,7 @@ Usage: atari [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 
 ### `new hd bsd-alpha`
 
@@ -1175,7 +1178,7 @@ Usage: bsd-alpha [OPTIONS] --size <SIZE> <IMAGE> <PARTITIONS>...
 - `--format` — Format each 4.2BSD partition as little-endian UFS1, 16 KiB blocks / 2 KiB fragments
 - `--bootblock` — FreeBSD/Alpha's `/boot/boot1`, written from sector 1 (at most 7680 bytes); sector 0 then points the SRM console at it
 - `--align` — Alignment for partition starts. Default 1 MiB
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 
 ### `new hd gpt`
 
@@ -1196,7 +1199,7 @@ Usage: gpt [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 
 ### `new hd mbr`
 
@@ -1217,7 +1220,7 @@ Usage: mbr [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 
 ### `new hd next`
 
@@ -1238,7 +1241,7 @@ Usage: next [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 - `--heads` — Disk geometry: heads. These tables place partitions on cylinder boundaries, so the geometry sets the default alignment
 - `--sectors` — Disk geometry: sectors per track
 
@@ -1261,7 +1264,7 @@ Usage: rdb [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 - `--heads` — Disk geometry: heads. These tables place partitions on cylinder boundaries, so the geometry sets the default alignment
 - `--sectors` — Disk geometry: sectors per track
 
@@ -1284,7 +1287,7 @@ Usage: sgi [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 - `--heads` — Disk geometry: heads. These tables place partitions on cylinder boundaries, so the geometry sets the default alignment
 - `--sectors` — Disk geometry: sectors per track
 
@@ -1307,7 +1310,7 @@ Usage: sgi-dklabel [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 - `--heads` — Disk geometry: heads. These tables place partitions on cylinder boundaries, so the geometry sets the default alignment
 - `--sectors` — Disk geometry: sectors per track
 
@@ -1321,10 +1324,11 @@ Usage: sgi-efs [OPTIONS] <IMAGE>
 
 **Arguments**
 
-- `<IMAGE>` — Image file to create. Overwritten if it already exists
+- `<IMAGE>` — Image file to create
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Disk size (bytes or `K`/`M`/`G` suffixes, e.g. `50M`), or `auto` to fit `--from-dir` plus the volume header, `--swap` and filesystem overhead. Rounded up to a whole cylinder. Default 50M
 - `--from-dir` — Populate the root filesystem from this host directory after formatting. The directory's *contents* land at the volume root
 - `--expand-archives` — With `--from-dir`: unpack tar and ZIP archives found in the tree into a directory named after each, instead of copying them in verbatim. Detected by content, so IRIX `.tardist` files count
@@ -1364,7 +1368,7 @@ Usage: solaris-x86 [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 - `--heads` — Disk geometry: heads. These tables place partitions on cylinder boundaries, so the geometry sets the default alignment
 - `--sectors` — Disk geometry: sectors per track
 
@@ -1387,7 +1391,7 @@ Usage: sun [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 - `--heads` — Disk geometry: heads. These tables place partitions on cylinder boundaries, so the geometry sets the default alignment
 - `--sectors` — Disk geometry: sectors per track
 
@@ -1401,10 +1405,11 @@ Usage: x68k [OPTIONS] <IMAGE>
 
 **Arguments**
 
-- `<IMAGE>` — Image file to create. Overwritten if it already exists
+- `<IMAGE>` — Image file to create
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Disk size, accepting plain bytes or `K`/`KiB`/`M`/`MiB`/`G`/`GiB` suffixes (e.g. `8M`, `16M`). Defaults to `16M` — large enough for a full Human68k system clone plus room for user files
 - `--variant` — Sharp HDD controller convention to emit
 - `--stub` — Which byte-0 IPL stub to write. `print` (default) renders a status banner via IOCS; `halt` is the bare minimum 2-byte halt loop
@@ -1432,7 +1437,7 @@ Usage: x68k-table [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--fill` — Pour an image into a partition as it is created: `N=PATH`, 1-based, repeatable. Any format the engine can read is decoded on the way in
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
-- `--force` — Overwrite `image` if it already exists
+- `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
 
 ### `new volume`
 
@@ -1445,10 +1450,11 @@ Usage: volume [OPTIONS] <FS> <IMAGE>
 **Arguments**
 
 - `<FS>` — Filesystem to format (see the per-value help above)
-- `<IMAGE>` — Image file to create. Overwritten if it already exists
+- `<IMAGE>` — Image file to create
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Volume size (bytes or `K`/`M`/`G` suffixes). Defaults to 800K
 - `--name` — Volume label/name. Defaults to `rusty-backup`. Ignored by the filesystems with no label field, among them 4.3BSD UFS
 - `--block-size` — HFS/HFS+ allocation block size in bytes (multiple of 512). On `--fs bfs` this is the BFS block size (power of two, 1024..=8192); on `--fs ufs` it is `fs_bsize`, and the fragment is an eighth of it. Auto when unset
@@ -1644,10 +1650,11 @@ Usage: mac-hfs [OPTIONS] <IMAGE>
 
 **Arguments**
 
-- `<IMAGE>` — Image file to create (conventionally `.iso`). Overwritten if it exists
+- `<IMAGE>` — Image file to create (conventionally `.iso`)
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto` to size it to `--from-dir` plus filesystem overhead and headroom. Defaults to 600M (a CD-R); keep an explicit size at or below your target media (~650-700 MiB for a CD), and use `auto` for an image you intend to mount rather than burn
 - `--from-dir` — Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root
 - `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact — a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to
@@ -1669,10 +1676,11 @@ Usage: mac-hfsplus [OPTIONS] <IMAGE>
 
 **Arguments**
 
-- `<IMAGE>` — Image file to create (conventionally `.iso`). Overwritten if it exists
+- `<IMAGE>` — Image file to create (conventionally `.iso`)
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto` to size it to `--from-dir` plus filesystem overhead and headroom. Defaults to 600M (a CD-R); keep an explicit size at or below your target media (~650-700 MiB for a CD), and use `auto` for an image you intend to mount rather than burn
 - `--from-dir` — Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root
 - `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact — a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to
@@ -1694,10 +1702,11 @@ Usage: next-ufs [OPTIONS] <IMAGE>
 
 **Arguments**
 
-- `<IMAGE>` — Image file to create (conventionally `.iso`). Overwritten if it exists
+- `<IMAGE>` — Image file to create (conventionally `.iso`)
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Disc size (`600M`, `650M`, ...) or `auto` to fit `--from-dir`; rounded up to a 2048-byte sector. Past ~700M suits an emulator, not a burner
 - `--from-dir` — Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root
 - `--expand-archives` — With `--from-dir`: unpack tarballs (`.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, pre-POSIX tars included), ZIP and classic Mac archives into a directory named after each
@@ -1721,10 +1730,11 @@ Usage: sgi-efs [OPTIONS] <IMAGE>
 
 **Arguments**
 
-- `<IMAGE>` — Image file to create (conventionally `.iso`). Overwritten if it exists
+- `<IMAGE>` — Image file to create (conventionally `.iso`)
 
 **Options**
 
+- `--overwrite` — Replace the image if it already exists
 - `--size` — Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto` to size it to `--from-dir` plus filesystem overhead and headroom. Rounded up to a whole 32-sector CD cylinder. Defaults to 600M (a CD-R); keep an explicit size at or below your target media (~650-700 MiB for a CD), and use `auto` for an image you intend to mount rather than burn
 - `--from-dir` — Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root
 - `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Tar is detected by content, so IRIX `.tardist` files count; classic Mac archives (`.sit`, `.cpt`, `.hqx`, …) and ZIP are unpacked too
@@ -1943,7 +1953,7 @@ Usage: put-binhex [OPTIONS] <IMAGE> <HOST_FILE>
 
 - `--dst-dir` — Destination directory inside the filesystem (`/` for root). The filename comes from the BinHex header. Defaults to `/`. A literal `/` in a directory name is written `\/`; on HFS / HFS+ a `:`-separated path also works (so `/` is plain data). Defaults to `/`
 - `--rename` — Override the filename from the BinHex header
-- `--force` — Overwrite an existing entry at the destination path
+- `--overwrite` — Replace an existing entry at the destination path (`--force` is the old spelling)
 - `--clear-inited` — Clear the `hasBeenInited` Finder flag (0x0100) on the written file. Use when injecting an app onto a fresh disk so the Finder re-reads its `BNDL` and registers real icons (a file copied with `hasBeenInited` already set is treated as already-catalogued, so it shows a generic icon until a desktop rebuild). Mirrors what a MacBinary install does to byte 73
 
 ### `put-macbinary`
@@ -1963,7 +1973,7 @@ Usage: put-macbinary [OPTIONS] <IMAGE> <HOST_FILE>
 
 - `--dst-dir` — Destination directory inside the filesystem (`/` for root). The filename comes from the MacBinary header. Defaults to `/`
 - `--rename` — Override the filename from the MacBinary header
-- `--force` — Overwrite an existing entry at the destination path
+- `--overwrite` — Replace an existing entry at the destination path (`--force` is the old spelling)
 
 ### `reformat`
 
@@ -2059,6 +2069,7 @@ Usage: restore [OPTIONS] <BACKUP_DIR> <TARGET>
 - `--alignment` — Partition alignment policy. Defaults to `original`, or `[restore] alignment` from the config file when set
 - `--device` — Treat `TARGET` as a block device (enables sector-aligned writes and the full device-write safety preflight in [`crate::cli::device_safety`])
 - `--yes` — Confirm the destructive write: required for a device target and to replace an existing remote image file; a no-op for a local file
+- `--overwrite` — Replace an existing local image file at the target
 - `--write-to-system-disk` — Allow writing to the system boot disk (refused by default; only meaningful with `--device`)
 - `--write-zeros-to-unused` — Write zeros to unused filesystem space
 - `--no-mac-driver` — Leave out the bundled Mac driver a backup that lost its own would otherwise get
@@ -2361,7 +2372,7 @@ Usage: swab16 [OPTIONS] <INPUT> [OUTPUT]
 **Options**
 
 - `--in-place` — Rewrite INPUT itself instead of writing a separate OUTPUT
-- `--force` — Overwrite OUTPUT when it already exists
+- `--overwrite` — Replace OUTPUT when it already exists (`--force` is the old spelling)
 
 ### `tar`
 
@@ -2383,7 +2394,7 @@ Usage: tar [OPTIONS] <IMAGE> <SRC> <OUT>
 - `--gzip` — Force gzip (`.tar.gz`)
 - `--zstd` — Force zstd (`.tar.zst`)
 - `--no-compress` — Force no compression (`.tar`)
-- `--force` — Overwrite OUT if it already exists
+- `--overwrite` — Replace OUT if it already exists (`--force` is the old spelling)
 - `--ignore-case` — Match `--exclude` globs case-insensitively (default follows the filesystem's native rule)
 - `--case-sensitive` — Match `--exclude` globs case-sensitively (default follows the filesystem's native rule)
 - `--password` — Password for encrypted containers (WinImage IMZ, password-protected `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume password or personal recovery key)

@@ -406,6 +406,13 @@ pub fn run_backup(config: BackupConfig, progress: Arc<Mutex<BackupProgress>>) ->
     run_backup_from(source, config, progress)
 }
 
+/// A backup named `name` is already in `dest` (a non-empty folder, or a whole-disk `.vhd`):
+/// writing another over it leaves the old one's partition files mixed in (LWR-002, CWR-010).
+pub fn backup_name_taken(dest: &std::path::Path, name: &str) -> bool {
+    let used = std::fs::read_dir(dest.join(name)).is_ok_and(|mut d| d.next().is_some());
+    used || dest.join(format!("{name}.vhd")).exists()
+}
+
 /// Reject configurations that cannot produce a restorable backup, before any
 /// work starts. Shared by the GUI and the CLI.
 pub fn validate_backup_config(config: &BackupConfig) -> Result<()> {

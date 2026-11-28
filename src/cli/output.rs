@@ -159,6 +159,10 @@ pub fn format_from_matches(matches: &clap::ArgMatches) -> Option<OutputFormat> {
 /// Emit an error envelope for a failure on its way out of `main`, when the
 /// caller asked for a structured format. Returns whether anything was written.
 pub fn emit_error_envelope_for(err: &anyhow::Error) -> bool {
+    // A verb that already wrote its envelope (fsck's report, say) gets no second one (LCO-003).
+    if ENVELOPE_WRITTEN.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     let Some(format) = active_format() else {
         return false;
     };
@@ -216,9 +220,15 @@ impl<T: Serialize> Envelope<T> {
     }
 }
 
+/// Set once a verb prints its own envelope, so stdout holds a single document.
+static ENVELOPE_WRITTEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Emit an envelope as JSON or YAML to stdout, followed by a trailing
 /// newline. The caller decides whether to flush.
 pub fn emit_envelope<T: Serialize>(format: OutputFormat, env: &Envelope<T>) -> Result<()> {
+    if format.is_structured() {
+        ENVELOPE_WRITTEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     match format {
         OutputFormat::Json => {
             let s = serde_json::to_string_pretty(env)?;

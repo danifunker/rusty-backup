@@ -294,8 +294,12 @@ pub struct FloppyArgs {
     #[arg(value_enum)]
     pub fs: FloppyFs,
 
-    /// Image file to create. Overwritten if it already exists.
+    /// Image file to create.
     pub image: PathBuf,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 
     /// Volume size (bytes or `K`/`M`/`G` suffixes). Ignored by the
     /// fixed-geometry filesystems. Defaults to 800K.
@@ -333,6 +337,7 @@ pub struct FloppyArgs {
 
 impl FloppyArgs {
     fn format(self) -> Result<()> {
+        crate::cli::outputs::check_new_output(&self.image, self.overwrite)?;
         let opts = FormatOptions {
             block_size: self.block_size,
             catalog_bytes: parse_opt_size(self.catalog_size.as_deref(), "--catalog-size")?,
@@ -358,8 +363,12 @@ pub struct VolumeArgs {
     #[arg(value_enum)]
     pub fs: VolumeFs,
 
-    /// Image file to create. Overwritten if it already exists.
+    /// Image file to create.
     pub image: PathBuf,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 
     /// Volume size (bytes or `K`/`M`/`G` suffixes). Defaults to 800K.
     #[arg(long, default_value = "800K")]
@@ -454,6 +463,7 @@ impl NtfsVersionArg {
 
 impl VolumeArgs {
     fn format(self) -> Result<()> {
+        crate::cli::outputs::check_new_output(&self.image, self.overwrite)?;
         let opts = FormatOptions {
             block_size: self.block_size,
             big_endian: self.big_endian,

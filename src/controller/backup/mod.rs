@@ -726,8 +726,7 @@ impl BackupController {
     pub(super) fn name_taken(&self) -> Option<String> {
         let dest = self.destination.as_deref()?;
         let name = self.name.as_str();
-        let used = std::fs::read_dir(dest.join(name)).is_ok_and(|mut d| d.next().is_some());
-        (used || dest.join(format!("{name}.vhd")).exists())
+        crate::backup::backup_name_taken(dest, name)
             .then(|| format!("{name} already exists there; choose another name."))
     }
 

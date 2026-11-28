@@ -60,8 +60,12 @@ impl From<CliStub> for IplStub {
 
 #[derive(Debug, Args)]
 pub struct NewX68kHddArgs {
-    /// Image file to create. Overwritten if it already exists.
+    /// Image file to create.
     pub image: PathBuf,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 
     /// Disk size, accepting plain bytes or `K`/`KiB`/`M`/`MiB`/`G`/`GiB`
     /// suffixes (e.g. `8M`, `16M`). Defaults to `16M` — large enough for
@@ -176,6 +180,7 @@ pub struct NewX68kHddArgs {
 }
 
 pub fn run(args: NewX68kHddArgs) -> Result<()> {
+    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
     let size_bytes = parse_size(&args.size).context("parsing --size")?;
     anyhow::ensure!(
         size_bytes >= 1024 * 1024,
