@@ -141,10 +141,12 @@ pub fn import_dir_cancellable(
         Some(&AppExpander::default()),
         &ProgressHost { progress, cancel },
     );
-    // What was written before a failure is on disk already; flushing the allocation state the
-    // driver holds keeps its directories from pointing at blocks still marked free (LWR-012).
-    if done.is_err() {
-        let _ = efs.sync_metadata();
+    // A cancel stops between entries, with every finished one consistent in memory, so it is
+    // flushed (LWR-012); a driver error mid-entry is not, as that could write a half-made record.
+    if let Err(e) = &done {
+        if e.downcast_ref::<Cancelled>().is_some() {
+            let _ = efs.sync_metadata();
+        }
     }
     done
 }

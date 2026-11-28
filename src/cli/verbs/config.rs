@@ -10,14 +10,14 @@ use crate::cli::logging::{log_stderr, out_stdout};
 pub enum ConfigCommand {
     /// Write a commented template to the user's config location (or
     /// to `--path PATH`). Refuses to overwrite an existing file
-    /// unless `--force`.
+    /// unless `--overwrite`.
     Init {
         /// Override the destination path.
         #[arg(long)]
         path: Option<std::path::PathBuf>,
-        /// Overwrite an existing file.
-        #[arg(long)]
-        force: bool,
+        /// Replace an existing file (`--force` is the old spelling).
+        #[arg(long, alias = "force")]
+        overwrite: bool,
     },
     /// Print the resolved config-file path (whether it exists or not).
     Path,
@@ -30,21 +30,21 @@ pub enum ConfigCommand {
 
 pub fn run(cmd: ConfigCommand) -> Result<()> {
     match cmd {
-        ConfigCommand::Init { path, force } => init(path, force),
+        ConfigCommand::Init { path, overwrite } => init(path, overwrite),
         ConfigCommand::Path => path_cmd(),
         ConfigCommand::Show { path } => show(path),
     }
 }
 
-fn init(path: Option<std::path::PathBuf>, force: bool) -> Result<()> {
-    let dest = match path {
+fn init(path: Option<std::path::PathBuf>, overwrite: bool) -> Result<()> {
+    let dest = match path.or_else(in_effect) {
         Some(p) => p,
         None => default_path()
             .ok_or_else(|| anyhow::anyhow!("can't locate config home (set HOME or pass --path)"))?,
     };
-    if dest.exists() && !force {
+    if dest.exists() && !overwrite {
         anyhow::bail!(
-            "{} already exists; pass --force to overwrite",
+            "{} already exists; pass --overwrite to replace it",
             dest.display()
         );
     }
@@ -55,6 +55,11 @@ fn init(path: Option<std::path::PathBuf>, force: bool) -> Result<()> {
     std::fs::write(&dest, TEMPLATE).with_context(|| format!("writing {}", dest.display()))?;
     log_stderr(format!("Wrote template config to {}", dest.display()));
     Ok(())
+}
+
+/// The file `--config` named, else the default `install` read; every subcommand agrees on it.
+fn in_effect() -> Option<std::path::PathBuf> {
+    crate::cli::logging::loaded_config_path().map(|p| p.to_path_buf())
 }
 
 fn path_cmd() -> Result<()> {
@@ -69,7 +74,7 @@ fn path_cmd() -> Result<()> {
 }
 
 fn show(path: Option<std::path::PathBuf>) -> Result<()> {
-    let p = match path {
+    let p = match path.or_else(in_effect) {
         Some(p) => p,
         None => default_path().ok_or_else(|| anyhow::anyhow!("can't locate config home"))?,
     };

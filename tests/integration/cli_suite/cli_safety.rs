@@ -228,3 +228,31 @@ fn a_batch_on_a_backup_folder_edits_the_partition_in_place() {
         .collect();
     assert!(leftovers.is_empty(), "no temp file is left in the backup");
 }
+
+#[cfg(unix)]
+#[test]
+fn get_leaves_normal_modes_and_no_temp_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("v.img");
+    run(&["new", "volume", "fat", s(&img), "--size", "4M"]);
+    let host = dir.path().join("in.txt");
+    std::fs::write(&host, b"hello").unwrap();
+    run(&["put", s(&img), s(&host), "/IN.TXT"]);
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    run(&["get", s(&img), "/IN.TXT", s(&out)]);
+    let got = out.join("IN.TXT");
+    assert_eq!(std::fs::read(&got).unwrap(), b"hello");
+    let mode = std::fs::metadata(&got).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o444,
+        0o444,
+        "readable as a plain create made it: {mode:o}"
+    );
+    let names: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+}

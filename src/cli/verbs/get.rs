@@ -500,27 +500,42 @@ fn extract_file_to_host(
             return Ok(true);
         }
     }
-    // Written beside the target and renamed over it, so a read error leaves no truncated file
-    // and, under --force, keeps the one it was replacing (LFI-015).
-    let name = host_target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned());
-    let part = host_target.with_file_name(format!(".{}.part", name.unwrap_or_default()));
-    let written = std::fs::File::create(&part)
-        .with_context(|| format!("creating {}", part.display()))
-        .and_then(|mut out| {
-            fs.write_file_to(entry, &mut out)
-                .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
-            out.sync_all().context("flushing the extracted file")
-        })
-        .and_then(|()| {
-            std::fs::rename(&part, host_target)
-                .with_context(|| format!("moving it into place at {}", host_target.display()))
-        });
-    if written.is_err() {
-        let _ = std::fs::remove_file(&part);
+    // A regular file is written beside the target and moved over it, so a read error leaves no
+    // truncated file and keeps the one it replaced (LFI-015); a pipe or device is written directly.
+    let regular = std::fs::symlink_metadata(host_target).map_or(true, |m| m.is_file());
+    if !regular {
+        let mut out = std::fs::File::create(host_target)
+            .with_context(|| format!("opening {}", host_target.display()))?;
+        fs.write_file_to(entry, &mut out)
+            .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
+        return Ok(true);
     }
-    written.map(|()| true)
+    let dir = host_target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // A replaced file keeps its mode, a new one gets what `File::create` gave (0666 less umask).
+    let kept = std::fs::metadata(host_target).ok().map(|m| m.permissions());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".rb-");
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut part = builder
+        .tempfile_in(dir)
+        .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
+    fs.write_file_to(entry, part.as_file_mut())
+        .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
+    part.persist(host_target).map_err(|e| {
+        anyhow!(
+            "moving it into place at {}: {}",
+            host_target.display(),
+            e.error
+        )
+    })?;
+    if let Some(mode) = kept {
+        let _ = std::fs::set_permissions(host_target, mode);
+    }
+    Ok(true)
 }
 
 /// Write raw bytes to the host with conflict-handling. Used for

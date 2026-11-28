@@ -49,7 +49,7 @@ pub struct FsckArgs {
     #[arg(long = "discard-log", requires = "repair")]
     pub discard_log: bool,
 
-    /// Accepted so older scripts still run; `--repair` asks nothing, so it has no effect (LWR-018).
+    /// Accepted so older scripts still run; `--repair` asks nothing, so it has no effect.
     #[arg(long = "prompt-timeout", hide = true)]
     pub prompt_timeout: Option<u64>,
 
@@ -84,11 +84,6 @@ struct RepairPayload<'a> {
 }
 
 pub fn run(args: FsckArgs) -> Result<()> {
-    // Note: the interactive prompt is still on the roadmap; the flag is
-    // resolved here so callers / scripts get a deterministic value once
-    // it lands. The current `check_mode` / `repair_mode` paths don't
-    // prompt — they exit immediately.
-
     // fsck's payload is the nested FsckResult, so CSV/TSV doesn't apply.
     require_non_flat(args.format, "fsck")?;
 

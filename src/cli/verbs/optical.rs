@@ -792,6 +792,7 @@ fn run_browse_verb(args: BrowseArgs) -> Result<()> {
         collect_entries(&mut *fs, &root, args.hash.is_some(), &mut entries)?;
         // Deterministic, byte-wise sort so consumers can fingerprint the listing.
         entries.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+        let unhashed = entries.iter().filter(|e| e.hash_error.is_some()).count();
         let payload = BrowsePayload {
             image: args.source.display().to_string(),
             volume_name: fs.volume_name().map(str::to_owned),
@@ -799,7 +800,19 @@ fn run_browse_verb(args: BrowseArgs) -> Result<()> {
             game: info.game.as_ref().map(crate::optical::format_game_identity),
             entries,
         };
-        return emit_envelope(args.format, &Envelope::ok(payload));
+        if unhashed == 0 {
+            return emit_envelope(args.format, &Envelope::ok(payload));
+        }
+        let why = format!("{unhashed} file(s) could not be hashed (see hash_error)");
+        emit_envelope(
+            args.format,
+            &Envelope::error(
+                crate::cli::exit::GENERIC_FAILURE,
+                why.clone(),
+                Some(payload),
+            ),
+        )?;
+        bail!(why);
     }
 
     // Text (default): the human ASCII tree, byte-for-byte unchanged.
@@ -844,6 +857,9 @@ struct BrowseEntry {
     /// Resource-fork content hash, present with `--hash` when a fork exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     resource_fork_sha256: Option<String>,
+    /// Why this file's hash is missing: its read stopped short or failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hash_error: Option<String>,
     /// Rock Ridge / UDF / Mac-alias symlink target, symlinks only.
     #[serde(skip_serializing_if = "Option::is_none")]
     symlink_target: Option<String>,
@@ -948,7 +964,7 @@ fn hash_resource_fork(
                 off += buf.len() as u64;
             }
             // A fork that stopped part-way is a read error, not a shorter fork (LOP-013).
-            Some(_) if any => bail!(
+            _ if any => bail!(
                 "{}'s resource fork ended {} bytes short",
                 entry.path,
                 size - off
@@ -988,6 +1004,7 @@ fn collect_entries(
             hfs_creator: None,
             sha256: None,
             resource_fork_sha256: None,
+            hash_error: None,
             symlink_target: child.symlink_target.clone(),
         };
         if kind == "file" {
@@ -996,10 +1013,21 @@ fn collect_entries(
             entry.resource_fork_bytes = rsrc;
             entry.hfs_type = child.type_code_string();
             entry.hfs_creator = child.creator_code_string();
+            // One unreadable file is noted on its row; the listing goes on and the run fails at the end.
             if hash {
-                entry.sha256 = Some(hash_data_fork(fs, &child)?);
-                if let Some(rs) = rsrc {
-                    entry.resource_fork_sha256 = hash_resource_fork(fs, &child, rs)?;
+                let hashed = hash_data_fork(fs, &child).and_then(|data| {
+                    let rsrc = match rsrc {
+                        Some(rs) => hash_resource_fork(fs, &child, rs)?,
+                        None => None,
+                    };
+                    Ok((data, rsrc))
+                });
+                match hashed {
+                    Ok((data, rsrc)) => {
+                        entry.sha256 = Some(data);
+                        entry.resource_fork_sha256 = rsrc;
+                    }
+                    Err(e) => entry.hash_error = Some(format!("{e:#}")),
                 }
             }
         }

@@ -579,7 +579,7 @@ Usage: config <COMMAND>
 
 ### `config init`
 
-Write a commented template to the user's config location (or to `--path PATH`). Refuses to overwrite an existing file unless `--force`
+Write a commented template to the user's config location (or to `--path PATH`). Refuses to overwrite an existing file unless `--overwrite`
 
 ```
 Usage: init [OPTIONS]
@@ -588,7 +588,7 @@ Usage: init [OPTIONS]
 **Options**
 
 - `--path` — Override the destination path
-- `--force` — Overwrite an existing file
+- `--overwrite` — Replace an existing file (`--force` is the old spelling)
 
 ### `config path`
 
@@ -814,7 +814,7 @@ Usage: fsck [OPTIONS] <IMAGE>
 - `--checkonly` — Scan only. Never prompt, never repair. Exits non-zero on issues
 - `--repair` — Auto-repair detected issues without prompting
 - `--discard-log` — XFS only, with `--repair`: throw away a log that cannot be replayed (`xfs_repair -L`) before repairing. The changes the log holds are lost
-- `--prompt-timeout` — Accepted so older scripts still run; `--repair` asks nothing, so it has no effect (LWR-018)
+- `--prompt-timeout` — Accepted so older scripts still run; `--repair` asks nothing, so it has no effect
 - `--format` — Output format. `text` (default) emits the human-readable report; `json` / `yaml` emit a status-wrapped envelope mirroring the other read-only verbs. `csv` / `tsv` are rejected — the report is nested
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
 - `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
