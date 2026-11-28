@@ -198,7 +198,7 @@ impl OpticalState {
 
     fn open_picker(&mut self, spec: PickSpec) {
         if spec.purpose == purpose::OUTPUT {
-            let mut p = FilePicker::new(PickKind::Save, spec.title.as_str());
+            let mut p = FilePicker::new(PickKind::Save, spec.title.as_str()).owner_asks_replace();
             // Beside the image (else the working folder), as a save dialog would open.
             let dir = self
                 .ctl
@@ -719,7 +719,7 @@ impl App {
             }
             return true;
         }
-        if code == KeyCode::Esc && self.progress.is_some() {
+        if code == KeyCode::Esc && self.bar_for(super::TabId::Optical).is_some() {
             self.progress = None;
             return true;
         }
@@ -760,7 +760,13 @@ impl App {
         o.after();
         let bar = o.ctl.progress();
         let ended = was_running && o.running.is_none();
-        if let Some(prog) = self.progress.as_ref().filter(|_| bar.is_some() || ended) {
+        let mine = |p: &&Progress| p.tab == super::TabId::Optical;
+        if let Some(prog) = self
+            .progress
+            .as_ref()
+            .filter(mine)
+            .filter(|_| bar.is_some() || ended)
+        {
             if let Ok(mut sh) = prog.shared.lock() {
                 if let Some(bar) = &bar {
                     sh.current = bar.current_bytes;

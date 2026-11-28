@@ -1326,7 +1326,8 @@ impl App {
                     s.device_pick = true;
                 }
                 WriterKey::BrowseImage => {
-                    let mut p = FilePicker::new(PickKind::Save, "Write the image to this file");
+                    let mut p = FilePicker::new(PickKind::Save, "Write the image to this file")
+                        .owner_asks_replace();
                     p.input = s.win.image.clone();
                     s.picker = Some((Pick::WriterImage, p));
                 }

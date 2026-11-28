@@ -158,6 +158,24 @@ pub fn project(
     alloc_unit: Option<u64>,
     recursive: bool,
 ) -> Result<u64> {
+    project_at(src, entry, dst_caps, alloc_unit, recursive, 0)
+}
+
+fn project_at(
+    src: &mut dyn Filesystem,
+    entry: &FileEntry,
+    dst_caps: &Capabilities,
+    alloc_unit: Option<u64>,
+    recursive: bool,
+    depth: usize,
+) -> Result<u64> {
+    // A folder listing its ancestor would recurse until the stack ran out, as copy guards (FSX-012).
+    if depth > MAX_DEPTH {
+        bail!(
+            "{} is nested more than {MAX_DEPTH} folders deep; the source may be damaged",
+            entry.path
+        );
+    }
     let unit = alloc_unit.unwrap_or(512).max(1);
     let round = |n: u64| n.div_ceil(unit).saturating_mul(unit);
     match entry.entry_type {
@@ -170,8 +188,9 @@ pub fn project(
                 .list_directory(entry)
                 .map_err(|e| anyhow!("list_directory {}: {e}", entry.path))?
             {
-                total =
-                    total.saturating_add(project(src, &child, dst_caps, alloc_unit, recursive)?);
+                let child_total =
+                    project_at(src, &child, dst_caps, alloc_unit, recursive, depth + 1)?;
+                total = total.saturating_add(child_total);
             }
             Ok(total)
         }

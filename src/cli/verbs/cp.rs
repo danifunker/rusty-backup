@@ -390,14 +390,13 @@ fn copy_glob(
         crate::cli::glob::drop_nested(&mut matches);
     }
 
-    // Free-space preflight. Project each match non-recursively (so `**`
-    // file matches are counted once); recursion undercounts directory-only
-    // matches, which the DiskFull backstop catches.
+    // Free-space preflight. With `-r` a folder match brings its tree (the matches inside it were
+    // dropped above), so it is counted whole; without, folders add nothing.
     let dst_caps = copy::Capabilities::infer(dst.fs_type());
     let unit = dst.allocation_unit();
     let mut need = 0u64;
     for (_, entry, _) in &matches {
-        need = need.saturating_add(copy::project(src, entry, &dst_caps, unit, false)?);
+        need = need.saturating_add(copy::project(src, entry, &dst_caps, unit, args.recursive)?);
     }
     preflight_free_space(dst, need, args)?;
 

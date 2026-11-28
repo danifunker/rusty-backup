@@ -1899,12 +1899,7 @@ fn run_extract_verb(args: ExtractArgs) -> Result<()> {
             );
         }
         crate::cli::outputs::check_new_output(&tar_path, args.overwrite)?;
-        let made = extract_to_tar(&mut *fs, &root, target.as_ref(), &args, &tar_path);
-        // A failed run leaves no half-written tar to be mistaken for a whole one.
-        if made.is_err() {
-            let _ = std::fs::remove_file(&tar_path);
-        }
-        return made;
+        return extract_to_tar(&mut *fs, &root, target.as_ref(), &args, &tar_path);
     }
     let to = args
         .to
@@ -2208,6 +2203,29 @@ fn extract_to_tar(
 ) -> Result<()> {
     let recursive = args.path.is_none() || args.recursive;
     let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;
+    // Only a tar this run created is removed on failure, never a file it could not open.
+    let made = write_tar(fs, root, target, recursive, out, file);
+    if made.is_err() {
+        let _ = std::fs::remove_file(out);
+    }
+    let count = made?;
+    log_stderr(format!(
+        "rb-cli optical extract: {} -> {} ({count} entry/entries)",
+        args.source.display(),
+        out.display()
+    ));
+    Ok(())
+}
+
+/// Fill a created tar, compressed by its extension; returns the entry count.
+fn write_tar(
+    fs: &mut dyn opticaldiscs::browse::filesystem::Filesystem,
+    root: &opticaldiscs::browse::entry::FileEntry,
+    target: Option<&opticaldiscs::browse::entry::FileEntry>,
+    recursive: bool,
+    out: &Path,
+    file: std::fs::File,
+) -> Result<u64> {
     let name = out.to_string_lossy().to_ascii_lowercase();
     let mut count = 0u64;
 
@@ -2233,13 +2251,7 @@ fn extract_to_tar(
         tar_walk(fs, root, target, recursive, &mut b, &mut count)?;
         b.into_inner()?;
     }
-
-    log_stderr(format!(
-        "rb-cli optical extract: {} -> {} ({count} entry/entries)",
-        args.source.display(),
-        out.display()
-    ));
-    Ok(())
+    Ok(count)
 }
 
 fn tar_walk<W: std::io::Write>(
@@ -2348,15 +2360,22 @@ impl std::io::Read for RangeReader<'_> {
                 return Ok(0);
             }
             let want = left.min(HASH_CHUNK as u64) as usize;
-            self.buf = self
+            let mut chunk = self
                 .fs
                 .read_file_range(self.entry, self.off, want)
                 .map_err(|e| crate::compat::io_other(format!("read {}: {e}", self.entry.path)))?;
+            // The tar header promised `entry.size` bytes: a short file would shift every later
+            // header, so it fails instead of writing a corrupt archive.
+            if chunk.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!("{} ended {left} bytes short of its size", self.entry.path),
+                ));
+            }
+            chunk.truncate(want);
+            self.buf = chunk;
             self.at = 0;
             self.off += self.buf.len() as u64;
-            if self.buf.is_empty() {
-                return Ok(0);
-            }
         }
         let n = out.len().min(self.buf.len() - self.at);
         out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);

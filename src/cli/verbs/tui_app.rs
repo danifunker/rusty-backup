@@ -231,6 +231,8 @@ struct FilePicker {
     replace_ok: Option<std::path::PathBuf>,
     /// The flow suite answered; its script handles any replace question itself.
     scripted_answer: bool,
+    /// The controller behind this Save asks before replacing, so the picker does not ask too.
+    owner_asks: bool,
 }
 
 /// Set when a picker with a scripted answer opens; the run loop then sends it [`SCRIPTED_PICK`].
@@ -261,7 +263,14 @@ impl FilePicker {
             scripted,
             replace_ok: None,
             scripted_answer: false,
+            owner_asks: false,
         }
+    }
+
+    /// For a Save whose controller confirms the replace itself (the disk writer, Optical).
+    fn owner_asks_replace(mut self) -> Self {
+        self.owner_asks = true;
+        self
     }
     fn with_recent(mut self, recent: Vec<String>) -> Self {
         self.recent = recent;
@@ -370,7 +379,7 @@ impl FilePicker {
     /// A Save onto an existing file takes a second confirm, as a native save panel asks (LTU-008).
     fn confirm_save(&mut self, path: std::path::PathBuf) -> Option<PickResult> {
         let asked = self.replace_ok.as_deref() == Some(path.as_path());
-        if path.is_file() && !asked && !self.scripted_answer {
+        if path.is_file() && !asked && !self.scripted_answer && !self.owner_asks {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
             self.error = Some(format!(
                 "{} already exists. Press Enter again to replace it.",
@@ -1678,7 +1687,7 @@ impl App {
         // Quitting kills the worker threads, so a write in flight would be cut off (LTU-002/003).
         if let Some(what) = self.running_write() {
             self.status = Some(format!(
-                "{what} is still running; wait for it to finish (Esc cancels it) before quitting."
+                "{what} is still running; wait for it to finish (Esc on its screen cancels it) before quitting."
             ));
             return;
         }
@@ -1782,6 +1791,23 @@ impl App {
             self.cancel_progress();
         } else {
             self.request_quit();
+        }
+    }
+
+    /// The bar, when it shows `tab`'s job; every screen shares the one slot (LTU-005).
+    fn bar_for(&self, tab: TabId) -> Option<&Progress> {
+        self.progress.as_ref().filter(|p| p.tab == tab)
+    }
+
+    /// The slot is free for `tab`'s bar: empty, or already that screen's.
+    fn bar_free_for(&self, tab: TabId) -> bool {
+        self.progress.as_ref().map_or(true, |p| p.tab == tab)
+    }
+
+    /// Drop `tab`'s bar, leaving another screen's running one alone.
+    fn clear_bar(&mut self, tab: TabId) {
+        if self.bar_for(tab).is_some() {
+            self.progress = None;
         }
     }
 
@@ -2539,7 +2565,8 @@ impl App {
         self.draw_body(frame, rows[2]);
         self.draw_footer(frame, rows[3]);
 
-        if self.progress.is_some() {
+        // Only the screen that owns the bar draws it; another tab's run goes on unseen.
+        if self.bar_for(self.current()).is_some() {
             self.draw_progress(frame, area);
         }
         if let Some(ex) = &self.explorer {
@@ -3141,7 +3168,7 @@ impl App {
             HINTS_EDITOR.iter().map(|h| (h.keys, h.desc)).collect()
         } else if let Some(keys) = &explorer_keys {
             keys.iter().map(|(k, d)| (k.as_str(), *d)).collect()
-        } else if self.progress.is_some() {
+        } else if self.bar_for(self.current()).is_some() {
             vec![("Esc", "Cancel")]
         } else if self.current() == TabId::Backup {
             self.backup_footer_keys()

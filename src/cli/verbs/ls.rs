@@ -485,6 +485,12 @@ pub fn resolve_parent(
     path: &str,
 ) -> Result<(disk_core::entry::FileEntry, String)> {
     let colon = colon_mode(fs, path);
+    // A write verb names its target last; `/Apps/Old/..` would make it `/Apps` (rm -r deleted
+    // the parent), so `.` and `..` there are refused as POSIX rm does.
+    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    if !colon && matches!(last, "." | "..") {
+        anyhow::bail!("{path:?} ends in {last:?}; name the entry itself");
+    }
     let (parent_components, name) = crate::cli::parse::split_image_parent(path, colon);
     let parent = resolve_components(fs, &parent_components)?;
     Ok((parent, name))

@@ -226,7 +226,8 @@ impl RestoreState {
                 Effect::PickFile(spec) | Effect::PickFolder(spec) => match who {
                     Who::Restore => self.open_picker(spec),
                     Who::Writer => {
-                        let mut p = FilePicker::new(PickKind::Save, spec.title.as_str());
+                        let mut p = FilePicker::new(PickKind::Save, spec.title.as_str())
+                            .owner_asks_replace();
                         p.input = spec.file_name.clone();
                         self.picker = Some((Pick::Writer(spec.purpose), p));
                     }
@@ -852,7 +853,7 @@ impl App {
                 if r.result().is_none() {
                     self.cancel_progress();
                 } else {
-                    self.progress = None;
+                    self.clear_bar(super::TabId::Restore);
                     let r = self.restore.as_mut().unwrap();
                     r.cancel_note = false;
                     r.step = RestoreStep::Form;
@@ -883,7 +884,8 @@ impl App {
                 r.device_pick = Some(DeviceFor::Writer);
             }
             WriterKey::BrowseImage => {
-                let mut p = FilePicker::new(PickKind::Save, "Write the image to this file");
+                let mut p = FilePicker::new(PickKind::Save, "Write the image to this file")
+                    .owner_asks_replace();
                 p.input = r.win.image.clone();
                 r.picker = Some((Pick::WriterImage, p));
             }
@@ -977,6 +979,13 @@ impl App {
         }
         r.writing = r.writer.is_writing();
         r.step = RestoreStep::Run;
+        if self
+            .progress
+            .as_ref()
+            .is_some_and(|p| p.tab != super::TabId::Restore)
+        {
+            return;
+        }
         self.progress = Some(Progress {
             shared: Arc::new(Mutex::new(ProgressShared::default())),
             tracker: RateTracker::default(),
@@ -1036,7 +1045,11 @@ impl App {
                 .map_or((0, 0), |b| (b.current_bytes, b.total_bytes))
         };
         let done = !r.busy();
-        if let Some(prog) = self.progress.as_ref() {
+        if let Some(prog) = self
+            .progress
+            .as_ref()
+            .filter(|p| p.tab == super::TabId::Restore)
+        {
             if let Ok(mut sh) = prog.shared.lock() {
                 if total > 0 {
                     sh.current = current;

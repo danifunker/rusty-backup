@@ -170,13 +170,6 @@ fn split_top_level(s: &str) -> Vec<String> {
     out
 }
 
-/// Walk `fs` from `root` and collect every entry whose `/`-joined
-/// path matches any of `includes` and is NOT excluded by any of
-/// `excludes`.
-///
-/// Returns `(parent_entry, child_entry, full_path_string)` triples so
-/// callers (e.g. `rm`) have both the parent FileEntry needed for
-/// delete operations and the leaf entry to act on.
 /// Whether a glob folds case: a flag decides, else the filesystem's own lookup rule.
 pub fn case_insensitive(ignore_case: bool, case_sensitive: bool, fs_folds: bool) -> bool {
     match (ignore_case, case_sensitive) {
@@ -208,6 +201,13 @@ pub fn drop_nested(matches: &mut Vec<(FileEntry, FileEntry, String)>) {
     matches.retain(|(_, _, full)| !dirs.iter().any(|d| full.starts_with(d.as_str())));
 }
 
+/// Walk `fs` from `root` and collect every entry whose `/`-joined
+/// path matches any of `includes` and is NOT excluded by any of
+/// `excludes`.
+///
+/// Returns `(parent_entry, child_entry, full_path_string)` triples so
+/// callers (e.g. `rm`) have both the parent FileEntry needed for
+/// delete operations and the leaf entry to act on.
 pub fn collect_matches(
     fs: &mut dyn Filesystem,
     includes: &[Pattern],
