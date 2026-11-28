@@ -717,7 +717,13 @@ impl App {
                         }
                     } else {
                         // Done: clear and return to the options.
-                        self.progress = None;
+                        if self
+                            .progress
+                            .as_ref()
+                            .is_some_and(|p| p.tab == super::TabId::Backup)
+                        {
+                            self.progress = None;
+                        }
                         b.cancel_note = false;
                         b.step = BackupStep::Config;
                     }
@@ -866,10 +872,11 @@ impl App {
         };
         b.op = "Starting...".to_string();
         b.step = BackupStep::Run;
-        if b.busy() {
+        if b.busy() && self.bar_free_for(super::TabId::Backup) {
             self.progress = Some(Progress {
                 shared: Arc::new(Mutex::new(ProgressShared::default())),
                 tracker: RateTracker::default(),
+                tab: super::TabId::Backup,
                 label: "Backing up".to_string(),
             });
         }
@@ -903,7 +910,11 @@ impl App {
         }
         if b.step == BackupStep::Run {
             let done = !b.busy();
-            if let Some(prog) = self.progress.as_ref() {
+            if let Some(prog) = self
+                .progress
+                .as_ref()
+                .filter(|p| p.tab == super::TabId::Backup)
+            {
                 if let Ok(mut sh) = prog.shared.lock() {
                     if let Some(bar) = &bar {
                         sh.current = bar.current_bytes;

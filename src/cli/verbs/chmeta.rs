@@ -2,7 +2,6 @@
 //! the type and/or creator code on an existing file. HFS / HFS+ /
 //! ProDOS (`--type` only).
 
-use crate::fs::entry::FileEntryTypeDisplay as _;
 use anyhow::{anyhow, bail, Result};
 use clap::Args;
 
@@ -175,8 +174,9 @@ pub fn run(args: ChmetaArgs) -> Result<()> {
         ));
     }
     if let Some(spec) = args.protection.as_deref() {
-        let next = parse_protection(spec)?;
         let current = entry.amiga_protection.unwrap_or(0);
+        // The letters set the low byte; muFS group / other bits above it stay (LFI-004).
+        let next = (current & !0xFF) | parse_protection(spec)?;
         fs.set_amiga_protection(&entry, next)
             .map_err(|e| anyhow!("set_amiga_protection: {e}"))?;
         log_stderr(format!(
@@ -193,22 +193,20 @@ pub fn run(args: ChmetaArgs) -> Result<()> {
         commit.commit()?;
         return Ok(());
     }
-    // Default the un-overridden half to the file's current code (display form;
-    // chmeta's `set_type_creator` API is text-based).
-    let entry_type = entry.type_code_display();
-    let entry_creator = entry.creator_code_display();
-    let new_type = args
-        .type_code
-        .as_deref()
-        .or(entry_type.as_deref())
-        .unwrap_or("BINA");
-    let new_creator = args
-        .creator
-        .as_deref()
-        .or(entry_creator.as_deref())
-        .unwrap_or("????");
-    fs.set_type_creator(&entry, new_type, new_creator)
+    // The half not given keeps its raw bytes; rebuilt from the display text, a high-bit or NUL
+    // code came back as `.` (LFI-003). A typed code is MacRoman, as the Finder spells it.
+    let new_type_bytes = match args.type_code.as_deref() {
+        Some(t) => typed_code(t)?,
+        None => entry.type_code.unwrap_or(*b"BINA"),
+    };
+    let new_creator_bytes = match args.creator.as_deref() {
+        Some(c) => typed_code(c)?,
+        None => entry.creator_code.unwrap_or(*b"????"),
+    };
+    fs.set_type_creator_raw(&entry, new_type_bytes, new_creator_bytes)
         .map_err(|e| anyhow!("set_type_creator: {e}"))?;
+    let show = |b: [u8; 4]| fs_mac::mac_roman::mac_roman_to_utf8(&b);
+    let (new_type, new_creator) = (show(new_type_bytes), show(new_creator_bytes));
     fs.sync_metadata()
         .map_err(|e| anyhow!("sync_metadata: {e}"))?;
     drop(fs);
@@ -218,6 +216,18 @@ pub fn run(args: ChmetaArgs) -> Result<()> {
         args.path
     ));
     Ok(())
+}
+
+/// A typed four-character code in MacRoman, space-padded, as the Finder stores it.
+fn typed_code(text: &str) -> Result<[u8; 4]> {
+    let bytes = fs_mac::mac_roman::utf8_to_mac_roman(text)
+        .map_err(|e| anyhow!("{text:?} is not a MacRoman code: {e}"))?;
+    if bytes.len() > 4 {
+        bail!("{text:?} is longer than a four-character code");
+    }
+    let mut out = [b' '; 4];
+    out[..bytes.len()].copy_from_slice(&bytes);
+    Ok(out)
 }
 
 /// Render the attribute bits the way the flags spell them.

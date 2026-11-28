@@ -162,6 +162,9 @@ pub struct BootExtractArgs {
     /// Which boot entry to extract (default 0; see `optical info`).
     #[arg(long, default_value_t = 0)]
     pub index: usize,
+    /// Replace `--to` if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Args)]
@@ -202,6 +205,14 @@ fn run_boot_extract(args: BootExtractArgs) -> Result<()> {
     })?;
     let bytes = opticaldiscs::read_boot_image(&mut *reader, entry)
         .map_err(|e| anyhow::anyhow!("reading boot image: {e}"))?;
+    // Writing the disc's own path would replace the whole ISO with its boot image (LOP-002).
+    if crate::model::same_file(&args.to, &args.source) {
+        bail!(
+            "{} is the disc being read; write the boot image elsewhere",
+            args.to.display()
+        );
+    }
+    crate::cli::outputs::check_new_output(&args.to, args.overwrite)?;
     std::fs::write(&args.to, &bytes).with_context(|| format!("writing {}", args.to.display()))?;
     log_stderr(format!(
         "Extracted boot image {} ({}) to {}",
@@ -1824,6 +1835,10 @@ pub struct ExtractArgs {
     /// list `optical info` prints. Overrides `--filesystem`.
     #[arg(long = "filesystem-index", value_name = "N")]
     pub filesystem_index: Option<usize>,
+
+    /// With `--tar`: replace the tar file if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 /// What `optical extract --to` does when an entry fails.
@@ -1876,6 +1891,14 @@ fn run_extract_verb(args: ExtractArgs) -> Result<()> {
     };
 
     if let Some(tar_path) = args.tar.clone() {
+        // Creating the tar truncates it, so the disc being read must not be the output (LOP-004).
+        if crate::model::same_file(&tar_path, &args.source) {
+            bail!(
+                "{} is the disc being read; write the tar elsewhere",
+                tar_path.display()
+            );
+        }
+        crate::cli::outputs::check_new_output(&tar_path, args.overwrite)?;
         return extract_to_tar(&mut *fs, &root, target.as_ref(), &args, &tar_path);
     }
     let to = args
@@ -2180,6 +2203,29 @@ fn extract_to_tar(
 ) -> Result<()> {
     let recursive = args.path.is_none() || args.recursive;
     let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;
+    // Only a tar this run created is removed on failure, never a file it could not open.
+    let made = write_tar(fs, root, target, recursive, out, file);
+    if made.is_err() {
+        let _ = std::fs::remove_file(out);
+    }
+    let count = made?;
+    log_stderr(format!(
+        "rb-cli optical extract: {} -> {} ({count} entry/entries)",
+        args.source.display(),
+        out.display()
+    ));
+    Ok(())
+}
+
+/// Fill a created tar, compressed by its extension; returns the entry count.
+fn write_tar(
+    fs: &mut dyn opticaldiscs::browse::filesystem::Filesystem,
+    root: &opticaldiscs::browse::entry::FileEntry,
+    target: Option<&opticaldiscs::browse::entry::FileEntry>,
+    recursive: bool,
+    out: &Path,
+    file: std::fs::File,
+) -> Result<u64> {
     let name = out.to_string_lossy().to_ascii_lowercase();
     let mut count = 0u64;
 
@@ -2205,13 +2251,7 @@ fn extract_to_tar(
         tar_walk(fs, root, target, recursive, &mut b, &mut count)?;
         b.into_inner()?;
     }
-
-    log_stderr(format!(
-        "rb-cli optical extract: {} -> {} ({count} entry/entries)",
-        args.source.display(),
-        out.display()
-    ));
-    Ok(())
+    Ok(count)
 }
 
 fn tar_walk<W: std::io::Write>(
@@ -2285,15 +2325,63 @@ fn tar_add<W: std::io::Write>(
         *count += 1;
         return Ok(());
     }
-    let data = fs
-        .read_file(entry)
-        .map_err(|e| anyhow::anyhow!("read_file {}: {e}", entry.path))?;
-    header.set_size(data.len() as u64);
+    // Streamed a chunk at a time: a DVD's 4 GB file never sits in memory whole (LOP-003).
+    header.set_size(entry.size);
     set_tar_meta(&mut header, entry);
     header.set_cksum();
-    builder.append_data(&mut header, rel, &data[..])?;
+    let reader = RangeReader {
+        fs,
+        entry,
+        off: 0,
+        buf: Vec::new(),
+        at: 0,
+    };
+    builder
+        .append_data(&mut header, rel, reader)
+        .with_context(|| format!("adding {} to the tar", entry.path))?;
     *count += 1;
     Ok(())
+}
+
+/// A disc file read through `read_file_range`, [`HASH_CHUNK`] bytes at a time.
+struct RangeReader<'a> {
+    fs: &'a mut dyn opticaldiscs::browse::filesystem::Filesystem,
+    entry: &'a opticaldiscs::browse::entry::FileEntry,
+    off: u64,
+    buf: Vec<u8>,
+    at: usize,
+}
+
+impl std::io::Read for RangeReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.at == self.buf.len() {
+            let left = self.entry.size.saturating_sub(self.off);
+            if left == 0 {
+                return Ok(0);
+            }
+            let want = left.min(HASH_CHUNK as u64) as usize;
+            let mut chunk = self
+                .fs
+                .read_file_range(self.entry, self.off, want)
+                .map_err(|e| crate::compat::io_other(format!("read {}: {e}", self.entry.path)))?;
+            // The tar header promised `entry.size` bytes: a short file would shift every later
+            // header, so it fails instead of writing a corrupt archive.
+            if chunk.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    format!("{} ended {left} bytes short of its size", self.entry.path),
+                ));
+            }
+            chunk.truncate(want);
+            self.buf = chunk;
+            self.at = 0;
+            self.off += self.buf.len() as u64;
+        }
+        let n = out.len().min(self.buf.len() - self.at);
+        out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
 }
 
 /// Mode / uid / gid from the disc where it records them, else a plain 0644.

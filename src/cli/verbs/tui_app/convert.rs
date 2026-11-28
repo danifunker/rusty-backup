@@ -114,7 +114,8 @@ fn step<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
     match list.iter().position(|x| *x == cur) {
         Some(i) if forward => list[(i + 1) % n],
         Some(i) => list[(i + n - 1) % n],
-        None => list[0],
+        // An empty list (a slim build with no usable format) keeps the value (LTU-007).
+        None => list.first().copied().unwrap_or(cur),
     }
 }
 
@@ -439,7 +440,12 @@ impl App {
         c.absorb(fx);
         let _ = c.ctl.take_log();
         c.clamp();
-        if let (Some((done, total)), Some(prog)) = (c.ctl.run_bytes(), self.progress.as_ref()) {
+        if let (Some((done, total)), Some(prog)) = (
+            c.ctl.run_bytes(),
+            self.progress
+                .as_ref()
+                .filter(|p| p.tab == super::TabId::Convert),
+        ) {
             if let Ok(mut sh) = prog.shared.lock() {
                 sh.current = done;
                 sh.total = total;
@@ -461,7 +467,11 @@ impl App {
                 c.awaiting = false;
                 c.result = Some(text);
                 c.is_error = err;
-                if let Some(prog) = self.progress.as_ref() {
+                if let Some(prog) = self
+                    .progress
+                    .as_ref()
+                    .filter(|p| p.tab == super::TabId::Convert)
+                {
                     if let Ok(mut sh) = prog.shared.lock() {
                         sh.done = true;
                     }
@@ -586,9 +596,13 @@ impl App {
         c.result = None;
         c.is_error = false;
         c.awaiting = true;
+        if !self.bar_free_for(super::TabId::Convert) {
+            return;
+        }
         self.progress = Some(Progress {
             shared: Arc::new(Mutex::new(ProgressShared::default())),
             tracker: RateTracker::default(),
+            tab: super::TabId::Convert,
             label: "Converting".to_string(),
         });
     }

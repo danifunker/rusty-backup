@@ -38,7 +38,10 @@ pub fn run(args: UpdateArgs) -> Result<()> {
             "Download the latest release manually: \
              https://github.com/danifunker/rusty-backup/releases",
         );
-        std::process::exit(2)
+        // An error, not an exit: the TUI palette runs verbs in-process (LTU-006).
+        Err(crate::cli::exit::usage(
+            "self-update is not built into this rb-cli",
+        ))
     }
 }
 

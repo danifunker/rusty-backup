@@ -79,15 +79,15 @@ struct Totals {
 
 impl Totals {
     fn merge(&mut self, other: &Totals) {
-        self.data_bytes += other.data_bytes;
-        self.rsrc_bytes += other.rsrc_bytes;
-        self.alloc_bytes += other.alloc_bytes;
-        self.files += other.files;
-        self.dirs += other.dirs;
+        self.data_bytes = self.data_bytes.saturating_add(other.data_bytes);
+        self.rsrc_bytes = self.rsrc_bytes.saturating_add(other.rsrc_bytes);
+        self.alloc_bytes = self.alloc_bytes.saturating_add(other.alloc_bytes);
+        self.files = self.files.saturating_add(other.files);
+        self.dirs = self.dirs.saturating_add(other.dirs);
     }
 
     fn apparent_bytes(&self) -> u64 {
-        self.data_bytes + self.rsrc_bytes
+        self.data_bytes.saturating_add(self.rsrc_bytes)
     }
 }
 
@@ -97,7 +97,7 @@ fn round_up(bytes: u64, unit: u64) -> u64 {
     if unit == 0 || bytes == 0 {
         bytes
     } else {
-        bytes.div_ceil(unit) * unit
+        bytes.div_ceil(unit).saturating_mul(unit)
     }
 }
 
@@ -128,13 +128,14 @@ fn walk(
     alloc_unit: Option<u64>,
     report_remaining: u32,
 ) -> Result<Node> {
+    crate::cli::glob::check_depth(&entry.path)?;
     // A symlink / special file, or any non-directory, is a leaf: count its
     // own forks and stop. We never follow a symlink (avoids alias loops).
     if !entry.is_directory() {
         let data = entry.size;
         let rsrc = entry.resource_fork_size.unwrap_or(0);
         let alloc = alloc_unit
-            .map(|u| round_up(data, u) + round_up(rsrc, u))
+            .map(|u| round_up(data, u).saturating_add(round_up(rsrc, u)))
             .unwrap_or(0);
         return Ok(Node {
             path: entry.path.clone(),

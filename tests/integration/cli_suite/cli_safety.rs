@@ -178,3 +178,18 @@ fn floppy_convert_refuses_to_write_over_its_input() {
     assert!(!ok);
     assert_eq!(std::fs::metadata(&img).unwrap().len(), before);
 }
+
+#[test]
+fn a_glob_on_a_case_sensitive_volume_matches_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("ext.img");
+    run(&["new", "volume", "ext", s(&img), "--size", "8M"]);
+    let host = dir.path().join("f.txt");
+    std::fs::write(&host, b"x").unwrap();
+    run(&["put", s(&img), s(&host), "/a.c"]);
+    run(&["put", s(&img), s(&host), "/B.C"]);
+    run(&["rm", s(&img), "/*.C"]);
+    let listing = run(&["ls", s(&img), "/"]);
+    assert!(listing.contains("a.c"), "a.c must survive:\n{listing}");
+    assert!(!listing.contains("B.C"), "{listing}");
+}

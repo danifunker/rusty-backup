@@ -43,20 +43,17 @@ pub fn compute_glob_root(src: &str) -> String {
     }
 }
 
-/// Strip `glob_root` from the front of `full_path` and return the
-/// remainder (without a leading `/`). Returns an empty string when
-/// `full_path == glob_root` exactly.
+/// `full_path` below `glob_root` without a leading `/` ("" for the root itself), compared without
+/// case as a folding match found it; a path not under the root keeps all of it, never its name.
 pub fn strip_root_prefix(full_path: &str, glob_root: &str) -> String {
-    if glob_root == "/" {
-        return full_path.trim_start_matches('/').to_string();
+    let root: Vec<&str> = glob_root.split('/').filter(|c| !c.is_empty()).collect();
+    let path: Vec<&str> = full_path.split('/').filter(|c| !c.is_empty()).collect();
+    let same = |a: &&str, b: &&str| a == b || a.to_lowercase() == b.to_lowercase();
+    let under = path.len() >= root.len() && root.iter().zip(&path).all(|(r, p)| same(r, p));
+    match under {
+        true => path[root.len()..].join("/"),
+        false => path.join("/"),
     }
-    if let Some(rest) = full_path.strip_prefix(glob_root) {
-        return rest.trim_start_matches('/').to_string();
-    }
-    // Fallback: shouldn't happen — if glob_root isn't a prefix, the glob
-    // walker wouldn't have matched. Use the basename as a safe fallback
-    // rather than panicking.
-    full_path.rsplit('/').next().unwrap_or("").to_string()
 }
 
 /// Basename of a filesystem-internal path, e.g. `/foo/bar` -> `bar`.
@@ -102,6 +99,18 @@ mod tests {
         assert_eq!(strip_root_prefix("/foo/a.txt", "/foo"), "a.txt");
         assert_eq!(strip_root_prefix("/foo/sub/a.txt", "/foo"), "sub/a.txt");
         assert_eq!(strip_root_prefix("/a.txt", "/"), "a.txt");
+    }
+
+    #[test]
+    fn strip_root_folds_case_and_never_flattens() {
+        assert_eq!(
+            strip_root_prefix("/SYSTEM/sub/a.txt", "/system"),
+            "sub/a.txt"
+        );
+        assert_eq!(
+            strip_root_prefix("/other/sub/a.txt", "/system"),
+            "other/sub/a.txt"
+        );
     }
 
     #[test]

@@ -886,6 +886,11 @@ pub fn folds_case(fs_type: &str) -> bool {
         || t == "AFS"
         || t == "muPFS"
         || t == "SFS"
+        // Native case-insensitive lookups the globs relied on folding for (slice-6 LFI-005).
+        || matches!(t, "Hfs" | "HfsPlus" | "Iso9660" | "Acorn DFS" | "CP/M" | "DOS 3.3")
+        || matches!(t, "Atari DOS 2" | "OS-9" | "UCSD p-System")
+        || t.starts_with("ADFS")
+        || t.starts_with("QDOS")
 }
 
 /// Result of filesystem compaction.

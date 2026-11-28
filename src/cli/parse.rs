@@ -33,7 +33,7 @@ pub use fs_mac::hfs::pick_block_size;
 ///   volumes.
 ///
 /// Leading / trailing separators are ignored and empty components dropped, so
-/// `/a/b`, `a/b`, and `/a/b/` all yield `["a", "b"]`.
+/// `/a/b`, `a/b`, and `/a/b/` all yield `["a", "b"]`; `/a/./c/../b` does too.
 pub fn split_image_path(path: &str, colon: bool) -> Vec<String> {
     if colon {
         return path
@@ -69,7 +69,19 @@ pub fn split_image_path(path: &str, colon: bool) -> Vec<String> {
         cur.push('\\');
     }
     components.push(cur);
-    components.into_iter().filter(|c| !c.is_empty()).collect()
+    // `.` and `..` mean here and up, as in a shell; passed through they reached create_file and
+    // delete as names (LCO-011). The colon grammar keeps them literal, for an HFS file named `..`.
+    let mut out: Vec<String> = Vec::new();
+    for c in components.into_iter().filter(|c| !c.is_empty()) {
+        match c.as_str() {
+            "." => {}
+            ".." => {
+                out.pop();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Split an in-image path into `(parent_components, basename)`, decoding with
@@ -147,6 +159,13 @@ impl Read for ZeroReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dot_components_resolve_in_the_slash_grammar_only() {
+        assert_eq!(split_image_path("/a/./c/../b", false), vec!["a", "b"]);
+        assert!(split_image_path("/Apps/..", false).is_empty());
+        assert_eq!(split_image_path("a:..:b", true), vec!["a", "..", "b"]);
+    }
 
     #[test]
     fn parse_size_bytes() {
