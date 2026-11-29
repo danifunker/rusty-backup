@@ -1862,7 +1862,7 @@ impl App {
             self.refreshing_devices = false;
             let n = self.shell.devices().len();
             self.selection = self.selection.min(n.saturating_sub(1));
-            self.status = Some(match (crate::os::PHYSICAL_DEVICES_ENABLED, n) {
+            self.status = Some(match (self.shell.physical_devices_enabled(), n) {
                 (false, _) => "This build opens image files only.".to_string(),
                 (true, 0) => "No disk devices found; you can still open image files.".to_string(),
                 (true, n) => format!("Refreshed: {n} device(s) found"),

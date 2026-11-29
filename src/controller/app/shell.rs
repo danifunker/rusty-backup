@@ -339,6 +339,11 @@ impl AppController {
         }));
     }
 
+    /// This build can open physical disks (slim builds work on image files only).
+    pub fn physical_devices_enabled(&self) -> bool {
+        crate::os::PHYSICAL_DEVICES_ENABLED
+    }
+
     pub fn devices_refreshing(&self) -> Option<Snapshot> {
         self.shell.devices_job.as_ref().map(Job::snapshot)
     }
