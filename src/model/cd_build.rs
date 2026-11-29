@@ -132,6 +132,8 @@ pub struct CdRequest {
     pub mac_block_size: Option<u32>,
     /// EFS and UFS only: inode density in bytes per inode.
     pub bytes_per_inode: Option<u64>,
+    /// EFS only: an inode count, which sets the density from the disc size and is room to size for.
+    pub inodes: Option<u64>,
 }
 
 impl CdRequest {
@@ -144,6 +146,7 @@ impl CdRequest {
             import: CdImport::default(),
             mac_block_size: None,
             bytes_per_inode: None,
+            inodes: None,
         }
     }
 }
@@ -186,8 +189,13 @@ pub fn resolve_size(req: &CdRequest) -> Result<u64> {
     let projected =
         |block: u64| crate::fs::dir_import::projected_volume_bytes(files, dirs, bytes, block);
     Ok(match req.layout {
-        // EFS allocates in 512-byte blocks.
-        CdLayout::SgiEfs => projected(512),
+        // EFS allocates in 512-byte blocks; asked-for inodes are a table of 128 bytes each (LWR-022).
+        CdLayout::SgiEfs => {
+            let table = req
+                .inodes
+                .map_or(0, |n| n.saturating_mul(128).div_ceil(512) * 512);
+            projected(512).saturating_add(table)
+        }
         // HFS's allocation block scales with the volume, so a rough pass picks it first.
         CdLayout::MacHfs => projected(fs_mac::hfs::pick_cd_block_size(projected(512)) as u64),
         CdLayout::MacHfsPlus => projected(4096),
@@ -250,7 +258,7 @@ fn write_blank_to(path: &Path, req: &CdRequest, size: u64) -> Result<CdWritten> 
         CdLayout::SgiEfs => {
             let mut opts = SgiHddOptions::new_cdrom(size, req.name.clone());
             opts.bytes_per_inode =
-                fs_unix::efs::resolve_bytes_per_inode(size, None, req.bytes_per_inode);
+                fs_unix::efs::resolve_bytes_per_inode(size, req.inodes, req.bytes_per_inode);
             let mut file = create()?;
             let l = write_sgi_efs_hdd(&mut file, &opts)?;
             file.set_len(l.disk_bytes)?;

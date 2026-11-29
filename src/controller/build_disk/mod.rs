@@ -1829,6 +1829,7 @@ impl BuildDiskController {
                     import: c.import.clone(),
                     mac_block_size: None,
                     bytes_per_inode: None,
+                    inodes: None,
                 },
             };
             self.push(

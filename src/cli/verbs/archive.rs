@@ -308,7 +308,26 @@ fn host_file_to_input(path: &Path) -> Result<stuffit::StuffItInput> {
         .unwrap_or("untitled")
         .to_string();
 
-    // MacBinary container.
+    // MacBinary container: the full parser `put-macbinary` uses keeps the header's own name,
+    // Finder flags and dates, which the loose one zeroed (LFI-025).
+    if resource_fork::parse_macbinary(&raw).is_some() {
+        if let Ok(mb) = arc_mac::macbinary::parse(&raw) {
+            return Ok(stuffit::StuffItInput {
+                name: if mb.filename.is_empty() {
+                    stem
+                } else {
+                    mb.filename
+                },
+                type_code: mb.type_code,
+                creator_code: mb.creator_code,
+                finder_flags: mb.finder_flags,
+                create_date: mb.create_date,
+                mod_date: mb.modify_date,
+                data_fork: mb.data_fork,
+                resource_fork: mb.resource_fork,
+            });
+        }
+    }
     if let Some(mb) = resource_fork::parse_macbinary(&raw) {
         return Ok(stuffit::StuffItInput {
             name: stem,

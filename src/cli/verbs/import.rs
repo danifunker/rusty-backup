@@ -18,7 +18,7 @@
 
 #[cfg(feature = "rust173-polyfill")]
 use crate::rust173_compat::IntIsMultipleOf as _;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use std::path::PathBuf;
 
@@ -313,4 +313,28 @@ fn count_archives(dir: &std::path::Path) -> usize {
                 || crate::fs::mac_archive_import::looks_like_mac_archive(&d.path())
         })
         .count()
+}
+
+/// `optical new <layout>`: refuse an existing output, size the disc (`auto` measures the folder),
+/// then master it through `model::cd_build::build_cd`, as Build Disk does.
+pub(crate) fn build_cd_verb(
+    image: &std::path::Path,
+    mut req: crate::model::cd_build::CdRequest,
+    size_text: &str,
+    overwrite: bool,
+) -> Result<()> {
+    crate::cli::outputs::check_new_output(image, overwrite)?;
+    req.size = match size_text.eq_ignore_ascii_case("auto") {
+        true => None,
+        false => Some(crate::cli::parse::parse_size(size_text).context("parsing --size")?),
+    };
+    let mut log = |line: &str| log_stderr(format!("  {line}"));
+    crate::model::cd_build::build_cd(image, &req, &mut log, &progress_cb, &|| false)?;
+    if req.from_dir.is_none() {
+        log_stderr(format!(
+            "  populate it with: rb-cli import {} <dir>   (or put ...@1 host/file /file)",
+            image.display()
+        ));
+    }
+    Ok(())
 }

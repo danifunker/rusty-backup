@@ -16,18 +16,13 @@
 //! means it can only trim trailing free space. `repack` reclaims holes
 //! left by deleted/relocated files.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use clap::Args;
-use std::io::{Seek, SeekFrom, Write};
 
 use crate::cli::img_at::ImageRef;
 use crate::cli::logging::log_stderr;
 use crate::cli::parse::parse_size;
 use crate::cli::resolve::{resolve_partition_ro, resolve_partition_rw};
-use disk_core::display::format_size;
-use disk_core::filesystem::Filesystem;
-use fs_pc::human68k::Human68kFilesystem;
-use fs_pc::human68k_clone::stream_defragmented_human68k;
 
 #[derive(Debug, Args)]
 pub struct RepackArgs {
@@ -61,69 +56,26 @@ pub fn run(args: RepackArgs) -> Result<()> {
             ctx.offset, ctx.type_name,
         )));
     }
-    let mut source = Human68kFilesystem::open(ro_file, ctx.offset).map_err(|e| {
-        anyhow::anyhow!(
-            "partition at offset {} is not a Human68k volume: {e}",
-            ctx.offset
-        )
-    })?;
-
-    // Default to the filesystem's own declared size (BPB total_sectors ×
-    // sector size), NOT the partition-table length: on 256-byte-SASI
-    // X68000 disks the partition is sized in 256-byte units while the FS
-    // sector is 1024, so the partition length isn't a whole number of FS
-    // sectors. The FS size always is.
-    let fs_size = source.total_size();
-    let target_size = match &args.size {
-        Some(s) => parse_size(s).context("parsing --size")?,
-        None => fs_size,
+    let target = match &args.size {
+        Some(t) => Some(parse_size(t).context("parsing --size")?),
+        None => None,
     };
-    if target_size > ctx.size {
-        bail!(
-            "requested size {} exceeds partition capacity {}",
-            format_size(target_size),
-            format_size(ctx.size),
-        );
-    }
-    log_stderr(format!(
-        "repack: packing into {} ({} bytes) at partition offset {}",
-        format_size(target_size),
-        target_size,
-        ctx.offset,
-    ));
-
-    // The clone reads the source fully into a tempfile before draining it
-    // back to the writer, so the separate RW handle below never races the
-    // read side even though both point at the same file.
-    // repack is documented HDD-only (FAT16); .hda/.hdf images aren't editable
-    // containers, so this commit is a no-op. (A floppy-container path fails
-    // earlier at the read-only Human68k open above, which is the intended
-    // scope boundary — floppies use `floppy convert` / put/rm/mkdir.)
+    // The model's repack, shared with the GUI's Defragment (LWR-017). Its source reads into a
+    // temp file before writing back, so the separate RW handle never races it.
     let (mut rw_file, _, commit) =
         resolve_partition_rw(&args.image.path, args.image.partition.clone())?;
-    rw_file.seek(SeekFrom::Start(ctx.offset))?;
-
     let mut log_cb = |s: &str| log_stderr(format!("  {s}"));
-    let report = stream_defragmented_human68k(
-        &mut source,
-        target_size,
+    let summary = crate::model::repack_runner::repack_human68k(
+        ro_file,
+        ctx.offset,
+        ctx.size,
+        target,
         &mut rw_file,
         &mut log_cb,
-        &mut |_| {},
-    )
-    .context("repack failed")?;
-    rw_file.flush().context("flushing repacked partition")?;
+        &mut |_, _| {},
+    )?;
     drop(rw_file);
     commit.commit()?;
-
-    for w in &report.warnings {
-        log_stderr(format!("  warning: {w}"));
-    }
-    log_stderr(format!(
-        "repack complete: {} dir(s) / {} file(s) / {} packed",
-        report.dirs_copied,
-        report.files_copied,
-        format_size(report.bytes_copied),
-    ));
+    log_stderr(summary);
     Ok(())
 }

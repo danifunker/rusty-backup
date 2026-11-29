@@ -27,17 +27,11 @@ use sha2::{Digest, Sha256};
 use crate::backup::LogMessage;
 use crate::cli::logging::log_stderr;
 use crate::cli::output::{emit_envelope, require_non_flat, Envelope, OutputFormat};
-#[cfg(feature = "chd")]
-use crate::optical::convert::{chd_to_bincue, chd_to_iso, to_chd};
+use crate::model::job::{Job, NoNotify, Status};
 
-/// Message for a build that has `optical` but not `chd`.
-#[cfg(not(feature = "chd"))]
-fn no_chd_support(action: &str) -> String {
-    format!("{action} needs CHD support, which this build was compiled without (enable the `chd` feature)")
-}
 use crate::optical::{
-    convert::{bincue_to_iso, iso_to_bincue, ConvertProgress},
-    rip::{run_rip, OpticalTarget, RipConfig, RipFormat, RipProgress},
+    convert::ConvertProgress,
+    rip::{OpticalTarget, RipProgress},
 };
 use crate::rbformats::chd_options::{ChdOptions, ChdProfile};
 use disk_core::display::format_size;
@@ -361,15 +355,8 @@ pub enum RipFmt {
     Iso,
     /// BIN/CUE pair (raw 2352-byte sectors, all tracks).
     Bincue,
-}
-
-impl From<RipFmt> for RipFormat {
-    fn from(f: RipFmt) -> Self {
-        match f {
-            RipFmt::Iso => RipFormat::Iso,
-            RipFmt::Bincue => RipFormat::BinCue,
-        }
-    }
+    /// One CD CHD (all tracks), as the GUI and TUI rip it.
+    Chd,
 }
 
 #[derive(Debug, Args)]
@@ -381,7 +368,7 @@ pub struct RipArgs {
     #[arg(long)]
     pub device: PathBuf,
 
-    /// Output path: `.iso` for `--format iso`, `.cue` for `--format bincue`.
+    /// Output path: `.iso` for `--format iso`, `.cue` for `--format bincue`, `.chd` for `chd`.
     #[arg(long)]
     pub output: PathBuf,
 
@@ -402,6 +389,7 @@ fn run_rip_verb(args: RipArgs) -> Result<()> {
     let out_fmt = match args.format {
         RipFmt::Iso => crate::model::optical_ops::OutputFormat::Iso,
         RipFmt::Bincue => crate::model::optical_ops::OutputFormat::BinCue,
+        RipFmt::Chd => crate::model::optical_ops::OutputFormat::Chd,
     };
     if let Some(why) = crate::model::optical_ops::output_refusal(&args.output, out_fmt, &[]) {
         bail!("{why}");
@@ -416,15 +404,27 @@ fn run_rip_verb(args: RipArgs) -> Result<()> {
         args.output.display(),
         args.format
     ));
-    let config = RipConfig {
-        device: OpticalTarget::resolve(&args.device.to_string_lossy())?,
-        output_path: args.output,
-        format: args.format.into(),
-        eject_after: args.eject,
-    };
+    let target = OpticalTarget::resolve(&args.device.to_string_lossy())?;
+    interrupt::install();
+    // The model's rip as a job, as the GUI and TUI run it, not a thread of the verb's own (LOP-006).
+    if let RipFmt::Chd = args.format {
+        let progress = Arc::new(Mutex::new(ConvertProgress::new()));
+        let p = Arc::clone(&progress);
+        let (out, eject) = (args.output.clone(), args.eject);
+        let job = Job::spawn("rip", Arc::new(NoNotify), move |_| {
+            let options = ChdOptions::defaults_for(ChdProfile::Cd);
+            crate::model::optical_ops::rip_to_chd(target, &out, eject, options, &p)
+        });
+        let _status = watch_convert(&progress);
+        drain_convert(Arc::clone(&progress), || !job.is_running())?;
+        return finish(job, "rip");
+    }
     let progress = Arc::new(Mutex::new(RipProgress::new()));
-    let progress_thread = Arc::clone(&progress);
-    let worker = std::thread::spawn(move || run_rip(config, progress_thread));
+    let p = Arc::clone(&progress);
+    let (out, eject) = (args.output, args.eject);
+    let job = Job::spawn("rip", Arc::new(NoNotify), move |_| {
+        crate::model::optical_ops::rip(target, out, out_fmt, eject, p)
+    });
     let _status = crate::cli::status::watch({
         let p = Arc::clone(&progress);
         move || {
@@ -437,11 +437,64 @@ fn run_rip_verb(args: RipArgs) -> Result<()> {
             })
         }
     });
-    drain_rip(progress, || worker.is_finished())?;
-    worker
-        .join()
-        .map_err(|_| anyhow::anyhow!("rip worker thread panicked"))?
-        .context("rip failed")
+    drain_rip(progress, || !job.is_running())?;
+    finish(job, "rip")
+}
+
+/// The finished job's own result: an error, a cancel or a panic is a failure.
+fn finish(job: Job<()>, what: &str) -> Result<()> {
+    match (job.snapshot().status, job.take_result()) {
+        (Status::Done, _) => Ok(()),
+        (Status::Failed(e), _) => bail!("{what} failed: {e}"),
+        _ => bail!("{what} cancelled; the partial output was removed"),
+    }
+}
+
+/// The status line for a conversion-style job.
+fn watch_convert(
+    progress: &Arc<Mutex<ConvertProgress>>,
+) -> Option<crate::cli::status::StatusGuard> {
+    let p = Arc::clone(progress);
+    crate::cli::status::watch(move || {
+        let g = crate::model::worker::lock_status(&p);
+        Some(crate::cli::status::Sample {
+            step: g.operation.clone(),
+            done: g.current_bytes,
+            total: g.total_bytes,
+            finished: g.finished,
+        })
+    })
+}
+
+/// Ctrl-C asks the running rip or conversion to stop, so it removes its partial output; a second
+/// press exits at once (LOP-010).
+mod interrupt {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static HIT: AtomicBool = AtomicBool::new(false);
+
+    pub fn hit() -> bool {
+        HIT.load(Ordering::SeqCst)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    extern "C" fn on_sigint(_: libc::c_int) {
+        if HIT.swap(true, Ordering::SeqCst) {
+            // SAFETY: `_exit` is async-signal-safe.
+            unsafe { libc::_exit(130) };
+        }
+    }
+
+    pub fn install() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        // SAFETY: the handler only touches an atomic and calls `_exit`.
+        unsafe {
+            libc::signal(
+                libc::SIGINT,
+                on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
+    }
 }
 
 /// One look at a worker's shared status: (new log lines, step, done, total, finished, error).
@@ -452,13 +505,22 @@ type Tick = (Vec<LogMessage>, String, u64, u64, bool, Option<String>);
 fn drain(
     what: &str,
     worker_ended: impl Fn() -> bool,
+    cancel: impl Fn(),
     mut tick: impl FnMut() -> Result<Tick>,
 ) -> Result<()> {
+    let mut cancelled = false;
     let mut last_op = String::new();
     let mut last_pct: i32 = -1;
     let mut tracker = crate::model::rate_tracker::RateTracker::default();
     loop {
         std::thread::sleep(Duration::from_millis(250));
+        if interrupt::hit() && !cancelled {
+            cancelled = true;
+            log_stderr(format!(
+                "Stopping the {what}... (Ctrl-C again to quit at once)"
+            ));
+            cancel();
+        }
         let ended = worker_ended();
         let (logs, op, cur, total, finished, error) = tick()?;
         for LogMessage { level, message } in logs {
@@ -495,7 +557,13 @@ fn drain(
 }
 
 fn drain_rip(progress: Arc<Mutex<RipProgress>>, worker_ended: impl Fn() -> bool) -> Result<()> {
-    drain("rip", worker_ended, || match progress.lock() {
+    let flag = Arc::clone(&progress);
+    let cancel = move || {
+        if let Ok(mut p) = flag.lock() {
+            p.cancel_requested = true;
+        }
+    };
+    drain("rip", worker_ended, cancel, || match progress.lock() {
         Ok(mut p) => Ok((
             p.log_messages.drain(..).collect(),
             p.operation.clone(),
@@ -536,95 +604,63 @@ pub struct ConvertArgs {
 }
 
 fn run_convert_verb(args: ConvertArgs) -> Result<()> {
-    let src_ext = args
-        .source
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    // An output that is the source was truncated before it was read (OPT-002).
+    // The disc says what it is, as the GUI reads it: by extension a .bin of a BIN/CUE, a .toast
+    // or a mislabelled file went wrong (LOP-006).
+    let info = crate::model::optical_ops::detect(&args.source, false)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", args.source.display()))?;
+    let source_format = info.format;
     let out_fmt = match args.format {
         OpticalConvertFmt::Iso => crate::model::optical_ops::OutputFormat::Iso,
         OpticalConvertFmt::Bincue => crate::model::optical_ops::OutputFormat::BinCue,
         OpticalConvertFmt::Chd => crate::model::optical_ops::OutputFormat::Chd,
     };
-    let disc = (src_ext == "cue").then_some(opticaldiscs::formats::DiscFormat::BinCue);
-    let sources = crate::model::optical_ops::source_files(&args.source, disc);
+    // An output that is the source was truncated before it was read (OPT-002).
+    let sources = crate::model::optical_ops::source_files(&args.source, Some(source_format));
     if let Some(why) = crate::model::optical_ops::output_refusal(&args.dest, out_fmt, &sources) {
         bail!("{why}");
     }
-    let from_chd = src_ext == "chd";
+    let from_chd = source_format == opticaldiscs::formats::DiscFormat::Chd;
     for file in crate::model::optical_ops::written_files(&args.dest, out_fmt, from_chd) {
         crate::cli::outputs::check_new_output(&file, args.overwrite)?;
     }
     log_stderr(format!(
-        "rb-cli optical convert: {} -> {} (format: {:?})",
+        "rb-cli optical convert: {} ({}) -> {} (format: {:?})",
         args.source.display(),
+        disc_format_token(source_format),
         args.dest.display(),
         args.format
     ));
+    interrupt::install();
     let progress = Arc::new(Mutex::new(ConvertProgress::new()));
-    let progress_thread = Arc::clone(&progress);
-    let dest = args.dest.clone();
-    let source = args.source.clone();
+    let p = Arc::clone(&progress);
+    let (source, dest) = (args.source.clone(), args.dest.clone());
     let chd_options = Some(ChdOptions::defaults_for(ChdProfile::Cd));
-    let worker = std::thread::spawn(move || -> Result<()> {
-        match args.format {
-            #[cfg(feature = "chd")]
-            OpticalConvertFmt::Chd => to_chd(&source, &dest, chd_options, progress_thread),
-            #[cfg(not(feature = "chd"))]
-            OpticalConvertFmt::Chd => bail!(no_chd_support("converting to CHD")),
-            OpticalConvertFmt::Iso => match src_ext.as_str() {
-                "cue" => bincue_to_iso(&source, &dest, progress_thread),
-                #[cfg(feature = "chd")]
-                "chd" => chd_to_iso(&source, &dest, progress_thread),
-                #[cfg(not(feature = "chd"))]
-                "chd" => bail!(no_chd_support("reading a CHD")),
-                _ => bail!(
-                    "don't know how to convert {} to ISO; source must be .cue or .chd",
-                    source.display()
-                ),
-            },
-            OpticalConvertFmt::Bincue => match src_ext.as_str() {
-                "iso" => {
-                    let bin = dest.with_extension("bin");
-                    iso_to_bincue(&source, &bin, &dest, progress_thread)
-                }
-                #[cfg(feature = "chd")]
-                "chd" => chd_to_bincue(&source, &dest, progress_thread),
-                #[cfg(not(feature = "chd"))]
-                "chd" => bail!(no_chd_support("reading a CHD")),
-                _ => bail!(
-                    "don't know how to convert {} to BIN/CUE; source must be .iso or .chd",
-                    source.display()
-                ),
-            },
-        }
+    let job = Job::spawn("convert", Arc::new(NoNotify), move |_| {
+        crate::model::optical_ops::run_conversion(
+            &source,
+            &dest,
+            Some(source_format),
+            out_fmt,
+            chd_options,
+            p,
+        )
     });
-    let _status = crate::cli::status::watch({
-        let p = Arc::clone(&progress);
-        move || {
-            let g = crate::model::worker::lock_status(&p);
-            Some(crate::cli::status::Sample {
-                step: g.operation.clone(),
-                done: g.current_bytes,
-                total: g.total_bytes,
-                finished: g.finished,
-            })
-        }
-    });
-    drain_convert(progress, || worker.is_finished())?;
-    worker
-        .join()
-        .map_err(|_| anyhow::anyhow!("convert worker thread panicked"))?
-        .context("convert failed")
+    let _status = watch_convert(&progress);
+    drain_convert(progress, || !job.is_running())?;
+    finish(job, "convert")
 }
 
 fn drain_convert(
     progress: Arc<Mutex<ConvertProgress>>,
     worker_ended: impl Fn() -> bool,
 ) -> Result<()> {
-    drain("convert", worker_ended, || match progress.lock() {
+    let flag = Arc::clone(&progress);
+    let cancel = move || {
+        if let Ok(mut p) = flag.lock() {
+            p.cancel_requested = true;
+        }
+    };
+    drain("convert", worker_ended, cancel, || match progress.lock() {
         Ok(mut p) => Ok((
             p.log_messages.drain(..).collect(),
             p.operation.clone(),

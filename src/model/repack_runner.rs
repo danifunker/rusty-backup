@@ -60,53 +60,72 @@ fn run_repack(
     partition_size: u64,
     status: &Arc<Mutex<RepackStatus>>,
 ) -> anyhow::Result<()> {
-    // Read-only source handle. Opening the filesystem also validates that
-    // the partition really is a Human68k volume.
     let ro = std::fs::File::open(path)
         .map_err(|e| anyhow::anyhow!("opening {} for reading: {e}", path.display()))?;
-    let mut source = Human68kFilesystem::open(ro, partition_offset)
-        .map_err(|e| anyhow::anyhow!("partition is not a Human68k volume: {e}"))?;
-
-    // Pack into the filesystem's own declared size (BPB total_sectors x
-    // sector size), which is always a whole number of FS sectors — unlike
-    // the partition-table length on 256-byte-SASI disks.
-    let fs_size = source.total_size();
-    // The repack writes all of it, so a BPB claiming more than its partition would run into the next (MWR-004).
-    if partition_size > 0 && fs_size > partition_size {
-        anyhow::bail!(
-            "the volume claims {} but its partition is {}; refusing to write past it",
-            format_size(fs_size),
-            format_size(partition_size)
-        );
-    }
-    if let Ok(mut s) = status.lock() {
-        s.total_bytes = fs_size;
-    }
-    log(
-        status,
-        format!("Defragmenting Human68k volume ({})", format_size(fs_size)),
-    );
-
     let mut rw = OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)
         .map_err(|e| anyhow::anyhow!("opening {} for writing: {e}", path.display()))?;
-    rw.seek(SeekFrom::Start(partition_offset))?;
-
     let mut log_cb = |s: &str| log(status, s.to_string());
-    let mut progress_cb = |done: u64| {
+    let mut progress_cb = |done: u64, total: u64| {
         if let Ok(mut s) = status.lock() {
             s.current_bytes = done;
+            s.total_bytes = total;
         }
     };
-    let report =
-        stream_defragmented_human68k(&mut source, fs_size, &mut rw, &mut log_cb, &mut progress_cb)
-            .map_err(|e| anyhow::anyhow!("repack failed: {e}"))?;
-    rw.flush()?;
+    let summary = repack_human68k(
+        ro,
+        partition_offset,
+        partition_size,
+        None,
+        &mut rw,
+        &mut log_cb,
+        &mut progress_cb,
+    )?;
+    if let Ok(mut s) = status.lock() {
+        s.summary = Some(summary);
+    }
+    Ok(())
+}
 
+/// Defragment the Human68k volume at `offset` in `source` into `rw` at the same offset, packed into
+/// `target` bytes (default: the volume's own size); the GUI's job and `rb-cli repack` share it.
+pub fn repack_human68k<R: std::io::Read + Seek + Send + 'static, W: Write + Seek>(
+    source: R,
+    offset: u64,
+    partition_size: u64,
+    target: Option<u64>,
+    rw: &mut W,
+    log_cb: &mut dyn FnMut(&str),
+    progress_cb: &mut dyn FnMut(u64, u64),
+) -> anyhow::Result<String> {
+    // Opening the filesystem also checks the partition really is a Human68k volume.
+    let mut source = Human68kFilesystem::open(source, offset).map_err(|e| {
+        anyhow::anyhow!("partition at offset {offset} is not a Human68k volume: {e}")
+    })?;
+    // The volume's declared size is a whole number of its sectors, unlike a 256-byte SASI table's.
+    let fs_size = source.total_size();
+    let target = target.unwrap_or(fs_size);
+    // The repack writes all of it, so a size past the partition would run into the next (MWR-004).
+    if partition_size > 0 && target > partition_size {
+        anyhow::bail!(
+            "packing into {} would pass the partition's {}; refusing to write past it",
+            format_size(target),
+            format_size(partition_size)
+        );
+    }
+    log_cb(&format!(
+        "Defragmenting Human68k volume into {}",
+        format_size(target)
+    ));
+    rw.seek(SeekFrom::Start(offset))?;
+    let mut progress = |done: u64| progress_cb(done, target);
+    let report = stream_defragmented_human68k(&mut source, target, rw, log_cb, &mut progress)
+        .map_err(|e| anyhow::anyhow!("repack failed: {e}"))?;
+    rw.flush()?;
     for w in &report.warnings {
-        log(status, format!("Warning: {w}"));
+        log_cb(&format!("Warning: {w}"));
     }
     let summary = format!(
         "Defragment complete: {} dir(s) / {} file(s) / {} packed",
@@ -114,9 +133,6 @@ fn run_repack(
         report.files_copied,
         format_size(report.bytes_copied),
     );
-    log(status, summary.clone());
-    if let Ok(mut s) = status.lock() {
-        s.summary = Some(summary);
-    }
-    Ok(())
+    log_cb(&summary);
+    Ok(summary)
 }

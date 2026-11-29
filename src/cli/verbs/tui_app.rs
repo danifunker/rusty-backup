@@ -3813,6 +3813,24 @@ fn with_stderr_only_suppressed<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// A value drawn every frame but slow to work out (a validate that stats files), redone at most
+/// twice a second (LTS-015).
+#[derive(Default)]
+struct Throttled(std::cell::RefCell<Option<(std::time::Instant, String)>>);
+
+impl Throttled {
+    fn get(&self, work: impl FnOnce() -> String) -> String {
+        let mut slot = self.0.borrow_mut();
+        let fresh = slot
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_millis(500));
+        if !fresh {
+            *slot = Some((std::time::Instant::now(), work()));
+        }
+        slot.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+}
+
 fn expand_tilde(raw: &str) -> std::path::PathBuf {
     if let Some(rest) = raw.strip_prefix("~/") {
         if let Some(home) = dirs::home_dir() {

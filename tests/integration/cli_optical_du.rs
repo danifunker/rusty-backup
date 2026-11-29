@@ -121,3 +121,31 @@ fn optical_du_missing_path_is_reported_and_exits_not_found() {
     assert_eq!(miss["found"], false);
     assert!(miss.get("rsrc_bytes").is_none());
 }
+
+#[test]
+fn optical_convert_reads_the_disc_kind_and_fails_fast_on_a_non_disc() {
+    let (disc, guard) = fixture_disc();
+    let out = guard.path().join("disc.cue");
+    let o = Command::new(cli_bin())
+        .args(["optical", "convert"])
+        .arg(&disc)
+        .arg(&out)
+        .args(["--format", "bincue"])
+        .output()
+        .expect("spawn");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out.is_file() && out.with_extension("bin").is_file());
+    // A file that is no disc is refused at once, never a hang.
+    let junk = guard.path().join("junk.iso");
+    std::fs::write(&junk, b"not a disc").unwrap();
+    let start = std::time::Instant::now();
+    let o = Command::new(cli_bin())
+        .args(["optical", "convert"])
+        .arg(&junk)
+        .arg(guard.path().join("j.cue"))
+        .args(["--format", "bincue"])
+        .output()
+        .expect("spawn");
+    assert!(!o.status.success());
+    assert!(start.elapsed().as_secs() < 30);
+}

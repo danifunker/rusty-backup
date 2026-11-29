@@ -1766,7 +1766,7 @@ Usage: rip [OPTIONS] --device <DEVICE> --output <OUTPUT>
 **Options**
 
 - `--device` — Source drive: a local path (e.g. `/dev/sr0`, `disk6`, `\\.\E:`) or a remote daemon's drive as `rb://host:port/dev/sr0` (the daemon issues the SCSI reads; this side does the encoding). `rb-cli optical drives` lists local drives
-- `--output` — Output path: `.iso` for `--format iso`, `.cue` for `--format bincue`
+- `--output` — Output path: `.iso` for `--format iso`, `.cue` for `--format bincue`, `.chd` for `chd`
 - `--format` — 
 - `--eject` — Eject the disc after a successful rip
 - `--overwrite` — Replace the output files if it already exists
