@@ -277,3 +277,32 @@ fn a_bare_volume_grows_and_shrinks_with_its_disk() {
     assert_eq!(c.outcome(), Some(&Ok(())), "{:?}", c.steps());
     assert_eq!(std::fs::metadata(&img).unwrap().len(), 2 * MIB);
 }
+
+/// A Next pressed while the opening reads still run is kept and taken once they end.
+#[test]
+fn a_next_pressed_while_the_disk_is_read_goes_through_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::controller::test_fixtures::fat_disk(dir.path(), TableKind::Mbr, 64, &[16, 16]);
+    let mut inspect = InspectController::new(InspectServices {
+        jobs: JobRegistry::new(),
+        notify: Arc::new(NoNotify),
+    });
+    inspect.apply(InspectAction::Open(InspectSource::Image {
+        path: src.clone(),
+        temp: None,
+    }));
+    while inspect.loading().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        inspect.tick();
+    }
+    let source = inspect.resize_image_source().expect("a table");
+    let mut c = ResizeImageController::new(Arc::new(NoNotify));
+    c.apply(A::Open(Box::new(source)));
+    c.apply(A::Next);
+    let start = std::time::Instant::now();
+    while c.page() == Page::Size && start.elapsed() < std::time::Duration::from_secs(60) {
+        c.tick();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(c.page(), Page::Check);
+}

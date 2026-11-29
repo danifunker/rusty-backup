@@ -247,6 +247,8 @@ pub struct ResizeImageController {
     check: bool,
     checks: Vec<CheckRow>,
     continue_anyway: bool,
+    /// Next was pressed on the Size page while the disk was still being read; it goes on after.
+    next_pending: bool,
     check_job: Option<Job<Checks>>,
     probe_job: Option<Job<Vec<PartProbe>>>,
     /// The disk's size, read off the UI thread (a daemon round trip or a CHD open, CTK-012).
@@ -280,6 +282,7 @@ impl ResizeImageController {
             check: true,
             checks: Vec::new(),
             continue_anyway: false,
+            next_pending: false,
             check_job: None,
             probe_job: None,
             size_job: None,
@@ -992,6 +995,11 @@ impl ResizeImageController {
     }
 
     fn next(&mut self) {
+        // A Next while the opening reads run is kept, not dropped, and taken once they end.
+        if self.page == Page::Size && (self.size_job.is_some() || self.probe_job.is_some()) {
+            self.next_pending = true;
+            return;
+        }
         if !self.can_next() {
             return;
         }
@@ -1300,6 +1308,13 @@ impl Controller for ResizeImageController {
 
     fn tick(&mut self) -> Vec<Effect> {
         self.poll();
+        let reads_done = self.size_job.is_none() && self.probe_job.is_none();
+        if self.next_pending && reads_done {
+            self.next_pending = false;
+            if self.page == Page::Size {
+                self.next();
+            }
+        }
         Vec::new()
     }
 }
