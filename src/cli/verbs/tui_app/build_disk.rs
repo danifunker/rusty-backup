@@ -88,8 +88,9 @@ pub(super) enum Row {
 pub(super) struct BuildDiskState {
     pub(super) ctl: BuildDiskController,
     pub(super) sel: usize,
-    /// The text being typed into the selected row.
+    /// The text being typed, and the row it was started on (rows move as jobs land).
     pub(super) edit: Option<String>,
+    edit_row: Option<Row>,
     /// A picker the controller asked for, with its purpose.
     pub(super) picker: Option<(&'static str, FilePicker)>,
     /// The device list is open for the Output row.
@@ -107,6 +108,7 @@ impl Default for BuildDiskState {
             ctl: BuildDiskController::new(Arc::new(NoNotify)),
             sel: 0,
             edit: None,
+            edit_row: None,
             picker: None,
             device_pick: false,
             device_sel: 0,
@@ -306,10 +308,6 @@ impl BuildDiskState {
             }
             Step::Build => Vec::new(),
         }
-    }
-
-    fn current(&self) -> Option<Row> {
-        self.rows().get(self.sel).copied()
     }
 
     fn opts_of(&self, row: Option<usize>) -> Option<FormatOptions> {
@@ -680,11 +678,16 @@ impl App {
         }
         if let Some(buf) = s.edit.as_mut() {
             match code {
-                KeyCode::Esc => s.edit = None,
+                KeyCode::Esc => {
+                    s.edit = None;
+                    s.edit_row = None;
+                }
+                // To the row the edit began on, not the one the cursor drifted to (LTS-012).
                 KeyCode::Enter => {
                     let text = s.edit.take().unwrap_or_default();
-                    if let Some(row) = s.current() {
-                        s.commit(row, text);
+                    match s.edit_row.take().filter(|r| s.rows().contains(r)) {
+                        Some(row) => s.commit(row, text),
+                        None => s.status = Some("That field went away; nothing was set.".into()),
                     }
                 }
                 KeyCode::Backspace => {
@@ -782,7 +785,10 @@ impl App {
                 }
                 Some(Row::MacDriver) => s.act(BuildDiskAction::PickMacDriver),
                 Some(r) => match s.text_of(r) {
-                    Some(t) => s.edit = Some(t),
+                    Some(t) => {
+                        s.edit = Some(t);
+                        s.edit_row = Some(r);
+                    }
                     None => {
                         s.change(r, true);
                     }
@@ -1192,7 +1198,8 @@ impl App {
                 Row::Confirm => ("Confirm".into(), c.confirm_text().to_string()),
             };
             let sel = i == s.sel;
-            let value = match (&s.edit, sel) {
+            let editing = s.edit_row == Some(*row);
+            let value = match (&s.edit, editing) {
                 (Some(buf), true) => format!("{buf}_"),
                 _ => value,
             };

@@ -858,6 +858,9 @@ impl App {
             }
         };
         b.note = None;
+        // The old run's result is kept on purpose, so a refused Start (a taken name) left it in
+        // place and jumped to Run showing the last "complete"; only a new result counts (LTS-008).
+        let before = b.ctl.last_result().cloned();
         b.act(BackupAction::Start(chd));
         b.cancel_note = false;
         if b.ctl.vhd_open() {
@@ -865,7 +868,8 @@ impl App {
             return;
         }
         // A VHD Start on an unread disk scans first and opens the window; stay on the form.
-        if b.busy() || b.ctl.last_result().is_some() {
+        let finished_now = b.ctl.last_result().cloned() != before;
+        if b.busy() || finished_now {
             self.backup_run_started();
         }
     }

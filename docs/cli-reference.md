@@ -456,7 +456,7 @@ Usage: build [OPTIONS] <TARGET>
 - `--folder` — Copy a host folder into partition N once it is formatted: `N=DIR`. Needs `--format N=FS`. No mounting, so no root or sudo
 - `--bootable` — Mark partition N bootable: the MBR active flag (one partition) or the RDB bootable flag. Repeatable on RDB
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH` (repeatable). PATH is the handler's AmigaDOS load file (`L:PFS3`, `L:SmartFilesystem`); without one, a DosType the ROM lacks cannot mount unaided
-- `--mac-driver` — The Mac driver on an APM disk: `bundled` (the default: a donor's own driver if it has one, otherwise Apple SCSI 7.3.5), `none`, or the path of an Apple-formatted disk to take the driver from. The driver serves SCSI; a Mac with the disk on IDE won't mount it
+- `--mac-driver` — The Mac driver on an APM disk: `bundled` (the default, Apple SCSI 7.3.5), `none`, or an Apple-formatted disk to take it from; a `--from` donor keeps its own. SCSI only, not IDE
 - `--align` — Partition-start alignment, e.g. `1M` or `63s`. Blank picks by era: APM packs after the map, a FAT-only MBR disk up to 8 GiB takes a 63-sector track, others 1 MiB (or a cylinder)
 - `--heads` — Heads for the cylinder-aligned tables (SGI, RDB, Sun, NeXT, Solaris x86)
 - `--sectors` — Sectors per track for the cylinder-aligned tables
@@ -1793,6 +1793,7 @@ Usage: add [OPTIONS] --start-lba <START_LBA> --size <SIZE> <IMAGE>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--start-lba` — Start LBA (512-byte sector). MBR / GPT: linear LBA. APM: block #
 - `--size` — Partition size in bytes (accepts `K`/`M`/`G` suffixes)
 - `--type-byte` — MBR type byte (decimal or `0xNN`). Ignored for non-MBR tables. See `partmap types --table mbr`
@@ -1814,6 +1815,7 @@ Usage: apply [OPTIONS] <IMAGE> <SCRIPT>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--dry-run` — Validate + print the plan, don't apply
 
 ### `partmap delete`
@@ -1821,20 +1823,7 @@ Usage: apply [OPTIONS] <IMAGE> <SCRIPT>
 Delete a partition entry (zeroes the slot)
 
 ```
-Usage: delete <IMAGE> <INDEX>
-```
-
-**Arguments**
-
-- `<IMAGE>` — 
-- `<INDEX>` — 
-
-### `partmap move`
-
-Move a partition entry to a new start LBA (does not move data)
-
-```
-Usage: move --start-lba <START_LBA> <IMAGE> <INDEX>
+Usage: delete [OPTIONS] <IMAGE> <INDEX>
 ```
 
 **Arguments**
@@ -1844,6 +1833,24 @@ Usage: move --start-lba <START_LBA> <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
+
+### `partmap move`
+
+Move a partition entry to a new start LBA (does not move data)
+
+```
+Usage: move [OPTIONS] --start-lba <START_LBA> <IMAGE> <INDEX>
+```
+
+**Arguments**
+
+- `<IMAGE>` — 
+- `<INDEX>` — 
+
+**Options**
+
+- `--yes` — Confirm editing the table of a raw disk device
 - `--start-lba` — 
 
 ### `partmap resize`
@@ -1851,7 +1858,7 @@ Usage: move --start-lba <START_LBA> <IMAGE> <INDEX>
 Resize an existing partition entry (changes size only — data is not moved)
 
 ```
-Usage: resize --size <SIZE> <IMAGE> <INDEX>
+Usage: resize [OPTIONS] --size <SIZE> <IMAGE> <INDEX>
 ```
 
 **Arguments**
@@ -1861,6 +1868,7 @@ Usage: resize --size <SIZE> <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--size` — 
 
 ### `partmap set-bootable`
@@ -1878,6 +1886,7 @@ Usage: set-bootable [OPTIONS] <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--bootable` — 
 
 ### `partmap set-type`
@@ -1895,6 +1904,7 @@ Usage: set-type [OPTIONS] <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--type-byte` — MBR type byte (decimal or `0xNN`). See `partmap types`
 - `--type-string` — GPT type GUID / APM type string. See `partmap types`
 
@@ -1997,6 +2007,7 @@ Usage: reformat [OPTIONS] --fs <FS> <IMAGE>
 **Options**
 
 - `--fs` — Filesystem to format the partition with. Only `hfs` is supported today
+- `--yes` — Confirm reformatting a partition on a raw disk device
 - `--name` — New volume name. HFS: up to 27 Mac Roman bytes
 - `--block-size` — HFS allocation block size in bytes (non-zero multiple of 512). Defaults to the smallest size that keeps total_blocks <= 65535
 - `--catalog-size` — HFS Catalog B-tree initial size in bytes. Defaults to hformat-style scaling (~0.5% of the partition)

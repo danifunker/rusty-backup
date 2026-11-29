@@ -83,7 +83,7 @@ dist/
 # `corpus_source` points. Runs read THIS, never a network share — see
 # FIXTURES.md § Local-first.
 /regression-tests/fixtures/
-/regression-tests/fixtures-large/
+/regression-tests/fixtures-large
 /regression-tests/scratch/
 /regression-tests/runs/
 # Side runs (--scratch-root / --report-root elsewhere) while writing flows.

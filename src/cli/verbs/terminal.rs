@@ -27,6 +27,9 @@ use crate::cli::Command as CliCommand;
     disable_help_flag = false
 )]
 struct ReplCli {
+    /// Accepted so a pasted command line parses; logging is set when the shell starts (LCO-019).
+    #[command(flatten)]
+    globals: crate::cli::logging::GlobalFlags,
     #[command(subcommand)]
     command: CliCommand,
 }
@@ -83,6 +86,14 @@ pub fn run() -> Result<()> {
                     }
                 };
 
+                if format!("{:?}", parsed.globals)
+                    != format!("{:?}", crate::cli::logging::GlobalFlags::default())
+                {
+                    log_stderr(
+                        "note: --log-level, --quiet, --progress, --color, --status and --log-file take \
+                         effect when `rb-cli terminal` starts, not per line",
+                    );
+                }
                 if let Err(e) = crate::cli::dispatch(parsed.command) {
                     log_stderr(format!("error: {e:#}"));
                 }

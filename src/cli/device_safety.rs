@@ -90,6 +90,21 @@ pub struct PreflightOk {
     pub device: Option<DiskDevice>,
 }
 
+/// A verb that rewrites a whole volume or table in place: on a raw device it needs `--yes` and
+/// the preflight `restore` and `write` run (mounted, system disk, write protect) (LWR-019).
+pub fn guard_in_place_write(path: &Path, yes: bool, verb: &str) -> Result<()> {
+    if !looks_like_device_path(path) {
+        return Ok(());
+    }
+    if !yes {
+        anyhow::bail!(
+            "{verb} on {} rewrites a disk in place; pass --yes to confirm",
+            path.display()
+        );
+    }
+    preflight(path, false).map(|_| ())
+}
+
 /// Run device-write safety checks. Use *before* opening the device.
 ///
 /// Errors when:
@@ -135,9 +150,13 @@ pub fn preflight(device_path: &Path, allow_system_disk: bool) -> Result<Prefligh
         );
     }
 
+    // macOS lists `/dev/diskN`; the raw `/dev/rdiskN` users type is the same disk, and missing it
+    // skipped the system-disk and mounted refusals below.
+    let key = |p: &Path| p.to_string_lossy().replacen("/dev/rdisk", "/dev/disk", 1);
+    let wanted = key(device_path);
     let device = enumerate_devices()
         .into_iter()
-        .find(|d| d.path == device_path);
+        .find(|d| key(&d.path) == wanted);
 
     if let Some(d) = &device {
         if d.is_system && !allow_system_disk {

@@ -416,8 +416,16 @@ fn copy_glob(
                 },
             ),
         };
-        let parent_path = join_fs_path(&dst_root, &rel_dir);
-        let parent = ensure_dir_path(dst, &parent_path)?;
+        // The typed destination takes the escape grammar; the walked names are taken as they are,
+        // or a source folder named `foo\` or `..` was read as an escape or a step up.
+        let mut parts = crate::cli::parse::split_image_path(&dst_root, false);
+        parts.extend(
+            rel_dir
+                .split('/')
+                .filter(|c| !c.is_empty())
+                .map(str::to_string),
+        );
+        let parent = ensure_dir_components(dst, &parts)?;
         copy::copy_into(src, &entry, dst, &parent, &base, opts, &mut stats, &logger)?;
     }
     Ok(stats)
@@ -502,15 +510,22 @@ fn resolve_existing_dir(dst: &mut dyn EditableFilesystem, path: &str) -> Result<
 
 /// `mkdir -p` on the destination filesystem; returns the leaf directory.
 fn ensure_dir_path(dst: &mut dyn EditableFilesystem, path: &str) -> Result<FileEntry> {
+    ensure_dir_components(dst, &crate::cli::parse::split_image_path(path, false))
+}
+
+/// [`ensure_dir_path`] over names already split, created where missing.
+fn ensure_dir_components(dst: &mut dyn EditableFilesystem, parts: &[String]) -> Result<FileEntry> {
     let mut cur = dst
         .root()
         .map_err(|e| anyhow!("opening destination root: {e}"))?;
-    for comp in path.split('/').filter(|c| !c.is_empty()) {
-        let existing = dst
+    // The slash grammar (`\/` in a name) and the volume's own case rule, as every other lookup
+    // uses: `DOCS` beside a typed `docs` on FAT is that folder, not a second one (LFI-020).
+    let fold = dst.case_insensitive_lookup();
+    for comp in parts {
+        let children = dst
             .list_directory(&cur)
-            .map_err(|e| anyhow!("list_directory {}: {e}", cur.path))?
-            .into_iter()
-            .find(|e| e.name == comp);
+            .map_err(|e| anyhow!("list_directory {}: {e}", cur.path))?;
+        let existing = disk_core::filesystem::find_child(fold, &children, comp).cloned();
         cur = match existing {
             Some(e) if e.is_directory() => e,
             Some(_) => bail!("{comp} exists as a file, not a directory"),
@@ -520,18 +535,6 @@ fn ensure_dir_path(dst: &mut dyn EditableFilesystem, path: &str) -> Result<FileE
         };
     }
     Ok(cur)
-}
-
-/// Join a `/`-separated relative path onto an in-image base path.
-fn join_fs_path(base: &str, rel: &str) -> String {
-    let base = base.trim_end_matches('/');
-    let rel = rel.trim_matches('/');
-    match (base.is_empty(), rel.is_empty()) {
-        (true, true) => "/".to_string(),
-        (true, false) => format!("/{rel}"),
-        (false, true) => base.to_string(),
-        (false, false) => format!("{base}/{rel}"),
-    }
 }
 
 /// Compare the projected need against the destination's free space and

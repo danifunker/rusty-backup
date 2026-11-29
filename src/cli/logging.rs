@@ -256,10 +256,26 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
     } else {
         env_logger::WriteStyle::Never
     });
-    // `init()` panics if a logger is already installed; `try_init()` makes
-    // the call site idempotent (matters when the GUI binary and the CLI
-    // share library code that touches `log::*`).
-    let _ = builder.try_init();
+    // `--log-file` takes every record at trace level while stderr keeps `--log-level` (LCO-015).
+    // Setting a logger twice fails quietly, so the call site stays idempotent.
+    let inner = builder.build();
+    let file = flags.log_file.clone();
+    let max = match file.is_some() {
+        true => log::LevelFilter::Trace,
+        false => inner.filter(),
+    };
+    if let Some(path) = &file {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = LOG_FILE.set(std::sync::Mutex::new(f));
+        }
+    }
+    if log::set_boxed_logger(Box::new(TeeLogger { inner })).is_ok() {
+        log::set_max_level(max);
+    }
 
     // Open log file once and stash the path. Per-line mirror writes happen
     // through `log_stderr()` (best-effort — failures swallowed; the user
@@ -345,17 +361,53 @@ pub fn log_stderr(msg: impl AsRef<str>) {
             return;
         }
     };
+    // The file keeps everything, `--quiet` or not (LCO-015).
+    if eff.log_file.is_some() {
+        to_log_file(msg.as_ref());
+    }
     if eff.quiet {
         return;
     }
-    {
-        let mut stderr = std::io::stderr().lock();
-        let _ = writeln!(stderr, "{}", msg.as_ref());
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "{}", msg.as_ref());
+}
+
+/// `--log-file`, opened once; each line is one write, so threads cannot interleave inside it.
+static LOG_FILE: OnceLock<std::sync::Mutex<std::fs::File>> = OnceLock::new();
+
+fn to_log_file(line: &str) {
+    if let Some(f) = LOG_FILE.get() {
+        let mut f = f.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = f.write_all(format!("{line}\n").as_bytes());
     }
-    if let Some(path) = &eff.log_file {
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
-            let _ = writeln!(f, "{}", msg.as_ref());
+}
+
+/// `env_logger` for stderr at its level, plus every record to `--log-file`.
+struct TeeLogger {
+    inner: env_logger::Logger,
+}
+
+impl log::Log for TeeLogger {
+    fn enabled(&self, meta: &log::Metadata) -> bool {
+        LOG_FILE.get().is_some() || self.inner.enabled(meta)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.inner.matches(record) {
+            self.inner.log(record);
         }
+        if LOG_FILE.get().is_some() {
+            to_log_file(&format!(
+                "[{} {}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            ));
+        }
+    }
+
+    fn flush(&self) {
+        self.inner.flush();
     }
 }
 
@@ -365,11 +417,7 @@ pub fn status_stderr(msg: impl AsRef<str>) {
         let mut stderr = std::io::stderr().lock();
         let _ = writeln!(stderr, "{}", msg.as_ref());
     }
-    if let Some(path) = effective().and_then(|e| e.log_file.as_ref()) {
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
-            let _ = writeln!(f, "{}", msg.as_ref());
-        }
-    }
+    to_log_file(msg.as_ref());
 }
 
 #[cfg(test)]

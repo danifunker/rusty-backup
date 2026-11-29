@@ -339,6 +339,11 @@ impl AppController {
         }));
     }
 
+    /// This build can open physical disks (slim builds work on image files only).
+    pub fn physical_devices_enabled(&self) -> bool {
+        crate::os::PHYSICAL_DEVICES_ENABLED
+    }
+
     pub fn devices_refreshing(&self) -> Option<Snapshot> {
         self.shell.devices_job.as_ref().map(Job::snapshot)
     }
@@ -346,12 +351,27 @@ impl AppController {
     pub(super) fn poll_shell(&mut self) {
         if let Some(done) = self.shell.devices_job.as_ref().and_then(job_outcome) {
             self.shell.devices_job = None;
-            if let Ok(devices) = done {
-                self.shell.devices = devices;
-                self.log.info(format!(
-                    "Refreshed: {} device(s) found",
-                    self.shell.devices.len()
-                ));
+            // The same words as the start-up listing, now that shells list through this job.
+            match done {
+                Ok(devices) => {
+                    self.shell.devices = devices;
+                    if !crate::os::PHYSICAL_DEVICES_ENABLED {
+                        self.log.info(
+                            "This build works on disk image files only; physical device access is disabled.",
+                        );
+                    } else if self.shell.devices.is_empty() {
+                        self.log
+                            .warn("No disk devices detected. You can still open image files.");
+                    } else {
+                        self.log.info(format!(
+                            "Refreshed: {} device(s) found",
+                            self.shell.devices.len()
+                        ));
+                    }
+                }
+                Err(e) => self
+                    .log
+                    .warn(format!("Could not list the disk devices: {e}")),
             }
         }
     }

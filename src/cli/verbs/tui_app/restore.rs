@@ -161,6 +161,8 @@ pub(super) struct RestoreState {
     device_pick: Option<DeviceFor>,
     device_sel: usize,
     pub(super) ask: Option<Ask<Who>>,
+    /// Questions that came while one was up; each opens when the one before is answered (LTS-009).
+    asks_waiting: std::collections::VecDeque<Ask<Who>>,
     /// The typed image targets (the controller holds the expanded path).
     pub(super) full_target: String,
     pub(super) nd_target: String,
@@ -196,6 +198,7 @@ impl RestoreState {
             device_pick: None,
             device_sel: 0,
             ask: None,
+            asks_waiting: std::collections::VecDeque::new(),
             full_target: String::new(),
             nd_target: String::new(),
             log: Vec::new(),
@@ -232,8 +235,8 @@ impl RestoreState {
                         self.picker = Some((Pick::Writer(spec.purpose), p));
                     }
                 },
-                Effect::Confirm(spec) => self.ask = Some(Ask::Confirm(who, spec)),
-                Effect::AskText(spec) => self.ask = Some(Ask::text(who, spec)),
+                Effect::Confirm(spec) => self.offer(Ask::Confirm(who, spec)),
+                Effect::AskText(spec) => self.offer(Ask::text(who, spec)),
                 Effect::Message(msg) => self.log.push(msg),
                 // Neither controller asks for these.
                 Effect::AskPassword(_)
@@ -670,8 +673,23 @@ impl RestoreState {
         self.wact(DiskWriteAction::Write);
     }
 
+    /// Show `ask` now, or after the question already up.
+    fn offer(&mut self, ask: Ask<Who>) {
+        match self.ask {
+            Some(_) => self.asks_waiting.push_back(ask),
+            None => self.ask = Some(ask),
+        }
+    }
+
     /// Answer the open question.
     fn answer(&mut self, yes: bool, text: Option<String>) {
+        self.answer_one(yes, text);
+        if self.ask.is_none() {
+            self.ask = self.asks_waiting.pop_front();
+        }
+    }
+
+    fn answer_one(&mut self, yes: bool, text: Option<String>) {
         let Some(ask) = self.ask.take() else {
             return;
         };

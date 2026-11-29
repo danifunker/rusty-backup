@@ -132,7 +132,11 @@ impl LogPump {
         let (stop, rx) = std::sync::mpsc::channel();
         LogPump {
             stop,
-            thread: std::thread::spawn(move || body(PumpStop(rx))),
+            // The model's spawn carries the panic guard a bare thread lacked (LCO-020).
+            thread: crate::model::worker::spawn_detached("log pump", move || {
+                body(PumpStop(rx));
+                Ok(())
+            }),
         }
     }
 

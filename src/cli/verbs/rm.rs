@@ -104,6 +104,14 @@ pub fn run_with_budget(
         let mut count_files = 0u64;
         let mut count_dirs = 0u64;
         for (parent, entry, full) in matches {
+            // Looked up again: earlier deletes can move a record (an HFS B-tree reshuffle), so a
+            // handle from the walk, or a listing kept from before, may be stale (LFI-024).
+            let fresh =
+                disk_core::filesystem::lookup_child(fs.as_filesystem_mut(), &parent, &entry.name)
+                    .map_err(|e| anyhow!("list_directory for {full}: {e}"))?;
+            let Some(entry) = fresh else {
+                continue;
+            };
             if entry.is_directory() {
                 if !args.recursive {
                     out_stdout(format!("  SKIP {full} (directory; pass --recursive)"));

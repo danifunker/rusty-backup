@@ -1862,21 +1862,40 @@ impl App {
             self.refreshing_devices = false;
             let n = self.shell.devices().len();
             self.selection = self.selection.min(n.saturating_sub(1));
-            self.status = Some(format!("Refreshed: {n} device(s) found"));
+            self.status = Some(match (self.shell.physical_devices_enabled(), n) {
+                (false, _) => "This build opens image files only.".to_string(),
+                (true, 0) => "No disk devices found; you can still open image files.".to_string(),
+                (true, n) => format!("Refreshed: {n} device(s) found"),
+            });
         }
     }
 
     /// List the devices the first time a tab needs them (a plain listing; nothing elevates).
     fn load_devices_once(&mut self) {
-        if !self.devices_loaded {
-            self.shell.load_devices();
-            self.devices_loaded = true;
+        if self.devices_loaded {
+            return;
         }
+        // The listing (DiskArbitration / IOKit, WMI) runs as the refresh job, not on the UI
+        // thread the first visit froze (LTU-013).
+        use crate::controller::Controller as _;
+        self.shell
+            .apply(crate::controller::app::AppAction::RefreshDevices);
+        self.devices_loaded = true;
+        self.refreshing_devices = true;
+        self.status = Some("Looking for devices...".to_string());
     }
 
     /// Tests: show `devices` as the device list.
     #[cfg(test)]
     fn set_test_devices(&mut self, devices: Vec<DiskDevice>) {
+        // The first visit's scan runs as a job; it lands first, or it would replace these later.
+        use crate::controller::Controller as _;
+        let start = std::time::Instant::now();
+        while self.shell.devices_refreshing().is_some() && start.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let _ = self.shell.tick();
+        }
+        self.refreshing_devices = false;
         self.shell.set_devices(devices);
         self.devices_loaded = true;
     }
@@ -5824,8 +5843,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let status = app.status.clone().unwrap_or_default();
-        assert!(status.starts_with("Refreshed: "), "{status}");
-        assert!(status.ends_with("device(s) found"), "{status}");
+        let counted = status.starts_with("Refreshed: ") && status.ends_with("device(s) found");
+        let none = status.starts_with("No disk devices") || status.contains("image files only");
+        assert!(counted || none, "{status}");
     }
 
     #[test]
