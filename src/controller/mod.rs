@@ -32,7 +32,6 @@ pub mod inspect;
 pub mod keys;
 pub mod labels;
 pub mod log;
-pub mod new_disk;
 #[cfg(feature = "optical")]
 pub mod optical;
 pub mod partition_edit;

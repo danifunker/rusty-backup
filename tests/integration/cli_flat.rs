@@ -693,6 +693,58 @@ fn batch_applies_mkdir_put_rm_in_one_pass() {
     assert!(ls_text.contains("b.bin"), "b.bin should remain");
 }
 
+/// LCO-012: batch paths take the flat verbs' `\\/` escape, and an unset type comes from the extension.
+#[test]
+fn batch_takes_escaped_names_and_infers_type_codes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let img = dir.path().join("disk.dsk");
+    let img_s = img.to_str().unwrap();
+    run(&[
+        "new", "volume", "hfs", img_s, "--size", "4M", "--name", "Batch",
+    ]);
+    let host = dir.path().join("note.txt");
+    std::fs::write(&host, b"hello").unwrap();
+    let script = dir.path().join("script.json");
+    let text = serde_json::json!({
+        "schema": "rb-cli-batch/1",
+        "target": img_s,
+        "operations": [
+            { "op": "mkdir", "path": "/Oxyd b\\/w" },
+            { "op": "put", "src": host.to_str().unwrap(), "dst": "/Oxyd b\\/w/note.txt" }
+        ]
+    });
+    std::fs::write(&script, serde_json::to_string(&text).unwrap()).unwrap();
+    run(&["batch", script.to_str().unwrap()]);
+    let ls =
+        String::from_utf8(run(&["ls", "--format", "json", img_s, "/Oxyd b\\/w"]).stdout).unwrap();
+    assert!(ls.contains("note.txt"), "{ls}");
+    assert!(ls.contains("TEXT"), "the .txt extension's type: {ls}");
+
+    // A replace with no codes named keeps the old file's, as flat `put` does.
+    run(&[
+        "chmeta",
+        img_s,
+        "/Oxyd b\\/w/note.txt",
+        "--type",
+        "ttro",
+        "--creator",
+        "ttxt",
+    ]);
+    let script2 = dir.path().join("script2.json");
+    let text = serde_json::json!({
+        "schema": "rb-cli-batch/1",
+        "target": img_s,
+        "operations": [
+            { "op": "put", "src": host.to_str().unwrap(), "dst": "/Oxyd b\\/w/note.txt", "overwrite": true }
+        ]
+    });
+    std::fs::write(&script2, serde_json::to_string(&text).unwrap()).unwrap();
+    run(&["batch", script2.to_str().unwrap()]);
+    let ls =
+        String::from_utf8(run(&["ls", "--format", "json", img_s, "/Oxyd b\\/w"]).stdout).unwrap();
+    assert!(ls.contains("ttro"), "the replaced file's type kept: {ls}");
+}
+
 #[test]
 fn put_boot_apm_writes_at_partition_offset_not_image_zero() {
     // Regression: `put --boot` against an APM-wrapped image must write
