@@ -967,8 +967,11 @@ impl BrowseView {
 
     /// Close, after the unsaved-edits dialog when edits wait.
     fn request_close(&mut self) {
-        self.ctl
+        // A refusal (a write still running) is shown, not dropped.
+        let fx = self
+            .ctl
             .apply(CommanderAction::Mode(ModeAction::RequestClose));
+        self.pending_fx.extend(fx);
         if self.ctl.take_close_request() {
             self.close();
         }

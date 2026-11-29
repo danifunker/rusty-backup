@@ -342,9 +342,11 @@ impl RustyBackupApp {
 }
 
 impl RustyBackupApp {
-    /// Another tab (not `tab`) with a disk job in flight; one job at a time
-    /// Any tab's running disk job, for a close and for Commander Mode.
+    /// Any tab's running disk job, or Commander's write, for a close and for Commander Mode.
     fn running_job(&self) -> Option<&'static str> {
+        if self.commander.as_ref().is_some_and(|c| c.writing()) {
+            return Some("Commander's write");
+        }
         // Archives is not in the job list, so this asks for every tab's job.
         self.busy_elsewhere(AppTab::Archives)
     }
@@ -411,6 +413,7 @@ impl RustyBackupApp {
         }
     }
 
+    /// Another tab (not `tab`) with a disk job in flight; one job at a time
     /// keeps two drives from being hammered and the shared progress bar honest.
     fn busy_elsewhere(&self, tab: AppTab) -> Option<&'static str> {
         let on = |running: bool, name: &'static str| running.then_some(name);

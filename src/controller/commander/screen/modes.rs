@@ -374,10 +374,10 @@ impl CommanderController {
             M::Apply => self.start_apply(FollowUp::Recompress),
             M::Unsaved(choice) => self.unsaved(choice),
             M::RequestClose => {
-                // Not while a write runs: Discard would delete the copy it is writing (GUA-001).
+                // Not while a job runs: Discard would delete the copy a write is using (GUA-001).
                 if self.writing() {
                     return vec![Effect::Message(
-                        "A write is still running; wait for it to finish before closing.".into(),
+                        "A job is still running; wait for it to finish before closing.".into(),
                     )];
                 }
                 if self.has_unsaved_edits() {
