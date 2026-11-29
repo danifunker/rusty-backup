@@ -3,6 +3,18 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.4
+
+### Added
+- `binhex::BinHexWriter`: a streaming BinHex 4.0 encoder (write the data fork,
+  `end_fork`, the resource fork, `end_fork`, `finish`) that holds a few bytes of
+  state, so a large fork never sits in RAM. `build_binhex` is built on it and
+  its output is unchanged.
+
+### Fixed
+- HFS+ reads a hardlinked file's resource fork from the link's target inode,
+  as it already did the data fork; it read the empty stub and lost the fork.
+
 ## 0.2.2
 
 ### Fixed

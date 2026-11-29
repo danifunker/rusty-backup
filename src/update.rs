@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct UpdateConfig {
+    /// Defaulted when missing, so a hand-edited file still loads its other settings (RT-003).
+    #[serde(default)]
     pub update_check: UpdateCheckConfig,
     /// Last-used CHD codec spec (chdman-style, e.g. `"lzma,zlib,huff,flac"`).
     /// `None` = use the profile default.
@@ -118,6 +120,7 @@ pub enum RecentMode {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(default)]
 pub struct UpdateCheckConfig {
     pub enabled: bool,
     pub repository_url: String,
@@ -127,20 +130,31 @@ impl UpdateCheckConfig {
     /// Get the API URL for checking releases
     pub fn api_url(&self) -> String {
         // Convert https://github.com/owner/repo to https://api.github.com/repos/owner/repo/releases/latest
-        if let Some(path) = self.repository_url.strip_prefix("https://github.com/") {
-            format!(
-                "https://api.github.com/repos/{}/releases/latest",
-                path.trim_end_matches('/')
-            )
-        } else {
-            // Fallback if URL doesn't match expected format
-            self.repository_url.clone()
-        }
+        // Only a GitHub repository: any other URL would name the host the updater trusts (RT-001).
+        let default = UpdateCheckConfig::default_repository();
+        let path = self
+            .repository_url
+            .strip_prefix("https://github.com/")
+            .or_else(|| default.strip_prefix("https://github.com/"))
+            .unwrap_or_default();
+        format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            path.trim_end_matches('/')
+        )
     }
 
-    /// Get the releases page URL
+    /// The project's own repository, what a missing or foreign `repository_url` falls back to.
+    pub fn default_repository() -> &'static str {
+        "https://github.com/danifunker/rusty-backup"
+    }
+
+    /// Get the releases page URL, on GitHub as `api_url` is.
     pub fn releases_url(&self) -> String {
-        format!("{}/releases", self.repository_url.trim_end_matches('/'))
+        let repo = match self.repository_url.starts_with("https://github.com/") {
+            true => self.repository_url.as_str(),
+            false => Self::default_repository(),
+        };
+        format!("{}/releases", repo.trim_end_matches('/'))
     }
 }
 
@@ -172,20 +186,11 @@ fn windows_arch_tag() -> &'static str {
     }
 }
 
-impl Default for UpdateConfig {
+impl Default for UpdateCheckConfig {
     fn default() -> Self {
-        Self {
-            update_check: UpdateCheckConfig {
-                enabled: true,
-                repository_url: "https://github.com/danifunker/rusty-backup".to_string(),
-            },
-            last_chd_codecs: None,
-            last_chd_hunk_size: None,
-            file_associations_enabled: false,
-            assoc_registered_version: None,
-            recent_daemon_addrs: Vec::new(),
-            recent_files: RecentFiles::default(),
-            listing_styles: std::collections::BTreeMap::new(),
+        UpdateCheckConfig {
+            enabled: true,
+            repository_url: Self::default_repository().to_string(),
         }
     }
 }
@@ -227,11 +232,7 @@ impl UpdateConfig {
             }
         }
 
-        // Try to load from current directory
-        if let Ok(config) = Self::load_from_path("config.json") {
-            return config;
-        }
-
+        // Not the current folder: a config.json there could point the updater anywhere (RT-001).
         // Try to load from executable directory
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(exe_dir) = exe_path.parent() {
@@ -253,8 +254,18 @@ impl UpdateConfig {
             fs::create_dir_all(&config_dir)?;
 
             let config_path = config_dir.join("config.json");
+            // A file that is there but doesn't parse is kept beside it, not lost (RT-003).
+            if config_path.exists() && Self::load_from_path(&config_path).is_err() {
+                let _ = fs::rename(&config_path, config_dir.join("config.json.bad"));
+            }
             let json = serde_json::to_string_pretty(self)?;
-            fs::write(config_path, json)?;
+            // Written beside it and renamed over it, so a cut-short write leaves the old file.
+            let tmp = config_dir.join(format!(".config.json.{}.tmp", std::process::id()));
+            fs::write(&tmp, json)?;
+            if let Err(e) = fs::rename(&tmp, &config_path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
             Ok(())
         } else {
             Err("Could not determine user config directory".into())
@@ -369,8 +380,8 @@ pub fn release_is_newer(latest: &str, current: &str) -> bool {
     match (numeric(latest), numeric(current)) {
         // Date tags (`YYYYMMDDHHMM`) and dotted versions both order numerically.
         (Some(l), Some(c)) => l > c,
-        // Unparseable on either side: fall back to "different means newer".
-        _ => true,
+        // A version we can't order is not offered: it could be a downgrade (RT-004).
+        _ => false,
     }
 }
 
@@ -389,7 +400,8 @@ pub fn check_for_updates(
         .build()?;
 
     let api_url = config.api_url();
-    let response = client.get(&api_url).send()?;
+    // A 403 / 404 (rate limit, renamed repo) says so, not "missing field tag_name" (RT-009).
+    let response = client.get(&api_url).send()?.error_for_status()?;
     let release: GithubRelease = response.json()?;
 
     // Remove 'v' prefix if present
@@ -460,6 +472,25 @@ fn asset_patterns() -> (String, &'static str, &'static str, String) {
     }
 }
 
+/// No release asset is this big; a larger one is refused rather than held in memory (RT-002).
+#[cfg(any(feature = "gui", feature = "tui-update"))]
+const MAX_ASSET_BYTES: u64 = 1 << 30;
+
+/// An HTTPS URL on github.com or GitHub's asset download hosts.
+#[cfg(any(feature = "gui", feature = "tui-update"))]
+fn trusted_download_url(url: &str) -> bool {
+    // Parsed as reqwest will connect, so a backslash, userinfo or port can't hide another host.
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let host = u.host_str().unwrap_or("");
+    u.scheme() == "https"
+        && u.port().is_none()
+        && (host == "github.com"
+            || host == "api.github.com"
+            || host.ends_with(".githubusercontent.com"))
+}
+
 /// Download a release asset into memory, reporting progress as
 /// `(downloaded_bytes, total_bytes_if_known)`. reqwest-backed, so gated with the
 /// rest of the network updater.
@@ -470,12 +501,27 @@ fn download_bytes(
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     use std::io::Read;
 
+    // Release assets come from GitHub and its download hosts only, redirects included (RT-001).
+    if !trusted_download_url(url) {
+        return Err(format!("refusing to download from {url}: not a GitHub release asset").into());
+    }
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        match trusted_download_url(attempt.url().as_str()) && attempt.previous().len() < 10 {
+            true => attempt.follow(),
+            false => attempt.error("redirect to an untrusted host"),
+        }
+    });
     let client = reqwest::blocking::Client::builder()
         .user_agent("Rusty-Backup")
+        .redirect(policy)
         .build()?;
     let mut resp = client.get(url).send()?.error_for_status()?;
     let total = resp.content_length();
-    let mut buf: Vec<u8> = Vec::with_capacity(total.unwrap_or(0) as usize);
+    if total.is_some_and(|t| t > MAX_ASSET_BYTES) {
+        return Err("the release asset is larger than any rusty-backup build".into());
+    }
+    let reserve = total.unwrap_or(0).min(64 << 20) as usize;
+    let mut buf: Vec<u8> = Vec::with_capacity(reserve);
     let mut chunk = [0u8; 65536];
     let mut downloaded: u64 = 0;
     loop {
@@ -485,6 +531,9 @@ fn download_bytes(
         }
         buf.extend_from_slice(&chunk[..n]);
         downloaded += n as u64;
+        if downloaded > MAX_ASSET_BYTES {
+            return Err("the release asset is larger than any rusty-backup build".into());
+        }
         progress(downloaded, total);
     }
     Ok(buf)
@@ -613,6 +662,7 @@ pub fn download_and_apply_cli_update_unix(
 
     // Stage into the install dir (same filesystem) so the final rename is atomic.
     let tmp = install_dir.join(format!(".{exe_name}.update.tmp"));
+    let _ = fs::remove_file(&tmp);
     {
         let mut f = fs::File::create(&tmp)?;
         use std::io::Write;
@@ -622,6 +672,14 @@ pub fn download_and_apply_cli_update_unix(
         let mut perms = f.metadata()?.permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&tmp, perms)?;
+    }
+    // A signed rb-cli only gives way to one signed by the same team, as the app does (RT-001).
+    #[cfg(target_os = "macos")]
+    if let Some(team) = mac::team_id(&exe) {
+        if mac::team_id(&tmp).as_deref() != Some(team.as_str()) {
+            let _ = fs::remove_file(&tmp);
+            return Err("the downloaded rb-cli is not signed by the same developer".into());
+        }
     }
     // Atomic replace of the running binary's directory entry.
     if let Err(e) = fs::rename(&tmp, &exe) {
@@ -650,11 +708,12 @@ fn extract_cli_binary(
         let reader = std::io::Cursor::new(bytes);
         let mut zip = zip::ZipArchive::new(reader)?;
         for i in 0..zip.len() {
-            let mut entry = zip.by_index(i)?;
+            let entry = zip.by_index(i)?;
             if entry.is_file() && matches_name(&entry.entry_name()) {
                 use std::io::Read;
                 let mut out = Vec::new();
-                entry.read_to_end(&mut out)?;
+                // No bigger than the asset cap, whatever the archive claims (RT-002).
+                entry.take(MAX_ASSET_BYTES).read_to_end(&mut out)?;
                 return Ok(out);
             }
         }
@@ -663,12 +722,13 @@ fn extract_cli_binary(
         let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
         let mut tar = tar::Archive::new(gz);
         for entry in tar.entries()? {
-            let mut entry = entry?;
+            let entry = entry?;
             let path = entry.path()?.to_string_lossy().into_owned();
             if matches_name(&path) {
                 use std::io::Read;
                 let mut out = Vec::new();
-                entry.read_to_end(&mut out)?;
+                // No bigger than the asset cap, whatever the archive claims (RT-002).
+                entry.take(MAX_ASSET_BYTES).read_to_end(&mut out)?;
                 return Ok(out);
             }
         }
@@ -830,8 +890,8 @@ pub(crate) mod mac {
         Ok(out)
     }
 
-    /// The bundle's signing Team ID, if it is signed by a developer.
-    fn team_id(app: &Path) -> Option<String> {
+    /// The bundle's (or binary's) signing Team ID, if it is signed by a developer.
+    pub(super) fn team_id(app: &Path) -> Option<String> {
         let out = Command::new("/usr/bin/codesign")
             .args(["-dv", "--verbose=2"])
             .arg(app)
@@ -1066,6 +1126,43 @@ mod cli_update_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RT-001: only GitHub hosts over HTTPS, however the URL is spelled.
+    #[cfg(any(feature = "gui", feature = "tui-update"))]
+    #[test]
+    fn downloads_trust_only_github_hosts() {
+        assert!(trusted_download_url(
+            "https://github.com/o/r/releases/download/v1/a.zip"
+        ));
+        assert!(trusted_download_url(
+            "https://objects.githubusercontent.com/x"
+        ));
+        for bad in [
+            "http://github.com/o/r",
+            "https://github.com@evil.com/x",
+            "https://evil.com\\@x.githubusercontent.com/",
+            "https://github.com:8443/x",
+            "https://githubusercontent.com.evil.com/x",
+            "https://evilgithub.com/x",
+        ] {
+            assert!(!trusted_download_url(bad), "{bad}");
+        }
+    }
+
+    /// RT-003: a hand-edited `update_check` with one field keeps the other's default, not every setting's.
+    #[test]
+    fn a_partial_update_check_keeps_its_own_fields() {
+        let cfg: UpdateConfig = serde_json::from_str(
+            r#"{"update_check": {"enabled": false}, "file_associations_enabled": true}"#,
+        )
+        .unwrap();
+        assert!(!cfg.update_check.enabled);
+        assert!(cfg.file_associations_enabled);
+        assert_eq!(
+            cfg.update_check.repository_url,
+            UpdateCheckConfig::default_repository()
+        );
+    }
 
     #[test]
     fn release_is_newer_orders_tags_and_spares_dev_builds() {

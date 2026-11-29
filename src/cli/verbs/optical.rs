@@ -2092,7 +2092,7 @@ fn run_extract_verb(args: ExtractArgs) -> Result<()> {
     let mut opts = rb_fsexporter::Options::new(rf_mode.into());
     // Only disambiguate when the destination genuinely can't tell the names apart; on a
     // case-sensitive host everything extracts verbatim.
-    opts.case_collision = match dest_is_case_insensitive(&to) {
+    opts.case_collision = match rb_fsexporter::folds_case(&to) {
         true => Some(collision.into()),
         false => None,
     };
@@ -2298,19 +2298,6 @@ fn parse_collision_mode(s: &str) -> Option<CaseCollisionMode> {
         "fail" => Some(CaseCollisionMode::Fail),
         _ => None,
     }
-}
-
-/// Probe whether `dir` lives on a case-insensitive filesystem by creating a
-/// mixed-case marker and checking if its lowercased path resolves to it.
-fn dest_is_case_insensitive(dir: &Path) -> bool {
-    let upper = dir.join(".rb_case_probe_Aa");
-    if std::fs::File::create(&upper).is_err() {
-        return false; // can't tell - assume case-sensitive (extract verbatim)
-    }
-    let lower = dir.join(".rb_case_probe_aa");
-    let insensitive = lower.exists();
-    let _ = std::fs::remove_file(&upper);
-    insensitive
 }
 
 /// Walk `/A/B/C` from the disc root to the entry it names.

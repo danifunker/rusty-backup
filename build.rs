@@ -91,7 +91,10 @@ fn main() {
 fn lion_compat() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let src = std::path::Path::new(&dir).join("lion_compat.cpp");
-    println!("cargo:rerun-if-changed={}", src.display());
+    // A missing path counts as always changed, which would rerun this on every build (RT-005).
+    if src.exists() {
+        println!("cargo:rerun-if-changed={}", src.display());
+    }
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     let min = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
     let target = std::env::var("TARGET").unwrap_or_default();

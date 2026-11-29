@@ -545,6 +545,13 @@ impl CommanderView {
         self.ex.as_ref().map_or("", |e| e.label.as_str())
     }
 
+    /// After a `:` command ran: re-list, since it may have rewritten this volume (LTS-014).
+    pub(super) fn after_palette(&mut self) {
+        if self.ex.is_some() {
+            self.send(CommanderAction::Pane(Side::Left, P::Reload));
+        }
+    }
+
     /// A transform's command line, once, for the TUI's `:` prompt.
     pub(super) fn take_palette(&mut self) -> Option<String> {
         self.ex.as_mut().and_then(|e| e.palette.take())
@@ -722,11 +729,17 @@ impl CommanderView {
         }
         if let Some(sel) = self.ex.as_ref()?.transforms {
             let list = self.ctl.pane(Side::Left).transforms();
+            let working = self.ctl.is_working();
             let ex = self.ex.as_mut()?;
             match code {
                 KeyCode::Esc => ex.transforms = None,
                 KeyCode::Up => ex.transforms = Some(sel.saturating_sub(1)),
                 KeyCode::Down => ex.transforms = Some((sel + 1).min(list.len().saturating_sub(1))),
+                // The command rewrites the volume, so not under a running job (LTS-014).
+                KeyCode::Enter if working => {
+                    ex.transforms = None;
+                    ex.mode_note = Some("Wait for the running job before a transform.".into());
+                }
                 KeyCode::Enter => {
                     ex.transforms = None;
                     ex.palette = list.get(sel).map(|(_, cmd)| cmd.clone());

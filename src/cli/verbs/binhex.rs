@@ -19,7 +19,7 @@ use crate::cli::img_at::ImageRef;
 use crate::cli::logging::log_stderr;
 use crate::cli::resolve::{resolve_partition_rw, resolve_partition_streaming_with_password};
 use disk_core::filesystem::{CreateFileOptions, ResourceForkSource};
-use fs_mac::binhex::{self, BinHexFile};
+use fs_mac::binhex;
 
 #[derive(Debug, Args)]
 pub struct PutBinHexArgs {
@@ -221,46 +221,50 @@ pub fn run_get(args: GetBinHexArgs) -> Result<()> {
         bail!("{} is a directory; BinHex encodes a single file", args.src);
     }
 
-    let mut data_fork = Vec::new();
-    fs.write_file_to(&entry, &mut data_fork)
-        .map_err(|e| anyhow!("read data fork: {e}"))?;
-
-    let mut resource_fork = Vec::new();
-    fs.write_resource_fork_to(&entry, &mut resource_fork)
-        .map_err(|e| anyhow!("read resource fork: {e}"))?;
-
-    // Use the raw 4-byte Mac OSType verbatim so high-bit type/creator bytes —
-    // e.g. the MacRoman florin 0xC4 in Prince of Persia's `PoƒP` creator —
-    // survive into the .hqx. (Reconstructing them from the lossy display string
-    // mapped non-ASCII to `.`, corrupting the creator: generic icons, and PoP
-    // couldn't find its colour data so fell back to B&W.)
+    // Use the raw 4-byte Mac OSType verbatim so high-bit type/creator bytes (the MacRoman
+    // florin in PoP's creator) survive into the .hqx; the display string maps them to `.`.
     let type_code = entry.type_code.unwrap_or(*b"????");
     let creator_code = entry.creator_code.unwrap_or(*b"????");
+    // Finder flags verbatim (hasBundle, hasCustomIcon, ...); see docs/bug_binhex_finder_flags.md.
+    let flags = entry.finder_flags.unwrap_or(0);
+    // Read both forks before the header, which needs their lengths: a listing size can be an
+    // estimate. The data fork spools to a temp file, so a large one never sits in RAM (LFI-017).
+    let mut rsrc = Vec::new();
+    fs.write_resource_fork_to(&entry, &mut rsrc)
+        .map_err(|e| anyhow!("read resource fork: {e}"))?;
+    let mut spool = tempfile::tempfile().context("creating a temporary file")?;
+    let data_len = fs
+        .write_file_to(&entry, &mut spool)
+        .map_err(|e| anyhow!("read data fork: {e}"))?;
+    let rsrc_len = rsrc.len() as u64;
 
-    let file = BinHexFile {
-        name: entry.name.clone(),
-        type_code,
-        creator_code,
-        // Preserve the source's Finder flags verbatim (hasBundle 0x2000,
-        // hasCustomIcon 0x0400, isInvisible, ...). The previously hard-coded 0
-        // dropped them, so harvested apps lost their BNDL registration and
-        // showed generic icons (docs/bug_binhex_finder_flags.md). put-binhex
-        // reads the same word back, so the high byte round-trips intact.
-        flags: entry.finder_flags.unwrap_or(0),
-        data_fork,
-        resource_fork,
-    };
-
-    let text = binhex::build_binhex(&file);
     crate::cli::outputs::check_new_output(&args.dst, args.overwrite)?;
-    std::fs::write(&args.dst, text.as_bytes())
-        .with_context(|| format!("writing {}", args.dst.display()))?;
+    super::get::write_host_file(&args.dst, |out| {
+        use std::io::{Seek, Write};
+        let mut w = fs_mac::binhex::BinHexWriter::new(
+            std::io::BufWriter::new(out),
+            &entry.name,
+            type_code,
+            creator_code,
+            flags,
+            data_len,
+            rsrc_len,
+        )?;
+        spool.seek(std::io::SeekFrom::Start(0))?;
+        std::io::copy(&mut spool, &mut w)?;
+        w.end_fork()?;
+        w.write_all(&rsrc)?;
+        w.end_fork()?;
+        w.finish()?.flush()?;
+        Ok(())
+    })
+    .with_context(|| format!("writing {}", args.dst.display()))?;
 
     log_stderr(format!(
         "get-binhex: {} ({} data, {} rsrc, type={} creator={}) -> {}",
-        file.name,
-        file.data_fork.len(),
-        file.resource_fork.len(),
+        entry.name,
+        data_len,
+        rsrc_len,
         String::from_utf8_lossy(&type_code),
         String::from_utf8_lossy(&creator_code),
         args.dst.display(),

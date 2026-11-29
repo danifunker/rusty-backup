@@ -3455,7 +3455,8 @@ impl<R: Read + Seek + Send> Filesystem for HfsPlusFilesystem<R> {
         entry: &FileEntry,
         writer: &mut dyn std::io::Write,
     ) -> Result<u64, FilesystemError> {
-        let file_id = entry.location as u32;
+        // A hardlink's fork lives on its target inode, as `write_file_to` reads the data fork.
+        let file_id = entry.link_target_cnid.unwrap_or(entry.location) as u32;
         let (_data_fork, rsrc_fork) = self.find_file_by_id(file_id).ok_or_else(|| {
             FilesystemError::NotFound(format!("file id {file_id} not found in catalog"))
         })?;
@@ -3473,7 +3474,7 @@ impl<R: Read + Seek + Send> Filesystem for HfsPlusFilesystem<R> {
     }
 
     fn resource_fork_size(&mut self, entry: &FileEntry) -> u64 {
-        let file_id = entry.location as u32;
+        let file_id = entry.link_target_cnid.unwrap_or(entry.location) as u32;
         self.find_file_by_id(file_id)
             .map(|(_d, r)| r.logical_size)
             .unwrap_or(0)

@@ -5,7 +5,7 @@ Rusty Backup stores user configuration in a platform-specific location:
 - **Linux/macOS**: `~/.config/rusty-backup/config.json`
 - **Windows**: `%APPDATA%\rusty-backup\config.json`
 
-Configuration can also be placed in the current directory or executable directory, but the user profile location takes priority.
+Configuration can also be placed in the executable's directory, but the user profile location takes priority. A `config.json` in the current directory is not read: it could point the updater at another host.
 
 ## Settings
 

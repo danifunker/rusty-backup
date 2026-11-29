@@ -145,6 +145,7 @@ pub fn rle90_decode(input: &[u8]) -> Vec<u8> {
 }
 
 /// 6-bit encode into the BinHex alphabet (no line wrapping).
+#[cfg(test)]
 fn sixbit_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
     let mut acc: u32 = 0;
@@ -166,49 +167,239 @@ fn sixbit_encode(data: &[u8]) -> String {
 
 /// Encode a [`BinHexFile`] into a complete `.hqx` text document.
 pub fn build_binhex(file: &BinHexFile) -> String {
-    let name_bytes = crate::resource_fork::mac_name_bytes(&file.name);
-    let name_len = name_bytes.len();
+    let mut w = BinHexWriter::new(
+        Vec::new(),
+        &file.name,
+        file.type_code,
+        file.creator_code,
+        file.flags,
+        file.data_fork.len() as u64,
+        file.resource_fork.len() as u64,
+    )
+    .expect("forks held in memory are under 4 GiB");
+    // Writes to a Vec can't fail, and the lengths are the forks' own.
+    let fill = |w: &mut BinHexWriter<Vec<u8>>| -> std::io::Result<()> {
+        std::io::Write::write_all(w, &file.data_fork)?;
+        w.end_fork()?;
+        std::io::Write::write_all(w, &file.resource_fork)?;
+        w.end_fork()
+    };
+    fill(&mut w).expect("fork lengths match the header");
+    let bytes = w.finish().expect("a Vec takes any write");
+    String::from_utf8(bytes).expect("BinHex text is ASCII")
+}
 
-    // Header: nameLen, name, version(0), type, creator, flags, dataLen, rsrcLen.
-    let mut header = Vec::with_capacity(name_len + 20);
-    header.push(name_len as u8);
-    header.extend_from_slice(&name_bytes);
-    header.push(0); // version
-    header.extend_from_slice(&file.type_code);
-    header.extend_from_slice(&file.creator_code);
-    let mut tmp = [0u8; 4];
-    BigEndian::write_u16(&mut tmp[..2], file.flags);
-    header.extend_from_slice(&tmp[..2]);
-    BigEndian::write_u32(&mut tmp, file.data_fork.len() as u32);
-    header.extend_from_slice(&tmp);
-    BigEndian::write_u32(&mut tmp, file.resource_fork.len() as u32);
-    header.extend_from_slice(&tmp);
+/// Running augmented CRC-16 of [`binhex_crc16`], fed a byte at a time.
+#[derive(Default, Clone, Copy)]
+struct Crc(u16);
 
-    // Assemble the full pre-RLE byte stream with all three CRCs.
-    let mut raw = header.clone();
-    push_u16(&mut raw, binhex_crc16(&header));
-    raw.extend_from_slice(&file.data_fork);
-    push_u16(&mut raw, binhex_crc16(&file.data_fork));
-    raw.extend_from_slice(&file.resource_fork);
-    push_u16(&mut raw, binhex_crc16(&file.resource_fork));
-
-    let encoded = sixbit_encode(&rle90_encode(&raw));
-
-    // Wrap: banner, blank line, ':' + 64-char lines + ':'.
-    let mut out = String::with_capacity(encoded.len() + encoded.len() / 64 + BANNER.len() + 8);
-    out.push_str(BANNER);
-    out.push('\n');
-    out.push('\n');
-    out.push(':');
-    for (i, ch) in encoded.chars().enumerate() {
-        if i > 0 && i % 64 == 0 {
-            out.push('\n');
+impl Crc {
+    fn feed(&mut self, byte: u8) {
+        for i in (0..8).rev() {
+            let bit = ((byte >> i) & 1) as u16;
+            let msb = (self.0 >> 15) & 1;
+            self.0 = (self.0 << 1) | bit;
+            if msb == 1 {
+                self.0 ^= 0x1021;
+            }
         }
-        out.push(ch);
     }
-    out.push(':');
-    out.push('\n');
-    out
+
+    fn value(mut self) -> u16 {
+        self.feed(0);
+        self.feed(0);
+        self.0
+    }
+}
+
+/// A streaming BinHex 4.0 encoder holding a few bytes of state: write the data fork,
+/// [`end_fork`](Self::end_fork), the resource fork, `end_fork`, then [`finish`](Self::finish).
+pub struct BinHexWriter<W: std::io::Write> {
+    out: W,
+    // RLE90 state: the byte being counted and its run so far (0 = none yet).
+    run_byte: u8,
+    run: usize,
+    // 6-bit state and the column on the current output line.
+    acc: u32,
+    bits: u32,
+    col: usize,
+    crc: Crc,
+    // Fork lengths the header declared, and bytes seen in the current fork.
+    lens: [u64; 2],
+    fork: usize,
+    seen: u64,
+}
+
+impl<W: std::io::Write> BinHexWriter<W> {
+    /// Write the banner and header; the fork lengths must match what follows.
+    pub fn new(
+        out: W,
+        name: &str,
+        type_code: [u8; 4],
+        creator_code: [u8; 4],
+        flags: u16,
+        data_len: u64,
+        rsrc_len: u64,
+    ) -> std::io::Result<Self> {
+        let too_big = |n: u64| {
+            u32::try_from(n).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "BinHex forks are under 4 GiB",
+                )
+            })
+        };
+        let (dl, rl) = (too_big(data_len)?, too_big(rsrc_len)?);
+        let name_bytes = crate::resource_fork::mac_name_bytes(name);
+        let mut header = Vec::with_capacity(name_bytes.len() + 20);
+        header.push(name_bytes.len() as u8);
+        header.extend_from_slice(&name_bytes);
+        header.push(0); // version
+        header.extend_from_slice(&type_code);
+        header.extend_from_slice(&creator_code);
+        header.extend_from_slice(&flags.to_be_bytes());
+        header.extend_from_slice(&dl.to_be_bytes());
+        header.extend_from_slice(&rl.to_be_bytes());
+
+        let mut w = BinHexWriter {
+            out,
+            run_byte: 0,
+            run: 0,
+            acc: 0,
+            bits: 0,
+            col: 0,
+            crc: Crc::default(),
+            lens: [data_len, rsrc_len],
+            fork: 0,
+            seen: 0,
+        };
+        w.out.write_all(BANNER.as_bytes())?;
+        w.out.write_all(b"\n\n:")?;
+        for &b in &header {
+            w.crc.feed(b);
+        }
+        let crc = std::mem::take(&mut w.crc).value();
+        for b in header.into_iter().chain(crc.to_be_bytes()) {
+            w.rle(b)?;
+        }
+        Ok(w)
+    }
+
+    /// Close the current fork: check its length and append its CRC.
+    pub fn end_fork(&mut self) -> std::io::Result<()> {
+        let want = self.lens.get(self.fork).copied().unwrap_or(0);
+        if self.fork >= 2 || self.seen != want {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "BinHex fork {} is {} bytes, the header said {want}",
+                    self.fork, self.seen
+                ),
+            ));
+        }
+        let crc = std::mem::take(&mut self.crc).value();
+        for b in crc.to_be_bytes() {
+            self.rle(b)?;
+        }
+        self.fork += 1;
+        self.seen = 0;
+        Ok(())
+    }
+
+    /// Flush the last run and bits and close the document; both forks must be ended.
+    pub fn finish(mut self) -> std::io::Result<W> {
+        if self.fork != 2 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "BinHex: both forks must be ended before finish",
+            ));
+        }
+        self.flush_run()?;
+        if self.bits > 0 {
+            let idx = ((self.acc << (6 - self.bits)) & 0x3f) as usize;
+            self.char(ALPHABET[idx])?;
+        }
+        self.out.write_all(b":\n")?;
+        Ok(self.out)
+    }
+
+    fn rle(&mut self, b: u8) -> std::io::Result<()> {
+        if self.run > 0 && b == self.run_byte && self.run < 255 {
+            self.run += 1;
+            return Ok(());
+        }
+        self.flush_run()?;
+        self.run_byte = b;
+        self.run = 1;
+        Ok(())
+    }
+
+    // The same output `rle90_encode` gives for one greedy run.
+    fn flush_run(&mut self) -> std::io::Result<()> {
+        let (b, run) = (self.run_byte, self.run);
+        self.run = 0;
+        if run == 0 {
+            return Ok(());
+        }
+        if b == 0x90 {
+            self.sixbit(0x90)?;
+            self.sixbit(0x00)?;
+            if run > 1 {
+                self.sixbit(0x90)?;
+                self.sixbit(run as u8)?;
+            }
+        } else if run >= 3 {
+            self.sixbit(b)?;
+            self.sixbit(0x90)?;
+            self.sixbit(run as u8)?;
+        } else {
+            for _ in 0..run {
+                self.sixbit(b)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sixbit(&mut self, b: u8) -> std::io::Result<()> {
+        self.acc = ((self.acc << 8) | b as u32) & 0xffff;
+        self.bits += 8;
+        while self.bits >= 6 {
+            self.bits -= 6;
+            let c = ALPHABET[((self.acc >> self.bits) & 0x3f) as usize];
+            self.char(c)?;
+        }
+        Ok(())
+    }
+
+    fn char(&mut self, c: u8) -> std::io::Result<()> {
+        if self.col == 64 {
+            self.out.write_all(b"\n")?;
+            self.col = 0;
+        }
+        self.col += 1;
+        self.out.write_all(&[c])
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for BinHexWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.fork >= 2 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "BinHex: both forks already ended",
+            ));
+        }
+        for &b in buf {
+            self.crc.feed(b);
+            self.rle(b)?;
+        }
+        self.seen += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
 }
 
 /// Decode a `.hqx` document into a [`BinHexFile`], verifying all CRCs.
@@ -336,6 +527,7 @@ fn parse_decoded(raw: &[u8]) -> Result<BinHexFile> {
     })
 }
 
+#[cfg(test)]
 fn push_u16(buf: &mut Vec<u8>, v: u16) {
     buf.push((v >> 8) as u8);
     buf.push((v & 0xff) as u8);
@@ -351,6 +543,85 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The old whole-buffer encoder, kept to pin the streaming one to it.
+    fn build_binhex_reference(file: &BinHexFile) -> String {
+        let name_bytes = crate::resource_fork::mac_name_bytes(&file.name);
+        let name_len = name_bytes.len();
+
+        // Header: nameLen, name, version(0), type, creator, flags, dataLen, rsrcLen.
+        let mut header = Vec::with_capacity(name_len + 20);
+        header.push(name_len as u8);
+        header.extend_from_slice(&name_bytes);
+        header.push(0); // version
+        header.extend_from_slice(&file.type_code);
+        header.extend_from_slice(&file.creator_code);
+        let mut tmp = [0u8; 4];
+        BigEndian::write_u16(&mut tmp[..2], file.flags);
+        header.extend_from_slice(&tmp[..2]);
+        BigEndian::write_u32(&mut tmp, file.data_fork.len() as u32);
+        header.extend_from_slice(&tmp);
+        BigEndian::write_u32(&mut tmp, file.resource_fork.len() as u32);
+        header.extend_from_slice(&tmp);
+
+        // Assemble the full pre-RLE byte stream with all three CRCs.
+        let mut raw = header.clone();
+        push_u16(&mut raw, binhex_crc16(&header));
+        raw.extend_from_slice(&file.data_fork);
+        push_u16(&mut raw, binhex_crc16(&file.data_fork));
+        raw.extend_from_slice(&file.resource_fork);
+        push_u16(&mut raw, binhex_crc16(&file.resource_fork));
+
+        let encoded = sixbit_encode(&rle90_encode(&raw));
+
+        // Wrap: banner, blank line, ':' + 64-char lines + ':'.
+        let mut out = String::with_capacity(encoded.len() + encoded.len() / 64 + BANNER.len() + 8);
+        out.push_str(BANNER);
+        out.push('\n');
+        out.push('\n');
+        out.push(':');
+        for (i, ch) in encoded.chars().enumerate() {
+            if i > 0 && i % 64 == 0 {
+                out.push('\n');
+            }
+            out.push(ch);
+        }
+        out.push(':');
+        out.push('\n');
+        out
+    }
+
+    #[test]
+    fn the_streaming_writer_matches_the_whole_buffer_encoder() {
+        let forks: Vec<Vec<u8>> = vec![
+            vec![],
+            b"Hello".to_vec(),
+            vec![0x90; 3],
+            vec![7u8; 600],
+            (0..=255u8).cycle().take(5000).collect(),
+            vec![0, 0, 0, 0x90, 0x90, 1, 1, 1, 1, 0x90],
+        ];
+        for d in &forks {
+            for r in &forks {
+                let file = BinHexFile {
+                    name: "Pin".to_string(),
+                    type_code: *b"TEXT",
+                    creator_code: *b"ttxt",
+                    flags: 0x2100,
+                    data_fork: d.clone(),
+                    resource_fork: r.clone(),
+                };
+                assert_eq!(build_binhex(&file), build_binhex_reference(&file));
+            }
+        }
+    }
+
+    #[test]
+    fn the_writer_refuses_a_fork_shorter_than_its_header() {
+        let mut w = BinHexWriter::new(Vec::new(), "x", *b"TEXT", *b"ttxt", 0, 4, 0).unwrap();
+        std::io::Write::write_all(&mut w, b"abc").unwrap();
+        assert!(w.end_fork().is_err());
+    }
 
     /// X13: the header name is Mac Roman on both sides of the wire.
     #[test]

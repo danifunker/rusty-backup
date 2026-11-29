@@ -309,3 +309,44 @@ fn du_on_hfsplus_counts_resource_fork_and_rounds_to_block() {
     assert_eq!(alloc, 30000u64.div_ceil(unit) * unit);
     assert_eq!(app["files"], 1);
 }
+
+/// LFI-017: get-binhex streams both forks; a put-binhex / get-binhex round trip keeps them and
+/// the Finder info, and a re-run over the output needs --overwrite.
+#[test]
+fn binhex_round_trip_keeps_both_forks() {
+    use fs_mac::binhex::{build_binhex, parse_binhex, BinHexFile};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let img = dir.path().join("disk.dsk");
+    let img_s = img.to_str().unwrap();
+    run(&[
+        "new", "volume", "hfs", img_s, "--size", "4M", "--name", "Hqx",
+    ]);
+
+    let file = BinHexFile {
+        name: "Forked".to_string(),
+        type_code: *b"APPL",
+        creator_code: *b"Fk\xc4P",
+        flags: 0x2100,
+        data_fork: (0..=255u8).cycle().take(70_000).collect(),
+        resource_fork: [vec![0x90u8; 40], vec![7u8; 900], b"rsrc".to_vec()].concat(),
+    };
+    let src = dir.path().join("in.hqx");
+    std::fs::write(&src, build_binhex(&file)).unwrap();
+    run(&["put-binhex", img_s, src.to_str().unwrap()]);
+
+    let out = dir.path().join("out.hqx");
+    let out_s = out.to_str().unwrap();
+    run(&["get-binhex", img_s, "/Forked", out_s]);
+    let back = parse_binhex(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(back, file);
+
+    let again = Command::new(cli_bin())
+        .args(["get-binhex", img_s, "/Forked", out_s])
+        .output()
+        .unwrap();
+    assert!(
+        !again.status.success(),
+        "an existing output needs --overwrite"
+    );
+    run(&["get-binhex", "--overwrite", img_s, "/Forked", out_s]);
+}
