@@ -16,7 +16,6 @@ use clap::{Args, Subcommand};
 
 use crate::cli::img_at::ImageRef;
 use crate::cli::logging::{log_stderr, out_stdout};
-use crate::cli::resolve::{resolve_partition_rw, resolve_partition_streaming};
 
 #[derive(Debug, Subcommand)]
 pub enum XattrCommand {
@@ -32,6 +31,10 @@ pub enum XattrCommand {
 pub struct XattrListArgs {
     /// Image reference (`path` or `path@N`).
     pub image: ImageRef,
+
+    /// `--fs-type`, for a volume with no signature (CP/M), as `put` takes it (LFI-029).
+    #[command(flatten)]
+    pub fs_override: crate::cli::resolve::FsDispatchOverride,
     /// Absolute path of the file inside the filesystem.
     pub path: String,
 }
@@ -40,6 +43,10 @@ pub struct XattrListArgs {
 pub struct XattrSetArgs {
     /// Image reference (`path` or `path@N`).
     pub image: ImageRef,
+
+    /// `--fs-type`, for a volume with no signature (CP/M), as `put` takes it (LFI-029).
+    #[command(flatten)]
+    pub fs_override: crate::cli::resolve::FsDispatchOverride,
     /// Absolute path of the file inside the filesystem.
     pub path: String,
     /// Fully-qualified attribute name, including its namespace prefix -
@@ -61,6 +68,10 @@ pub struct XattrSetArgs {
 pub struct XattrRmArgs {
     /// Image reference (`path` or `path@N`).
     pub image: ImageRef,
+
+    /// `--fs-type`, for a volume with no signature (CP/M), as `put` takes it (LFI-029).
+    #[command(flatten)]
+    pub fs_override: crate::cli::resolve::FsDispatchOverride,
     /// Absolute path of the file inside the filesystem.
     pub path: String,
     /// Fully-qualified attribute name to remove.
@@ -76,7 +87,13 @@ pub fn run(cmd: XattrCommand) -> Result<()> {
 }
 
 fn run_list(args: XattrListArgs) -> Result<()> {
-    let (reader, ctx) = resolve_partition_streaming(&args.image.path, args.image.partition)?;
+    let (reader, mut ctx) = crate::cli::resolve::resolve_partition_streaming_forced(
+        &args.image.path,
+        args.image.partition,
+        None,
+        args.fs_override.fs_type.as_deref(),
+    )?;
+    args.fs_override.apply(&mut ctx);
     log_stderr(&ctx.label);
     let mut fs = ctx
         .open_ro(reader, None)
@@ -116,7 +133,12 @@ fn run_set(args: XattrSetArgs) -> Result<()> {
         (Some(_), Some(_)) => bail!("xattr set: pass either VALUE or --value-file, not both"),
     };
 
-    let (file, ctx, commit) = resolve_partition_rw(&args.image.path, args.image.partition)?;
+    let (file, mut ctx, commit) = crate::cli::resolve::resolve_partition_rw_forced(
+        &args.image.path,
+        args.image.partition,
+        args.fs_override.fs_type.as_deref(),
+    )?;
+    args.fs_override.apply(&mut ctx);
     log_stderr(&ctx.label);
     let mut fs = ctx
         .open_editable(file)
@@ -145,7 +167,12 @@ fn run_set(args: XattrSetArgs) -> Result<()> {
 }
 
 fn run_rm(args: XattrRmArgs) -> Result<()> {
-    let (file, ctx, commit) = resolve_partition_rw(&args.image.path, args.image.partition)?;
+    let (file, mut ctx, commit) = crate::cli::resolve::resolve_partition_rw_forced(
+        &args.image.path,
+        args.image.partition,
+        args.fs_override.fs_type.as_deref(),
+    )?;
+    args.fs_override.apply(&mut ctx);
     log_stderr(&ctx.label);
     let mut fs = ctx
         .open_editable(file)

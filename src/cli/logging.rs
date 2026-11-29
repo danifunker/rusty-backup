@@ -207,7 +207,7 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
             LOADED_CONFIG
                 .get()
                 .and_then(|c| c.get("defaults", "log-level"))
-                .and_then(parse_log_level)
+                .and_then(parse_value::<LogLevel>)
         })
         .unwrap_or_default();
     let config_resolved_progress = flags
@@ -216,7 +216,7 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
             LOADED_CONFIG
                 .get()
                 .and_then(|c| c.get("defaults", "progress"))
-                .and_then(parse_progress)
+                .and_then(parse_value::<ProgressMode>)
         })
         .unwrap_or_default();
     let config_resolved_color = flags
@@ -225,7 +225,7 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
             LOADED_CONFIG
                 .get()
                 .and_then(|c| c.get("defaults", "color"))
-                .and_then(parse_color)
+                .and_then(parse_value::<ColorMode>)
         })
         .unwrap_or_default();
 
@@ -311,33 +311,9 @@ pub fn effective() -> Option<&'static EffectiveLogging> {
     EFFECTIVE.get()
 }
 
-fn parse_log_level(s: &str) -> Option<LogLevel> {
-    match s.to_ascii_lowercase().as_str() {
-        "error" => Some(LogLevel::Error),
-        "warn" => Some(LogLevel::Warn),
-        "info" => Some(LogLevel::Info),
-        "debug" => Some(LogLevel::Debug),
-        "trace" => Some(LogLevel::Trace),
-        _ => None,
-    }
-}
-
-fn parse_progress(s: &str) -> Option<ProgressMode> {
-    match s.to_ascii_lowercase().as_str() {
-        "auto" => Some(ProgressMode::Auto),
-        "always" => Some(ProgressMode::Always),
-        "never" => Some(ProgressMode::Never),
-        _ => None,
-    }
-}
-
-fn parse_color(s: &str) -> Option<ColorMode> {
-    match s.to_ascii_lowercase().as_str() {
-        "auto" => Some(ColorMode::Auto),
-        "always" => Some(ColorMode::Always),
-        "never" => Some(ColorMode::Never),
-        _ => None,
-    }
+/// A config value as one of the flag's own values, case-insensitively, as clap reads the flag.
+fn parse_value<T: ValueEnum>(s: &str) -> Option<T> {
+    T::from_str(s, true).ok()
 }
 
 /// Write a user-facing message to stdout (the "results" stream). Use this

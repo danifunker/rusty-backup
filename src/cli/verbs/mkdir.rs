@@ -8,13 +8,16 @@ use crate::cli::img_at::ImageRef;
 use crate::cli::logging::log_stderr;
 #[cfg(feature = "remote")]
 use crate::cli::parse::split_mac_path;
-use crate::cli::resolve::resolve_partition_rw;
 use disk_core::filesystem::CreateDirectoryOptions;
 
 #[derive(Debug, Args)]
 pub struct MkdirArgs {
     /// Image reference (`path` or `path@N` for the 1-based partition index).
     pub image: ImageRef,
+
+    /// `--fs-type`, for a volume with no signature (CP/M), as `put` takes it (LFI-029).
+    #[command(flatten)]
+    pub fs_override: crate::cli::resolve::FsDispatchOverride,
 
     /// Directory path to create. The parent must exist (no `-p`-style
     /// auto-creation in Phase B). A literal `/` in the new name is written
@@ -45,7 +48,12 @@ pub fn run(args: MkdirArgs) -> Result<()> {
         return Ok(());
     }
 
-    let (file, ctx, commit) = resolve_partition_rw(&args.image.path, args.image.partition)?;
+    let (file, mut ctx, commit) = crate::cli::resolve::resolve_partition_rw_forced(
+        &args.image.path,
+        args.image.partition,
+        args.fs_override.fs_type.as_deref(),
+    )?;
+    args.fs_override.apply(&mut ctx);
     log_stderr(&ctx.label);
     let mut fs = ctx
         .open_editable(file)

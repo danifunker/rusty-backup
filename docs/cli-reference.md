@@ -524,6 +524,8 @@ Usage: chmeta [OPTIONS] <IMAGE> <PATH>
 
 **Options**
 
+- `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 - `--type` — New 4-character type code
 - `--creator` — New 4-character creator code (HFS / HFS+ only)
 - `--attrs` — DOS attribute bits (FAT / exFAT). Comma-separated flags, each optionally prefixed `+` to set or `-` to clear: `readonly`, `hidden`, `system`, `archive`. Without a prefix the listed set becomes the whole set, so `--attrs readonly,hidden` clears anything else
@@ -534,7 +536,7 @@ Usage: chmeta [OPTIONS] <IMAGE> <PATH>
 Change POSIX permission bits on an entry inside an image. Works on every filesystem that stores a Unix mode - ext, EFS, UFS, Minix, JFS, XFS, SquashFS, and HFS+ (its `HFSPlusBSDInfo`, which is how OS X carries permissions)
 
 ```
-Usage: chmod <IMAGE> <PATH> <MODE>
+Usage: chmod [OPTIONS] <IMAGE> <PATH> <MODE>
 ```
 
 **Arguments**
@@ -543,12 +545,17 @@ Usage: chmod <IMAGE> <PATH> <MODE>
 - `<PATH>` — Absolute path of the entry inside the filesystem
 - `<MODE>` — New permission bits in octal, with or without a leading `0` (`755`, `0644`, `4755` for setuid). The file-type bits are kept
 
+**Options**
+
+- `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+
 ### `chown`
 
 Change the owning uid / gid on an entry inside an image. Same filesystem support as `chmod`
 
 ```
-Usage: chown <IMAGE> <PATH> <OWNER>
+Usage: chown [OPTIONS] <IMAGE> <PATH> <OWNER>
 ```
 
 **Arguments**
@@ -556,6 +563,11 @@ Usage: chown <IMAGE> <PATH> <OWNER>
 - `<IMAGE>` — Image reference (`path` or `path@N` for the 1-based partition index)
 - `<PATH>` — Absolute path of the entry inside the filesystem
 - `<OWNER>` — New owner as `UID`, `UID:GID`, or `:GID` to change the group alone
+
+**Options**
+
+- `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `completions`
 
@@ -1058,6 +1070,8 @@ Usage: mkdir [OPTIONS] <IMAGE> <PATH>
 
 **Options**
 
+- `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 - `-L` / `--literal` — Accepted for consistency with `ls`/`get`/`rm`; `mkdir` always treats the path as an exact literal path (it never globs), so glob metacharacters in a name are used verbatim with or without it
 
 ### `mv`
@@ -2532,7 +2546,7 @@ Usage: xattr <COMMAND>
 List the extended attributes on a file
 
 ```
-Usage: list <IMAGE> <PATH>
+Usage: list [OPTIONS] <IMAGE> <PATH>
 ```
 
 **Arguments**
@@ -2540,12 +2554,17 @@ Usage: list <IMAGE> <PATH>
 - `<IMAGE>` — Image reference (`path` or `path@N`)
 - `<PATH>` — Absolute path of the file inside the filesystem
 
+**Options**
+
+- `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+
 ### `xattr rm`
 
 Remove one extended attribute
 
 ```
-Usage: rm <IMAGE> <PATH> <NAME>
+Usage: rm [OPTIONS] <IMAGE> <PATH> <NAME>
 ```
 
 **Arguments**
@@ -2553,6 +2572,11 @@ Usage: rm <IMAGE> <PATH> <NAME>
 - `<IMAGE>` — Image reference (`path` or `path@N`)
 - `<PATH>` — Absolute path of the file inside the filesystem
 - `<NAME>` — Fully-qualified attribute name to remove
+
+**Options**
+
+- `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `xattr set`
 
@@ -2571,5 +2595,7 @@ Usage: set [OPTIONS] <IMAGE> <PATH> <NAME> [VALUE]
 
 **Options**
 
+- `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 - `--value-file` — Read the value verbatim from a host file instead, for a binary value too awkward to hex-encode on a command line
 

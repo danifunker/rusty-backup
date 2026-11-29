@@ -78,6 +78,16 @@ use optical::OpticalState;
 use restore::RestoreState;
 use settings::SettingsState;
 
+/// The value after (or before) `cur` in `list`, wrapping; an empty list keeps `cur` (LTU-018).
+pub(super) fn cycle<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
+    let n = list.len();
+    match list.iter().position(|x| *x == cur) {
+        Some(i) if forward => list[(i + 1) % n],
+        Some(i) => list[(i + n - 1) % n],
+        None => list.first().copied().unwrap_or(cur),
+    }
+}
+
 /// A progress bar's numbers: each screen's tick copies its controller's byte counts in.
 #[derive(Default)]
 struct ProgressShared {

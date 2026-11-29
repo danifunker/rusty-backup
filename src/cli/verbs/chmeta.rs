@@ -7,12 +7,15 @@ use clap::Args;
 
 use crate::cli::img_at::ImageRef;
 use crate::cli::logging::log_stderr;
-use crate::cli::resolve::resolve_partition_rw;
 
 #[derive(Debug, Args)]
 pub struct ChmetaArgs {
     /// Image reference (`path` or `path@N`).
     pub image: ImageRef,
+
+    /// `--fs-type`, for a volume with no signature (CP/M), as `put` takes it (LFI-029).
+    #[command(flatten)]
+    pub fs_override: crate::cli::resolve::FsDispatchOverride,
     /// Absolute Mac path of the file to update.
     pub path: String,
     /// New 4-character type code.
@@ -147,7 +150,12 @@ pub fn run(args: ChmetaArgs) -> Result<()> {
     {
         bail!("chmeta: pass at least one of --type, --creator, --attrs or --protection");
     }
-    let (file, ctx, commit) = resolve_partition_rw(&args.image.path, args.image.partition)?;
+    let (file, mut ctx, commit) = crate::cli::resolve::resolve_partition_rw_forced(
+        &args.image.path,
+        args.image.partition,
+        args.fs_override.fs_type.as_deref(),
+    )?;
+    args.fs_override.apply(&mut ctx);
     log_stderr(&ctx.label);
     let mut fs = ctx
         .open_editable(file)
