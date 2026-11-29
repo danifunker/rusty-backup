@@ -1793,6 +1793,7 @@ Usage: add [OPTIONS] --start-lba <START_LBA> --size <SIZE> <IMAGE>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--start-lba` — Start LBA (512-byte sector). MBR / GPT: linear LBA. APM: block #
 - `--size` — Partition size in bytes (accepts `K`/`M`/`G` suffixes)
 - `--type-byte` — MBR type byte (decimal or `0xNN`). Ignored for non-MBR tables. See `partmap types --table mbr`
@@ -1814,6 +1815,7 @@ Usage: apply [OPTIONS] <IMAGE> <SCRIPT>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--dry-run` — Validate + print the plan, don't apply
 
 ### `partmap delete`
@@ -1821,20 +1823,7 @@ Usage: apply [OPTIONS] <IMAGE> <SCRIPT>
 Delete a partition entry (zeroes the slot)
 
 ```
-Usage: delete <IMAGE> <INDEX>
-```
-
-**Arguments**
-
-- `<IMAGE>` — 
-- `<INDEX>` — 
-
-### `partmap move`
-
-Move a partition entry to a new start LBA (does not move data)
-
-```
-Usage: move --start-lba <START_LBA> <IMAGE> <INDEX>
+Usage: delete [OPTIONS] <IMAGE> <INDEX>
 ```
 
 **Arguments**
@@ -1844,6 +1833,24 @@ Usage: move --start-lba <START_LBA> <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
+
+### `partmap move`
+
+Move a partition entry to a new start LBA (does not move data)
+
+```
+Usage: move [OPTIONS] --start-lba <START_LBA> <IMAGE> <INDEX>
+```
+
+**Arguments**
+
+- `<IMAGE>` — 
+- `<INDEX>` — 
+
+**Options**
+
+- `--yes` — Confirm editing the table of a raw disk device
 - `--start-lba` — 
 
 ### `partmap resize`
@@ -1851,7 +1858,7 @@ Usage: move --start-lba <START_LBA> <IMAGE> <INDEX>
 Resize an existing partition entry (changes size only — data is not moved)
 
 ```
-Usage: resize --size <SIZE> <IMAGE> <INDEX>
+Usage: resize [OPTIONS] --size <SIZE> <IMAGE> <INDEX>
 ```
 
 **Arguments**
@@ -1861,6 +1868,7 @@ Usage: resize --size <SIZE> <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--size` — 
 
 ### `partmap set-bootable`
@@ -1878,6 +1886,7 @@ Usage: set-bootable [OPTIONS] <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--bootable` — 
 
 ### `partmap set-type`
@@ -1895,6 +1904,7 @@ Usage: set-type [OPTIONS] <IMAGE> <INDEX>
 
 **Options**
 
+- `--yes` — Confirm editing the table of a raw disk device
 - `--type-byte` — MBR type byte (decimal or `0xNN`). See `partmap types`
 - `--type-string` — GPT type GUID / APM type string. See `partmap types`
 
@@ -1997,6 +2007,7 @@ Usage: reformat [OPTIONS] --fs <FS> <IMAGE>
 **Options**
 
 - `--fs` — Filesystem to format the partition with. Only `hfs` is supported today
+- `--yes` — Confirm reformatting a partition on a raw disk device
 - `--name` — New volume name. HFS: up to 27 Mac Roman bytes
 - `--block-size` — HFS allocation block size in bytes (non-zero multiple of 512). Defaults to the smallest size that keeps total_blocks <= 65535
 - `--catalog-size` — HFS Catalog B-tree initial size in bytes. Defaults to hformat-style scaling (~0.5% of the partition)

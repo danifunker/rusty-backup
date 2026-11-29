@@ -90,6 +90,21 @@ pub struct PreflightOk {
     pub device: Option<DiskDevice>,
 }
 
+/// A verb that rewrites a whole volume or table in place: on a raw device it needs `--yes` and
+/// the preflight `restore` and `write` run (mounted, system disk, write protect) (LWR-019).
+pub fn guard_in_place_write(path: &Path, yes: bool, verb: &str) -> Result<()> {
+    if !looks_like_device_path(path) {
+        return Ok(());
+    }
+    if !yes {
+        anyhow::bail!(
+            "{verb} on {} rewrites a disk in place; pass --yes to confirm",
+            path.display()
+        );
+    }
+    preflight(path, false).map(|_| ())
+}
+
 /// Run device-write safety checks. Use *before* opening the device.
 ///
 /// Errors when:

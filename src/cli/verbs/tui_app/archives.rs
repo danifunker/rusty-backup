@@ -310,6 +310,19 @@ impl App {
             return;
         };
         a.poll();
+        // A mount that lands while another tab is up, or an Explorer has unsaved Edit Mode work,
+        // waits: switching then dropped that copy without asking (LTU-011).
+        let here = self.current() == TabId::Archives;
+        let unsaved = self
+            .explorer
+            .as_ref()
+            .is_some_and(|e| e.has_unsaved_mode_edits());
+        if self.archive.as_ref().is_some_and(|a| a.mount.is_some()) && (!here || unsaved) {
+            return;
+        }
+        let Some(a) = self.archive.as_mut() else {
+            return;
+        };
         if let Some((path, guard)) = a.mount.take() {
             if let Some(idx) = TABS.iter().position(|t| t.0 == TabId::Inspect) {
                 self.active = idx;

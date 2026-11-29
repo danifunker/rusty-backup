@@ -33,6 +33,10 @@ pub struct ReformatArgs {
     #[arg(long, value_enum)]
     pub fs: ReformatFs,
 
+    /// Confirm reformatting a partition on a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
+
     /// New volume name. HFS: up to 27 Mac Roman bytes.
     #[arg(long, default_value = "rusty-backup")]
     pub name: String,
@@ -55,6 +59,7 @@ pub struct ReformatArgs {
 
 pub fn run(args: ReformatArgs) -> Result<()> {
     let ReformatFs::Hfs = args.fs;
+    crate::cli::device_safety::guard_in_place_write(&args.image.path, args.yes, "reformat")?;
 
     // Open the image read-write (decoding a CHD / container as needed) and
     // resolve which partition we're targeting (offset + size). We don't open a

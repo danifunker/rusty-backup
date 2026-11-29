@@ -256,10 +256,17 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
     } else {
         env_logger::WriteStyle::Never
     });
-    // `init()` panics if a logger is already installed; `try_init()` makes
-    // the call site idempotent (matters when the GUI binary and the CLI
-    // share library code that touches `log::*`).
-    let _ = builder.try_init();
+    // `--log-file` takes every record at trace level while stderr keeps `--log-level` (LCO-015).
+    // Setting a logger twice fails quietly, so the call site stays idempotent.
+    let inner = builder.build();
+    let file = flags.log_file.clone();
+    let max = match file.is_some() {
+        true => log::LevelFilter::Trace,
+        false => inner.filter(),
+    };
+    if log::set_boxed_logger(Box::new(TeeLogger { inner, file })).is_ok() {
+        log::set_max_level(max);
+    }
 
     // Open log file once and stash the path. Per-line mirror writes happen
     // through `log_stderr()` (best-effort — failures swallowed; the user
@@ -345,17 +352,49 @@ pub fn log_stderr(msg: impl AsRef<str>) {
             return;
         }
     };
-    if eff.quiet {
-        return;
-    }
-    {
-        let mut stderr = std::io::stderr().lock();
-        let _ = writeln!(stderr, "{}", msg.as_ref());
-    }
+    // The file keeps everything, `--quiet` or not (LCO-015).
     if let Some(path) = &eff.log_file {
         if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
             let _ = writeln!(f, "{}", msg.as_ref());
         }
+    }
+    if eff.quiet {
+        return;
+    }
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "{}", msg.as_ref());
+}
+
+/// `env_logger` for stderr at its level, plus every record to `--log-file`.
+struct TeeLogger {
+    inner: env_logger::Logger,
+    file: Option<std::path::PathBuf>,
+}
+
+impl log::Log for TeeLogger {
+    fn enabled(&self, meta: &log::Metadata) -> bool {
+        self.file.is_some() || self.inner.enabled(meta)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.inner.matches(record) {
+            self.inner.log(record);
+        }
+        if let Some(path) = &self.file {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+                let _ = writeln!(
+                    f,
+                    "[{} {}] {}",
+                    record.level(),
+                    record.target(),
+                    record.args()
+                );
+            }
+        }
+    }
+
+    fn flush(&self) {
+        self.inner.flush();
     }
 }
 

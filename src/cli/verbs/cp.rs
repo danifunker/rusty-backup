@@ -505,17 +505,19 @@ fn ensure_dir_path(dst: &mut dyn EditableFilesystem, path: &str) -> Result<FileE
     let mut cur = dst
         .root()
         .map_err(|e| anyhow!("opening destination root: {e}"))?;
-    for comp in path.split('/').filter(|c| !c.is_empty()) {
-        let existing = dst
+    // The slash grammar (`\/` in a name) and the volume's own case rule, as every other lookup
+    // uses: `DOCS` beside a typed `docs` on FAT is that folder, not a second one (LFI-020).
+    let fold = dst.case_insensitive_lookup();
+    for comp in crate::cli::parse::split_image_path(path, false) {
+        let children = dst
             .list_directory(&cur)
-            .map_err(|e| anyhow!("list_directory {}: {e}", cur.path))?
-            .into_iter()
-            .find(|e| e.name == comp);
+            .map_err(|e| anyhow!("list_directory {}: {e}", cur.path))?;
+        let existing = disk_core::filesystem::find_child(fold, &children, &comp).cloned();
         cur = match existing {
             Some(e) if e.is_directory() => e,
             Some(_) => bail!("{comp} exists as a file, not a directory"),
             None => dst
-                .create_directory(&cur, comp, &CreateDirectoryOptions::default())
+                .create_directory(&cur, &comp, &CreateDirectoryOptions::default())
                 .map_err(|e| anyhow!("create_directory {comp}: {e}"))?,
         };
     }

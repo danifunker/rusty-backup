@@ -479,15 +479,9 @@ fn resolve_components_strict(
         let children = fs
             .list_directory(&current)
             .map_err(|e| anyhow!("list_directory: {e}"))?;
-        // Exact case first; fall back to the filesystem's native folding.
-        let mut idx = children.iter().position(|c| &c.name == component);
-        if idx.is_none() && fold_case {
-            idx = children
-                .iter()
-                .position(|c| c.name.eq_ignore_ascii_case(component));
-        }
-        let next = idx
-            .map(|i| children.into_iter().nth(i).expect("index within listing"))
+        // The one shared lookup (exact first, then the volume's folding), not a copy (LFI-023).
+        let next = disk_core::filesystem::find_child(fold_case, &children, component)
+            .cloned()
             .ok_or_else(|| {
                 crate::cli::exit::not_found(format!("path component not found: {component}"))
             })?;

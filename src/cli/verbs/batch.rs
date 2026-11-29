@@ -256,6 +256,14 @@ pub fn run(args: BatchArgs) -> Result<()> {
         for (i, op) in script.operations.iter().enumerate() {
             out_stdout(format!("  {:>3}  {}", i + 1, describe(op)));
         }
+        // What can be checked without the target: host sources and sizes (LCO-013).
+        let problems = dry_run_problems(script.disk.as_ref(), &script.operations);
+        for p in &problems {
+            out_stdout(format!("  problem: {p}"));
+        }
+        if !problems.is_empty() {
+            bail!("dry run found {} problem(s)", problems.len());
+        }
         return Ok(());
     }
 
@@ -379,6 +387,36 @@ fn run_fs_ops_on_path(
         bail!("{msg}");
     }
     Ok((applied, failures))
+}
+
+/// The script's faults a dry run can see without opening the target.
+fn dry_run_problems(disk: Option<&DiskBlock>, operations: &[Operation]) -> Vec<String> {
+    let mut out = Vec::new();
+    let size = |what: String, text: &str, out: &mut Vec<String>| {
+        if let Err(e) = crate::cli::parse::parse_size(text) {
+            out.push(format!("{what}: size {text:?}: {e:#}"));
+        }
+    };
+    if let Some(d) = disk {
+        for (i, p) in d.partitions.iter().enumerate() {
+            size(format!("disk partition {}", i + 1), &p.size, &mut out);
+        }
+    }
+    for (i, op) in operations.iter().enumerate() {
+        let at = format!("op {}", i + 1);
+        match op {
+            Operation::Format(f) => size(at, &f.size, &mut out),
+            Operation::Put(p) if p.zero.is_none() && !p.src.is_file() => {
+                out.push(format!("{at}: source {} is not a file", p.src.display()))
+            }
+            Operation::Setrsrc(r) if !r.from.is_file() => out.push(format!(
+                "{at}: resource source {} is not a file",
+                r.from.display()
+            )),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn describe(op: &Operation) -> String {

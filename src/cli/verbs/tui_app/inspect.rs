@@ -180,6 +180,8 @@ pub(super) struct InspectState {
     layout: Vec<LayoutSegment>,
     scroll: usize,
     pub(super) ask: Option<Ask<Who>>,
+    /// Questions that came while one was up; each opens when the one before is answered (LTS-009).
+    asks_waiting: std::collections::VecDeque<Ask<Who>>,
     picker: Option<(Pick, FilePicker)>,
     device_pick: bool,
     device_sel: usize,
@@ -240,6 +242,7 @@ impl InspectState {
             layout: Vec::new(),
             scroll: 0,
             ask: None,
+            asks_waiting: std::collections::VecDeque::new(),
             picker: None,
             device_pick: false,
             device_sel: 0,
@@ -354,8 +357,8 @@ impl InspectState {
             match e {
                 Effect::PickFile(spec) => self.open_picker(who, spec, false),
                 Effect::PickFolder(spec) => self.open_picker(who, spec, true),
-                Effect::Confirm(spec) => self.ask = Some(Ask::Confirm(who, spec)),
-                Effect::AskText(spec) => self.ask = Some(Ask::text(who, spec)),
+                Effect::Confirm(spec) => self.offer(Ask::Confirm(who, spec)),
+                Effect::AskText(spec) => self.offer(Ask::text(who, spec)),
                 Effect::Message(msg) => self.log.push(msg),
                 // None of the screen's controllers asks for these.
                 Effect::AskPassword(_)
@@ -531,8 +534,23 @@ impl InspectState {
         }
     }
 
+    /// Show `ask` now, or after the question already up.
+    fn offer(&mut self, ask: Ask<Who>) {
+        match self.ask {
+            Some(_) => self.asks_waiting.push_back(ask),
+            None => self.ask = Some(ask),
+        }
+    }
+
     /// Answer the open question.
     fn answer(&mut self, yes: bool, text: Option<String>) {
+        self.answer_one(yes, text);
+        if self.ask.is_none() {
+            self.ask = self.asks_waiting.pop_front();
+        }
+    }
+
+    fn answer_one(&mut self, yes: bool, text: Option<String>) {
         let Some(ask) = self.ask.take() else {
             return;
         };

@@ -1868,15 +1868,29 @@ impl App {
 
     /// List the devices the first time a tab needs them (a plain listing; nothing elevates).
     fn load_devices_once(&mut self) {
-        if !self.devices_loaded {
-            self.shell.load_devices();
-            self.devices_loaded = true;
+        if self.devices_loaded {
+            return;
         }
+        // The listing (DiskArbitration / IOKit, WMI) runs as the refresh job, not on the UI
+        // thread the first visit froze (LTU-013).
+        use crate::controller::Controller as _;
+        self.shell
+            .apply(crate::controller::app::AppAction::RefreshDevices);
+        self.devices_loaded = true;
+        self.refreshing_devices = true;
     }
 
     /// Tests: show `devices` as the device list.
     #[cfg(test)]
     fn set_test_devices(&mut self, devices: Vec<DiskDevice>) {
+        // The first visit's scan runs as a job; it lands first, or it would replace these later.
+        use crate::controller::Controller as _;
+        let start = std::time::Instant::now();
+        while self.shell.devices_refreshing().is_some() && start.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let _ = self.shell.tick();
+        }
+        self.refreshing_devices = false;
         self.shell.set_devices(devices);
         self.devices_loaded = true;
     }

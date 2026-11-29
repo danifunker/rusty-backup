@@ -47,6 +47,9 @@ pub enum PartmapCommand {
 pub struct AddArgs {
     /// Image to modify.
     pub image: PathBuf,
+    /// Confirm editing the table of a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
     /// Start LBA (512-byte sector). MBR / GPT: linear LBA. APM: block #.
     #[arg(long)]
     pub start_lba: u64,
@@ -69,6 +72,9 @@ pub struct AddArgs {
 #[derive(Debug, Args)]
 pub struct ResizeArgs {
     pub image: PathBuf,
+    /// Confirm editing the table of a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
     /// Partition to act on: the 1-based `idx` column `inspect` prints, the
     /// same number `IMG@N` takes. Not the raw table slot (`@sN`).
     pub index: u32,
@@ -79,6 +85,9 @@ pub struct ResizeArgs {
 #[derive(Debug, Args)]
 pub struct MoveArgs {
     pub image: PathBuf,
+    /// Confirm editing the table of a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
     pub index: u32,
     #[arg(long)]
     pub start_lba: u64,
@@ -87,12 +96,18 @@ pub struct MoveArgs {
 #[derive(Debug, Args)]
 pub struct DeleteArgs {
     pub image: PathBuf,
+    /// Confirm editing the table of a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
     pub index: u32,
 }
 
 #[derive(Debug, Args)]
 pub struct SetTypeArgs {
     pub image: PathBuf,
+    /// Confirm editing the table of a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
     pub index: u32,
     /// MBR type byte (decimal or `0xNN`). See `partmap types`.
     #[arg(long, value_parser = parse_type_byte)]
@@ -117,6 +132,9 @@ fn parse_type_byte(s: &str) -> Result<u8, String> {
 #[derive(Debug, Args)]
 pub struct SetBootableArgs {
     pub image: PathBuf,
+    /// Confirm editing the table of a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
     pub index: u32,
     #[arg(long)]
     pub bootable: bool,
@@ -135,6 +153,9 @@ pub struct TypesArgs {
 #[derive(Debug, Args)]
 pub struct ApplyArgs {
     pub image: PathBuf,
+    /// Confirm editing the table of a raw disk device.
+    #[arg(long)]
+    pub yes: bool,
     /// JSON script with the same schema as `PartitionEditScript` below
     /// (an `edits` array of typed entries).
     pub script: PathBuf,
@@ -190,6 +211,7 @@ pub fn run(cmd: PartmapCommand) -> Result<()> {
     match cmd {
         PartmapCommand::Add(a) => single_edit(
             &a.image,
+            a.yes,
             PartitionTableEdit::AddEntry {
                 start_lba: a.start_lba,
                 size_bytes: parse_size(&a.size)?,
@@ -200,6 +222,7 @@ pub fn run(cmd: PartmapCommand) -> Result<()> {
         ),
         PartmapCommand::Resize(a) => single_edit(
             &a.image,
+            a.yes,
             PartitionTableEdit::ResizeEntry {
                 index: listed_pos(a.index)?,
                 new_size_bytes: parse_size(&a.size)?,
@@ -207,6 +230,7 @@ pub fn run(cmd: PartmapCommand) -> Result<()> {
         ),
         PartmapCommand::Move(a) => single_edit(
             &a.image,
+            a.yes,
             PartitionTableEdit::MoveEntry {
                 index: listed_pos(a.index)?,
                 new_start_lba: a.start_lba,
@@ -214,6 +238,7 @@ pub fn run(cmd: PartmapCommand) -> Result<()> {
         ),
         PartmapCommand::Delete(a) => single_edit(
             &a.image,
+            a.yes,
             PartitionTableEdit::DeleteEntry {
                 index: listed_pos(a.index)?,
             },
@@ -224,6 +249,7 @@ pub fn run(cmd: PartmapCommand) -> Result<()> {
             }
             single_edit(
                 &a.image,
+                a.yes,
                 PartitionTableEdit::ChangeType {
                     index: listed_pos(a.index)?,
                     new_type_byte: a.type_byte.unwrap_or(0),
@@ -233,6 +259,7 @@ pub fn run(cmd: PartmapCommand) -> Result<()> {
         }
         PartmapCommand::SetBootable(a) => single_edit(
             &a.image,
+            a.yes,
             PartitionTableEdit::SetBootable {
                 index: listed_pos(a.index)?,
                 bootable: a.bootable,
@@ -377,8 +404,8 @@ fn remap_listed_indices(
         .collect()
 }
 
-fn single_edit(image: &std::path::Path, edit: PartitionTableEdit) -> Result<()> {
-    apply_batch(image, vec![edit], false)
+fn single_edit(image: &std::path::Path, yes: bool, edit: PartitionTableEdit) -> Result<()> {
+    apply_batch(image, vec![edit], false, yes)
 }
 
 fn run_apply(a: ApplyArgs) -> Result<()> {
@@ -391,7 +418,7 @@ fn run_apply(a: ApplyArgs) -> Result<()> {
         .into_iter()
         .map(json_edit_to_edit)
         .collect::<Result<Vec<_>>>()?;
-    apply_batch(&a.image, edits, a.dry_run)
+    apply_batch(&a.image, edits, a.dry_run, a.yes)
 }
 
 fn json_edit_to_edit(j: JsonEdit) -> Result<PartitionTableEdit> {
@@ -479,8 +506,12 @@ fn apply_batch(
     image: &std::path::Path,
     edits: Vec<PartitionTableEdit>,
     dry_run: bool,
+    yes: bool,
 ) -> Result<()> {
     use std::io::Write;
+    if !dry_run {
+        crate::cli::device_safety::guard_in_place_write(image, yes, "partmap")?;
+    }
 
     // `partmap` rewrites the whole disk's table and takes a plain path, so an
     // `@N` carried over from `ls` / `get` ends up inside the filename and the

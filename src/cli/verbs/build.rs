@@ -219,7 +219,12 @@ pub struct BuildArgs {
     /// grows to its partition; one that can't keeps its size. A label (SGI,
     /// Sun, NeXT, RDB, AHDI, X68000) keeps its head region verbatim, resized
     /// for the new disk.
-    #[arg(long = "from", value_name = "DONOR", conflicts_with_all = ["table", "fs", "preset"])]
+    // A donor's layout takes no fill, boot, handler or driver flags; they were dropped without a word (LWR-016).
+    #[arg(
+        long = "from",
+        value_name = "DONOR",
+        conflicts_with_all = ["table", "fs", "preset", "fills", "bootable", "filesystems", "mac_driver"]
+    )]
     pub from: Option<PathBuf>,
 
     /// With `--from`: leave partition N empty instead of copying it.
@@ -229,7 +234,11 @@ pub struct BuildArgs {
     /// Build a ready-made disk instead of a table or a volume (the wizard's
     /// Easy mode): one partition across the disk for a system (`mac-hfs`,
     /// `dos`, `amiga`, ...), or the fixed `x68k` / `sgi-efs` boot disks.
-    #[arg(long, value_enum, conflicts_with_all = ["table", "fs"])]
+    #[arg(
+        long,
+        value_enum,
+        conflicts_with_all = ["table", "fs", "partitions", "formats", "fills", "folders"]
+    )]
     pub preset: Option<BuildPreset>,
 
     /// `--preset x68k`: write the SCSI form (1024-byte sectors) rather than SASI.
