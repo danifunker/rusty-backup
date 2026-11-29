@@ -14,7 +14,7 @@
 //!
 //! `--type` / `--creator` apply only to filesystems that carry per-file
 //! type/creator codes (HFS, HFS+, ProDOS); on other filesystems the
-//! flags are accepted but ignored with a warning.
+//! flags are accepted and have no effect.
 
 use anyhow::{anyhow, bail, Result};
 use clap::Args;
@@ -35,7 +35,7 @@ pub struct PutArgs {
 
     /// Host file to copy. Required when not using `--zero` or `--boot`. On a
     /// filesystem that stores resource forks (HFS / HFS+ / MFS / ProDOS) the
-    /// fork is picked up from whichever host container carries it — a macOS
+    /// fork is picked up from whichever host container carries it - a macOS
     /// native fork, a `._name` / `name.rsrc` sidecar beside the file, or a
     /// whole-file `.bin` MacBinary / `.hqx` BinHex wrapper, whose data fork is
     /// unwrapped so the container is not written verbatim. Finder type/creator
@@ -74,14 +74,14 @@ pub struct PutArgs {
     /// an `Apple_HFS` partition) and its `'LK'` signature validated. The
     /// region is written to the *target partition's* first sector, so this
     /// works on a flat HFV and on the HFS partition of a full (APM) disk
-    /// alike — target the HFS partition with `IMG@N` (the DDR / partition
+    /// alike - target the HFS partition with `IMG@N` (the DDR / partition
     /// map / drivers ahead of it are never touched). Use it to make a bare
     /// HFS volume (e.g. an edited infinite-mac disk) bootable. HFS-only today.
     #[arg(long = "boot-from", conflicts_with_all = ["host_file", "dst", "dst_flag", "zero", "type_code", "creator", "force", "boot"])]
     pub boot_from: Option<ImageRef>,
 
     /// 4-character type code (HFS / HFS+ / ProDOS). Falls back to `[put] type`
-    /// from the config file, then — on HFS / HFS+ / MFS — to the file
+    /// from the config file, then - on HFS / HFS+ / MFS - to the file
     /// extension (same list as the GUI's type/creator picker), and finally to
     /// `BINA` for names the list doesn't recognize.
     #[arg(long = "type")]
@@ -131,12 +131,11 @@ pub struct PutArgs {
     pub gid: Option<u32>,
 
     /// After writing the file, also print the same JSON envelope
-    /// `locate` would have produced — absolute byte offset, length,
+    /// `locate` would have produced - absolute byte offset, length,
     /// fragmented flag. One-shot for build scripts that need to patch
     /// disk offsets immediately after placing a payload. HFS-only,
-    /// matches the locate verb's scope; ignored (with a warning) for
-    /// the `--zero` and `--boot` shapes since there's no host file to
-    /// describe.
+    /// matches the locate verb's scope. `--boot` places no file, so
+    /// prints nothing.
     #[arg(long = "print-offset")]
     pub print_offset: bool,
 
@@ -146,7 +145,7 @@ pub struct PutArgs {
 
 /// Parse `--mode` as octal, with or without a leading `0`/`0o`.
 ///
-/// Octal is the only sane reading of a Unix mode, so `755` means `0o755` — a
+/// Octal is the only sane reading of a Unix mode, so `755` means `0o755` - a
 /// decimal reading would silently produce `0o1363`. Rejects anything above
 /// `0o7777`, which is the whole permission space including setuid/setgid/sticky.
 fn parse_octal_mode(s: &str) -> Result<u32, String> {
@@ -550,7 +549,7 @@ pub fn run_with_budget(
     Ok(())
 }
 
-/// `rb-cli put rb://host:port/img@N HOST /DEST` — stage a host file into a
+/// `rb-cli put rb://host:port/img@N HOST /DEST` - stage a host file into a
 /// remote image and apply it. Phase 1: a single host file (not `--zero` /
 /// `--boot`, which are deferred over `rb://`).
 #[cfg(feature = "remote")]
@@ -621,7 +620,7 @@ fn put_boot(
     write_boot_region(image, partition, &bb)
 }
 
-/// `put IMG[@N] --boot-from DONOR[@N]` — copy the donor's validated 1024-byte
+/// `put IMG[@N] --boot-from DONOR[@N]` - copy the donor's validated 1024-byte
 /// boot-block region into the target's first sector. The donor's classic-HFS
 /// volume is auto-located and its `'LK'` signature checked before anything is
 /// written to the target.
@@ -656,8 +655,8 @@ fn put_boot_from(
 /// Whether the partition described by `type_byte` / `type_string` is a valid
 /// target for a raw boot-block write. Only an HFS volume qualifies.
 ///
-/// The subtlety this guards is full APM disks: every APM partition — drivers
-/// and the partition map included — reports MBR type byte `0x00`, so the
+/// The subtlety this guards is full APM disks: every APM partition - drivers
+/// and the partition map included - reports MBR type byte `0x00`, so the
 /// "`0x00` means raw superfloppy, accept it" shortcut is only sound when there
 /// is **no** partition table (i.e. no type string). When a type string is
 /// present we require it to be `Apple_HFS`; otherwise `IMG@N` aimed at a

@@ -396,7 +396,7 @@ fn pick_dir(title: &str, require_backup: bool) -> Result<Option<PathBuf>> {
     crate::cli::dir_picker::pick_directory(&start, title, require_backup)
 }
 
-/// Read one trimmed line from stdin (normal cooked mode — used between TUI
+/// Read one trimmed line from stdin (normal cooked mode - used between TUI
 /// sessions). Returns an empty string on EOF.
 fn prompt(msg: &str) -> Result<String> {
     print!("{msg}");

@@ -191,9 +191,9 @@ pub fn resolve_size(req: &CdRequest) -> Result<u64> {
     Ok(match req.layout {
         // EFS allocates in 512-byte blocks; asked-for inodes are a table of 128 bytes each (LWR-022).
         CdLayout::SgiEfs => {
-            let table = req
-                .inodes
-                .map_or(0, |n| n.saturating_mul(128).div_ceil(512) * 512);
+            let table = req.inodes.map_or(0, |n| {
+                n.saturating_mul(128).div_ceil(512).saturating_mul(512)
+            });
             projected(512).saturating_add(table)
         }
         // HFS's allocation block scales with the volume, so a rough pass picks it first.
@@ -225,6 +225,8 @@ pub struct CdWritten {
     pub fs_offset: u64,
     /// One line per fact worth reporting.
     pub lines: Vec<String>,
+    /// What the `--from-dir` fill did, once it has run.
+    pub import: Option<ImportStats>,
 }
 
 /// Lay a blank disc of `size` bytes into `path`, replacing it only once the layout is written.
@@ -276,6 +278,7 @@ fn write_blank_to(path: &Path, req: &CdRequest, size: u64) -> Result<CdWritten> 
                         mib(l.root_sectors * 512)
                     ),
                 ],
+                import: None,
             }
         }
         CdLayout::MacHfs | CdLayout::MacHfsPlus => {
@@ -297,6 +300,7 @@ fn write_blank_to(path: &Path, req: &CdRequest, size: u64) -> Result<CdWritten> 
                     mib(l.hfs_bytes()),
                     l.block_size
                 )],
+                import: None,
             }
         }
         CdLayout::NextUfs => {
@@ -319,6 +323,7 @@ fn write_blank_to(path: &Path, req: &CdRequest, size: u64) -> Result<CdWritten> 
                     g.ncg,
                     g.ncg * g.ipg
                 )],
+                import: None,
             }
         }
     };
@@ -392,7 +397,7 @@ pub fn build_cd(
             size / (1024 * 1024)
         ));
     }
-    let written = write_blank(path, req, size)?;
+    let mut written = write_blank(path, req, size)?;
     log(&format!(
         "Wrote {} ({} MiB)",
         path.display(),
@@ -419,6 +424,7 @@ pub fn build_cd(
                 stats.symlinks_skipped
             ));
         }
+        written.import = Some(stats);
     }
     Ok(written)
 }

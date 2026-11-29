@@ -78,18 +78,16 @@ use optical::OpticalState;
 use restore::RestoreState;
 use settings::SettingsState;
 
-/// Shared state for a running progress task: a worker thread advances
-/// `current` toward `total`; the UI thread reads it each frame.
+/// A progress bar's numbers: each screen's tick copies its controller's byte counts in.
 #[derive(Default)]
 struct ProgressShared {
     current: u64,
     total: u64,
     done: bool,
-    cancel: bool,
 }
 
 /// A running progress task the UI is showing. The `RateTracker` lives on the UI
-/// side and is fed the shared byte count each tick — the same speed/ETA
+/// side and is fed the shared byte count each tick - the same speed/ETA
 /// estimator the GUI and CLI use.
 struct Progress {
     shared: Arc<Mutex<ProgressShared>>,
@@ -209,7 +207,7 @@ enum PickResult {
 
 /// A shared modal file/path picker used by every path dialog (Open, Export,
 /// Import). Offers a text input, an optional recent-files (MRU) list, and a
-/// **Tab-to-browse** filesystem navigator — so all dialogs behave identically.
+/// **Tab-to-browse** filesystem navigator - so all dialogs behave identically.
 struct FilePicker {
     kind: PickKind,
     title: String,
@@ -722,7 +720,7 @@ impl FilePicker {
 }
 
 /// ASCII fallback border set (`+ - |`) for terminals that can't be trusted
-/// with Unicode box-drawing glyphs — a serial console, the MiSTer framebuffer,
+/// with Unicode box-drawing glyphs - a serial console, the MiSTer framebuffer,
 /// an old vt. Capable terminals get [`border::ROUNDED`] instead; see
 /// [`choose_border_set`].
 const ASCII_BORDER: border::Set = border::Set {
@@ -741,7 +739,7 @@ const ASCII_BORDER: border::Set = border::Set {
 const MIN_WIDTH: u16 = 64;
 const MIN_HEIGHT: u16 = 18;
 
-/// Pick the border glyphs by terminal capability — the "design in layers,
+/// Pick the border glyphs by terminal capability - the "design in layers,
 /// degrade gracefully" convention. Modern UTF-8 terminals get clean rounded
 /// box-drawing (as lazygit / k9s / htop use); terminals we can't trust with
 /// UTF-8 fall back to [`ASCII_BORDER`]. `RB_TUI_ASCII=1` forces the fallback.
@@ -960,7 +958,7 @@ pub fn run_on(initial_tab: usize, label: &'static str) -> Result<()> {
 /// Tab index of the Backup screen (used by the `menu` alias entry).
 pub const BACKUP_TAB: usize = 0;
 
-/// The New Disk creation wizard: a three-step form (media class → filesystem →
+/// The New Disk creation wizard: a three-step form (media class -> filesystem ->
 /// path/size/name) that creates a blank image through the shared `new` verb
 /// (`crate::cli::verbs::new::run`), so every filesystem funnels through the same
 /// validation and formatter the CLI uses. HFV/HD/CD-ROM caveats mirror `new.rs`.
@@ -979,8 +977,8 @@ enum DiskClass {
 
 /// The media classes the wizard can create end-to-end. The hard-disk and
 /// CD-ROM targets build with their defaults (path + size is enough); their
-/// donor / custom partition options — `--system-disk`, `--boot-sector-donor`,
-/// `--partitions`, EFS inode density — remain CLI-only.
+/// donor / custom partition options - `--system-disk`, `--boot-sector-donor`,
+/// `--partitions`, EFS inode density - remain CLI-only.
 const NEW_CLASSES: &[(&str, DiskClass, &str)] = &[
     (
         "Bootable hard disk",
@@ -1025,7 +1023,7 @@ const HD_PLATFORMS: &[(&str, HdPlatform)] = &[
     ("SGI IRIX (EFS, dvh)", HdPlatform::SgiEfs),
 ];
 
-/// The details form's text fields: path, size, name — plus, for a CD-ROM, an
+/// The details form's text fields: path, size, name - plus, for a CD-ROM, an
 /// optional source folder and the expand-archives toggle. See
 /// [`NewWizard::field_count`].
 const WIZ_FIELDS: usize = 3;
@@ -1108,7 +1106,7 @@ impl NewWizard {
         NEW_CLASSES[self.class_sel.min(NEW_CLASSES.len() - 1)].0
     }
     /// Re-seed the size field with a sensible default for the selected class,
-    /// but only while it still holds another class's default — so a size the
+    /// but only while it still holds another class's default - so a size the
     /// user typed is never clobbered by arrowing through the class list.
     fn seed_size_for_class(&mut self) {
         const DEFAULTS: [&str; 2] = ["32M", "600M"];
@@ -1680,8 +1678,6 @@ impl App {
         }
     }
 
-    /// Esc: unwind one level — cancel a running task, then close a drill-down,
-    /// then quit.
     /// Quit, unless Commander holds staged edits: then its controller asks first, on its tab.
     fn request_quit(&mut self) {
         // Quitting kills the worker threads, so a write in flight would be cut off (LTU-002/003).
@@ -1785,6 +1781,7 @@ impl App {
         }
     }
 
+    /// Esc: unwind one level - cancel a running task, then close a drill-down, then quit.
     fn on_back(&mut self) {
         let here = self.current();
         if self.progress.as_ref().is_some_and(|p| p.tab == here) {
@@ -1814,11 +1811,6 @@ impl App {
     fn cancel_progress(&mut self) {
         // Only the job of the screen the Esc came from stops; another tab's run goes on (LTU-005).
         let here = self.current();
-        if let Some(p) = self.progress.as_ref().filter(|p| p.tab == here) {
-            if let Ok(mut s) = p.shared.lock() {
-                s.cancel = true;
-            }
-        }
         match here {
             TabId::Backup => {
                 if let Some(b) = self.backup.as_mut() {
@@ -2361,7 +2353,6 @@ impl App {
         });
     }
 
-    /// Commander screen keys. Returns `true` when consumed.
     /// Whether the Inspect tab is showing its top-level selectable disk list.
     fn inspect_list_active(&self) -> bool {
         self.current() == TabId::Inspect && !self.inspect.as_ref().is_some_and(|s| s.source_open())
@@ -2849,7 +2840,7 @@ impl App {
         lines
     }
 
-    /// The New Disk wizard: media class → filesystem → path/size/name, drawn as
+    /// The New Disk wizard: media class -> filesystem -> path/size/name, drawn as
     /// a single-pane form that changes with the current step.
     fn draw_newdisk(&self, frame: &mut Frame, area: Rect, w: &NewWizard) {
         let mut lines: Vec<Line> = Vec::new();
@@ -5680,7 +5671,7 @@ mod tests {
         w
     }
 
-    /// The CD-ROM class carries two extra rows — "source folder" and the
+    /// The CD-ROM class carries two extra rows - "source folder" and the
     /// expand-archives toggle. If `field_count` didn't grow with them, Up/Down
     /// would never reach them and Tab from Name would wrap back to Path.
     #[test]
@@ -5693,7 +5684,7 @@ mod tests {
     }
 
     /// Space flips the expand-archives toggle on its own row, and stays an
-    /// ordinary character everywhere else — a volume name may contain one.
+    /// ordinary character everywhere else - a volume name may contain one.
     #[test]
     fn space_toggles_expand_archives_only_on_its_row() {
         let mut app = App::new_on(DEFAULT_TAB);
@@ -5793,8 +5784,8 @@ mod tests {
         );
     }
 
-    /// Every class needs its own sensible default size, and `auto` — which
-    /// only the CD class can act on — must not survive a move to a class that
+    /// Every class needs its own sensible default size, and `auto` - which
+    /// only the CD class can act on - must not survive a move to a class that
     /// would choke on it.
     #[test]
     fn size_default_follows_the_selected_class() {

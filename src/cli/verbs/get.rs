@@ -97,7 +97,7 @@ pub struct GetArgs {
     pub skip_existing: bool,
 
     /// Password for encrypted containers (WinImage IMZ, password-protected
-    /// `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume
+    /// `.zip` disks) or an encrypted filesystem (APFS FileVault - the volume
     /// password or personal recovery key).
     #[arg(long)]
     pub password: Option<String>,
@@ -250,7 +250,7 @@ pub fn run(args: GetArgs) -> Result<()> {
 }
 
 /// Remote single-file extract over an `rb://` reference (Phase 0: one literal
-/// file — globs and recursive-directory pulls need server-side walking and are
+/// file - globs and recursive-directory pulls need server-side walking and are
 /// deferred to a later phase).
 #[cfg(feature = "remote")]
 fn remote_get(

@@ -73,7 +73,7 @@ pub struct NewSgiHddArgs {
 
     /// With `--expand-archives`: unpack each archive into the volume root
     /// rather than a subdirectory named after it, so every archive shares one
-    /// root — the shape IRIX `inst` wants. Overlapping entries are then
+    /// root - the shape IRIX `inst` wants. Overlapping entries are then
     /// expected, so this skips entries that already exist unless `--force`.
     #[arg(long = "flatten-folders", requires = "expand_archives")]
     pub flatten_folders: bool,

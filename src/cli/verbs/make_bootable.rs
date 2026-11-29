@@ -47,7 +47,7 @@ pub fn run(args: MakeBootableArgs) -> Result<()> {
     // Show the starting state so the user sees what was detected.
     let before = assess_bootability(&args.image)?;
     let kind = match before.kind {
-        BootDiskKind::FlatHfs => "flat HFS image (flat HFV — no APM wrapper)",
+        BootDiskKind::FlatHfs => "flat HFS image (flat HFV - no APM wrapper)",
         BootDiskKind::ApmHfs => "full APM disk (Apple_HFS partition)",
     };
     out_stdout(format!(

@@ -227,12 +227,19 @@ pub fn run(args: ConvertArgs) -> Result<()> {
                 "[WARN] {}",
                 q.message.lines().next().unwrap_or_default()
             ));
-            let index = if args.overwrite {
-                1
-            } else {
-                log_stderr("Skipping them; pass --overwrite to replace.");
-                0
+            // By label, so a reordered question can't turn --overwrite into Skip (LWR-027).
+            let want = match args.overwrite {
+                true => "Overwrite",
+                false => {
+                    log_stderr("Skipping them; pass --overwrite to replace.");
+                    "Skip"
+                }
             };
+            let index = q
+                .choices
+                .iter()
+                .position(|c| c.label == want)
+                .ok_or_else(|| anyhow::anyhow!("the conflict question has no {want} answer"))?;
             ctl.apply(ConvertAction::Chose {
                 purpose: q.purpose,
                 index,

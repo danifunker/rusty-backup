@@ -4,7 +4,7 @@
 //! the disk over SCSI.
 //!
 //! Wraps [`crate::fs::mac_scsi_bless::bless_apm_disk`]. Analogous to
-//! `new-x68k-hdd`, but for classic-Mac APM disks. Operates in place and never
+//! `new hd x68k`, but for classic-Mac APM disks. Operates in place and never
 //! moves partition data.
 //!
 //! Note: this makes the disk *readable* by the ROM (driver registration). It
@@ -25,12 +25,12 @@ pub struct MacScsiBlessArgs {
     pub image: PathBuf,
 
     /// Extract the driver from a donor Apple-formatted disk's `Apple_Driver*`
-    /// partition (most faithful — carries that disk's exact boot metadata).
+    /// partition (most faithful - carries that disk's exact boot metadata).
     #[arg(long = "driver-from", value_name = "DONOR", conflicts_with_all = ["driver", "builtin_driver"])]
     pub driver_from: Option<PathBuf>,
 
     /// Use a raw driver image file (advanced; `pmBootCksum` is unknown for an
-    /// arbitrary driver, so it is written as 0 — see `--force-cksum-zero`).
+    /// arbitrary driver, so it is written as 0 - see `--force-cksum-zero`).
     #[arg(long = "driver", value_name = "FILE", conflicts_with_all = ["driver_from", "builtin_driver"])]
     pub driver: Option<PathBuf>,
 

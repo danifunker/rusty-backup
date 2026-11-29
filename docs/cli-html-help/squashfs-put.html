@@ -15,7 +15,7 @@
 <dt><code>&lt;IMAGE&gt;</code></dt>
 <dd>Image reference (`path` or `path@N` for the 1-based partition index)</dd>
 <dt><code>&lt;HOST_FILE&gt;</code></dt>
-<dd>Host file to copy. Required when not using `--zero` or `--boot`. On a filesystem that stores resource forks (HFS / HFS+ / MFS / ProDOS) the fork is picked up from whichever host container carries it — a macOS native fork, a `._name` / `name.rsrc` sidecar beside the file, or a whole-file `.bin` MacBinary / `.hqx` BinHex wrapper, whose data fork is unwrapped so the container is not written verbatim. Finder type/creator ride along unless `--type` / `--creator` say otherwise</dd>
+<dd>Host file to copy. Required when not using `--zero` or `--boot`. On a filesystem that stores resource forks (HFS / HFS+ / MFS / ProDOS) the fork is picked up from whichever host container carries it - a macOS native fork, a `._name` / `name.rsrc` sidecar beside the file, or a whole-file `.bin` MacBinary / `.hqx` BinHex wrapper, whose data fork is unwrapped so the container is not written verbatim. Finder type/creator ride along unless `--type` / `--creator` say otherwise</dd>
 <dt><code>&lt;DST&gt;</code></dt>
 <dd>Destination path inside the filesystem (cp-like positional). A literal `/` in the name is written `\/`; on HFS / HFS+ a `:`-separated path also works (so `/` is plain data)</dd>
 </dl>
@@ -30,9 +30,9 @@
 <dt><code>--boot</code></dt>
 <dd>Write the 1024-byte boot-block region of the image verbatim. HFS-only today</dd>
 <dt><code>--boot-from</code></dt>
-<dd>Copy the 1024-byte boot-block region from a donor disk that already boots (`path` or `path@N`), instead of from a raw file. The donor's classic-HFS volume is auto-located (flat `.hfv`/`.dsk` at byte 0, or an `Apple_HFS` partition) and its `'LK'` signature validated. The region is written to the *target partition's* first sector, so this works on a flat HFV and on the HFS partition of a full (APM) disk alike — target the HFS partition with `IMG@N` (the DDR / partition map / drivers ahead of it are never touched). Use it to make a bare HFS volume (e.g. an edited infinite-mac disk) bootable. HFS-only today</dd>
+<dd>Copy the 1024-byte boot-block region from a donor disk that already boots (`path` or `path@N`), instead of from a raw file. The donor's classic-HFS volume is auto-located (flat `.hfv`/`.dsk` at byte 0, or an `Apple_HFS` partition) and its `'LK'` signature validated. The region is written to the *target partition's* first sector, so this works on a flat HFV and on the HFS partition of a full (APM) disk alike - target the HFS partition with `IMG@N` (the DDR / partition map / drivers ahead of it are never touched). Use it to make a bare HFS volume (e.g. an edited infinite-mac disk) bootable. HFS-only today</dd>
 <dt><code>--type</code></dt>
-<dd>4-character type code (HFS / HFS+ / ProDOS). Falls back to `[put] type` from the config file, then — on HFS / HFS+ / MFS — to the file extension (same list as the GUI's type/creator picker), and finally to `BINA` for names the list doesn't recognize</dd>
+<dd>4-character type code (HFS / HFS+ / ProDOS). Falls back to `[put] type` from the config file, then - on HFS / HFS+ / MFS - to the file extension (same list as the GUI's type/creator picker), and finally to `BINA` for names the list doesn't recognize</dd>
 <dt><code>--creator</code></dt>
 <dd>4-character creator code (HFS / HFS+ only). Falls back to `[put] creator` from the config file, then to the file extension, and finally to `????`</dd>
 <dt><code>--force</code></dt>
@@ -46,11 +46,11 @@
 <dt><code>--gid</code></dt>
 <dd>Owning GID for the new file. Unix filesystems only. Same precedence as `--uid`</dd>
 <dt><code>--print-offset</code></dt>
-<dd>After writing the file, also print the same JSON envelope `locate` would have produced — absolute byte offset, length, fragmented flag. One-shot for build scripts that need to patch disk offsets immediately after placing a payload. HFS-only, matches the locate verb's scope; ignored (with a warning) for the `--zero` and `--boot` shapes since there's no host file to describe</dd>
+<dd>After writing the file, also print the same JSON envelope `locate` would have produced - absolute byte offset, length, fragmented flag. One-shot for build scripts that need to patch disk offsets immediately after placing a payload. HFS-only, matches the locate verb's scope. `--boot` places no file, so prints nothing</dd>
 <dt><code>--fs-type</code></dt>
 <dd>Force a specific filesystem dispatch. The main use is `cpm:&lt;preset&gt;` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8&quot; with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch</dd>
 <dt><code>--carve-full</code></dt>
-<dd>Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga &quot;NDOS&quot; disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem</dd>
+<dd>Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga &quot;NDOS&quot; disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem</dd>
 <dt><code>--size</code></dt>
 <dd>Ceiling on the rebuilt image, e.g. `512M`. `fit` accepts whatever the rebuild produces. Omitted, the container decides: a bare `.squashfs` grows freely, a partition-hosted image may not outgrow its partition</dd>
 <dt><code>--grow</code></dt>

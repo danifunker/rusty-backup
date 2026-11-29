@@ -429,7 +429,6 @@ impl OpticalState {
         self.output = text;
     }
 
-    /// Press Start: the CHD options first, then the controller's own refusal.
     /// Give the open image to the Convert tab, where a disc's format changes.
     fn hand_to_convert(&mut self) {
         match self.ctl.convert_source() {
@@ -441,6 +440,7 @@ impl OpticalState {
         }
     }
 
+    /// Press Start: the CHD options first, then the controller's own refusal.
     pub(super) fn start(&mut self) {
         self.note = None;
         if self.ctl.task() == Task::Convert {

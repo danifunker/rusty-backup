@@ -46,7 +46,7 @@ pub struct NewMacCdromArgs {
     /// With `--from-dir`: unpack archives found in the tree into a directory
     /// named after each, instead of copying them in verbatim. Classic Mac
     /// archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks
-    /// and their Finder type/creator intact — a disc the target Mac can run
+    /// and their Finder type/creator intact - a disc the target Mac can run
     /// straight off, rather than one it has to unstuff first. Tar archives are
     /// unpacked too. `--size auto` measures what they unpack to.
     #[arg(long = "expand-archives", requires = "from_dir")]

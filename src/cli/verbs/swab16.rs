@@ -118,7 +118,7 @@ pub fn run(args: Swab16Args) -> Result<()> {
     ));
     if before == after && before != UNRECOGNIZED {
         log_stderr(
-            "note: the same table type was detected both before and after — this image may \
+            "note: the same table type was detected both before and after - this image may \
              read correctly in either orientation",
         );
     }

@@ -55,7 +55,7 @@ pub struct FsckArgs {
 
     /// Output format. `text` (default) emits the human-readable report;
     /// `json` / `yaml` emit a status-wrapped envelope mirroring the
-    /// other read-only verbs. `csv` / `tsv` are rejected — the report
+    /// other read-only verbs. `csv` / `tsv` are rejected - the report
     /// is nested.
     #[arg(long, default_value_t = OutputFormat::Text, value_enum)]
     pub format: OutputFormat,
@@ -447,7 +447,7 @@ fn alto_check(disk: alto::Disk, image: &ImageRef, format: OutputFormat) -> Resul
 
 /// `fsck --repair` on an Alto BFS/TFS pack. Repair rebuilds the volume and
 /// writes it back as a PARC Disk Image, so it is only allowed in place for a
-/// `.pdi` input — any other container would have its format silently changed.
+/// `.pdi` input - any other container would have its format silently changed.
 fn alto_repair(
     disk: alto::Disk,
     is_pdi: bool,

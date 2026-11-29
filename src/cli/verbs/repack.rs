@@ -65,7 +65,7 @@ pub fn run(args: RepackArgs) -> Result<()> {
     let (mut rw_file, _, commit) =
         resolve_partition_rw(&args.image.path, args.image.partition.clone())?;
     let mut log_cb = |s: &str| log_stderr(format!("  {s}"));
-    let summary = crate::model::repack_runner::repack_human68k(
+    crate::model::repack_runner::repack_human68k(
         ro_file,
         ctx.offset,
         ctx.size,
@@ -76,6 +76,5 @@ pub fn run(args: RepackArgs) -> Result<()> {
     )?;
     drop(rw_file);
     commit.commit()?;
-    log_stderr(summary);
     Ok(())
 }

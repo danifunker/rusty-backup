@@ -156,7 +156,7 @@ fn new_cli_status(total: u64) -> physical_write_runner::PhysicalWriteStatus {
     }
 }
 
-/// Parse `--partition`: the same forms the `IMG@…` suffix accepts.
+/// Parse `--partition`: the same forms the `IMG@...` suffix accepts.
 fn parse_partition_selector(s: &str) -> Result<crate::cli::img_at::PartSelector, String> {
     crate::cli::img_at::ImageRef::parse(&format!("x@{s}"))
         .map_err(|e| e.to_string())?

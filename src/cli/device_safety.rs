@@ -28,9 +28,7 @@ use crate::cli::logging::log_stderr;
 use crate::device::{enumerate_devices, DiskDevice};
 use disk_core::display::format_size;
 
-/// True if `path` looks like a raw block-device path (per the OS
-/// conventions documented in `docs/cli-todo.md` §"Device-write safety").
-/// False for mount points and ordinary files.
+/// True if `path` names a raw block device by its OS's naming; false for mount points and files.
 pub fn looks_like_device_path(path: &Path) -> bool {
     crate::os::looks_like_device_path(path)
 }
@@ -86,7 +84,7 @@ pub fn parent_device_path(path: &Path) -> Option<std::path::PathBuf> {
 pub struct PreflightOk {
     /// The matched `DiskDevice` from `crate::device::enumerate_devices()`.
     /// `None` when the device path exists but isn't in the enumeration
-    /// (rare — happens for kernel devices the OS layer doesn't surface).
+    /// (rare - happens for kernel devices the OS layer doesn't surface).
     pub device: Option<DiskDevice>,
 }
 
@@ -185,7 +183,7 @@ pub fn preflight(device_path: &Path, allow_system_disk: bool) -> Result<Prefligh
 
 /// Print the standard safety summary to stderr. `image_size` is bytes
 /// from the source. `target_label` is the call-site description ("write
-/// target", "restore target", …) used in the header line.
+/// target", "restore target", ...) used in the header line.
 pub fn print_safety_summary(
     target_label: &str,
     source_display: &str,
@@ -193,7 +191,7 @@ pub fn print_safety_summary(
     image_size: u64,
     device: Option<&DiskDevice>,
 ) {
-    log_stderr(format!("=== rb-cli {target_label} — safety summary ==="));
+    log_stderr(format!("=== rb-cli {target_label} - safety summary ==="));
     log_stderr(format!("  source:   {source_display}"));
     log_stderr(format!(
         "  size:     {} ({} bytes)",
@@ -225,14 +223,14 @@ pub fn print_safety_summary(
             }
         }
         None => {
-            log_stderr("  (device not in os enumeration — caller must verify)");
+            log_stderr("  (device not in os enumeration - caller must verify)");
         }
     }
     log_stderr("======================================");
 }
 
 /// Does this path look like an existing mount point? Cheap heuristic
-/// only used to produce a friendlier error message — when in doubt we
+/// only used to produce a friendlier error message - when in doubt we
 /// fall through to the generic "not a device path" branch.
 fn is_mount_point(path: &Path) -> bool {
     // Quick paths everybody knows.

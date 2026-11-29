@@ -39,7 +39,7 @@ pub struct DuArgs {
     /// Report subdirectory totals down to this many levels below each PATH
     /// (like `du --max-depth`). `0` (default) prints only the totals for the
     /// path itself; `1` adds its immediate children, and so on. The full
-    /// subtree is always summed regardless — depth only controls how much
+    /// subtree is always summed regardless - depth only controls how much
     /// detail is printed.
     #[arg(long, default_value_t = 0)]
     pub depth: u32,

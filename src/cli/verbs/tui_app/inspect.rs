@@ -1098,6 +1098,19 @@ impl InspectState {
                 Some(path) => self.convert = Some(path),
                 None => self.note = Some("Convert takes an image file.".into()),
             },
+            // A tool that applies but is busy says so, not that it doesn't apply (LTS-018).
+            KeyCode::Char('x') if self.wizard.is_running() => {
+                self.note = Some("Resize Image is already running.".into())
+            }
+            KeyCode::Char('s') if self.resize.is_running() => {
+                self.note = Some("A resize is already running.".into())
+            }
+            KeyCode::Char('w') if self.ctl.swabbing() => {
+                self.note = Some("The byte-order swap is already running.".into())
+            }
+            KeyCode::Char('u') if self.ctl.remote_backup_running() => {
+                self.note = Some("The remote backup is already running.".into())
+            }
             // A tool that does not apply here says so rather than reaching the disk list's keys.
             KeyCode::Char(c) if "rexBwiuRtas".contains(c) => {
                 self.note = Some("That tool does not apply to this source.".into())

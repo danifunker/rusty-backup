@@ -39,7 +39,7 @@ pub struct LocateArgs {
 
     /// Path inside the filesystem. `/` is the separator; a literal `/` in a
     /// name is written `\/`. You may instead use `:` as the separator (the
-    /// native classic-Mac convention), in which case `/` is plain data —
+    /// native classic-Mac convention), in which case `/` is plain data -
     /// e.g. `:System Folder:Oxyd b/w`.
     pub path: String,
 
@@ -139,7 +139,7 @@ pub fn locate_payload(image: &ImageRef, path: &str) -> Result<LocatePayload> {
 }
 
 /// Emit a locate payload in the requested format. Text form prints the
-/// same JSON envelope (compact) — we deliberately don't expose a TSV /
+/// same JSON envelope (compact) - we deliberately don't expose a TSV /
 /// CSV shape, because every downstream consumer we care about is a
 /// script that wants structured data.
 pub fn emit_locate(format: OutputFormat, payload: &LocatePayload) -> Result<()> {

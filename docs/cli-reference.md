@@ -55,7 +55,7 @@ characters verbatim.
 
 ### `api`
 
-Unstable scratch namespace for low-level operations. Kept as a deprecated alias for the flat verbs above; grammar inside `api` is expected to churn — do not depend on it from durable scripts
+Unstable scratch namespace for low-level operations. Kept as a deprecated alias for the flat verbs above; grammar inside `api` is expected to churn - do not depend on it from durable scripts
 
 ```
 Usage: api <COMMAND>
@@ -341,8 +341,8 @@ Usage: backup [OPTIONS] <SOURCE> <DEST>
 - `--format` — Output format. Defaults to `chd`, or the `[backup] format` value from the config file when set
 - `--checksum` — Checksum to record per file. Defaults to `sha256`, or the `[backup] checksum` value from the config file when set
 - `--sector-by-sector` — Skip filesystem-aware compaction; copy every sector verbatim
-- `--defrag` — Defragment FAT partitions: relocate each file's clusters contiguously (boot files first) before imaging. Same output size as ordinary compaction — the restored disk is just defragmented. Non-FAT filesystems are unaffected. (The desktop sibling of cb-dos `/DEFRAG`.)
-- `--partitions` — Per-partition filter — comma-separated selectors to include, in any of the `IMG@…` forms: `1,3` (the `idx` column of `inspect`), `s6,s7` (the table's own slots) or `DH0,DH1`. Default is "all partitions"
+- `--defrag` — Defragment FAT partitions: relocate each file's clusters contiguously (boot files first) before imaging. Same output size as ordinary compaction - the restored disk is just defragmented. Non-FAT filesystems are unaffected. (The desktop sibling of cb-dos `/DEFRAG`.)
+- `--partitions` — Per-partition filter - comma-separated selectors to include, in any of the `IMG@...` forms: `1,3` (the `idx` column of `inspect`), `s6,s7` (the table's own slots) or `DH0,DH1`. Default is "all partitions"
 - `--split-size` — Split the output after this many MiB. Raw (`--format raw`) only: a `.chd` is a single self-contained container and refuses to be split, and the compressed codecs currently ignore this
 - `--keep-swap` — Image swap/page files verbatim instead of excluding them. By default a FAT volume's swap/page files (`386SPART.PAR`, `WIN386.SWP`, `PAGEFILE.SYS`, `HIBERFIL.SYS`, `SWAPPER.DAT`) are kept full-size but their content is zeroed (they reinitialize on boot), which the codec crushes; `--keep-swap` images them as-is. (The desktop sibling of cb-dos `/KEEPSWAP`.)
 - `--overwrite` — Write over a backup of the same name already in the destination: its old files are removed first, so none of them mix into the new backup
@@ -531,7 +531,7 @@ Usage: chmeta [OPTIONS] <IMAGE> <PATH>
 
 ### `chmod`
 
-Change POSIX permission bits on an entry inside an image. Works on every filesystem that stores a Unix mode — ext, EFS, UFS, Minix, JFS, XFS, SquashFS, and HFS+ (its `HFSPlusBSDInfo`, which is how OS X carries permissions)
+Change POSIX permission bits on an entry inside an image. Works on every filesystem that stores a Unix mode - ext, EFS, UFS, Minix, JFS, XFS, SquashFS, and HFS+ (its `HFSPlusBSDInfo`, which is how OS X carries permissions)
 
 ```
 Usage: chmod <IMAGE> <PATH> <MODE>
@@ -663,16 +663,16 @@ Usage: cp [OPTIONS] <SRC_IMAGE> <SRC> <DST_IMAGE> <DST>
 - `--case-sensitive` — Match the source case-sensitively regardless of its native rule
 - `--names` — Policy for source names the destination filesystem rejects (too long / illegal characters). Default: truncate
 - `--attrs` — Whether to carry FS-specific attributes (type/creator, Unix perms, DOS attribute bits, Amiga bits). Default: preserve
-- `--flatten` — Collapse a source tree into the destination directory when the destination filesystem has no subdirectories (CP/M, DFS, CBM, …)
+- `--flatten` — Collapse a source tree into the destination directory when the destination filesystem has no subdirectories (CP/M, DFS, CBM, ...)
 - `--parents` — Auto-create missing destination parent directories
-- `--password` — Password for an encrypted source container (WinImage IMZ) or an encrypted source filesystem (APFS FileVault — the volume password or personal recovery key)
+- `--password` — Password for an encrypted source container (WinImage IMZ) or an encrypted source filesystem (APFS FileVault - the volume password or personal recovery key)
 - `--src-fs-type` — Force a specific filesystem dispatch for the SOURCE (e.g. `cpm:amstrad_data`). See `get --fs-type`
 - `--dst-fs-type` — Force a specific filesystem dispatch for the DESTINATION
 - `--carve-full` — Scan the entire source image for recoverable text in the synthetic carve view (NDOS disks). Source-side only
 
 ### `du`
 
-Recursive both-fork (data + resource) disk usage of paths inside a filesystem. Unlike `ls`, which reports data-fork sizes only, `du` counts the resource fork too — essential for classic-Mac apps whose code lives in a resource fork over a 0-byte data fork
+Recursive both-fork (data + resource) disk usage of paths inside a filesystem. Unlike `ls`, which reports data-fork sizes only, `du` counts the resource fork too - essential for classic-Mac apps whose code lives in a resource fork over a 0-byte data fork
 
 ```
 Usage: du [OPTIONS] <IMAGE> [PATH]...
@@ -685,13 +685,13 @@ Usage: du [OPTIONS] <IMAGE> [PATH]...
 
 **Options**
 
-- `--depth` — Report subdirectory totals down to this many levels below each PATH (like `du --max-depth`). `0` (default) prints only the totals for the path itself; `1` adds its immediate children, and so on. The full subtree is always summed regardless — depth only controls how much detail is printed
+- `--depth` — Report subdirectory totals down to this many levels below each PATH (like `du --max-depth`). `0` (default) prints only the totals for the path itself; `1` adds its immediate children, and so on. The full subtree is always summed regardless - depth only controls how much detail is printed
 - `--json` — Emit machine-readable JSON. Shorthand for `--format json`
 - `--format` — Output format
 - `--password` — Password for encrypted containers / filesystems (see `ls`)
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `edit`
 
@@ -713,9 +713,9 @@ Usage: edit [OPTIONS] <IMAGE> <PATH>
 - `--force-substitute` — Write a best-effort replacement for characters the file's encoding cannot represent, instead of refusing
 - `--line-endings` — Write the file with these line endings instead of the ones it has
 - `--no-edit` — Convert without opening an editor
-- `--force-binary` — Edit the file as text even if it looks binary. Almost never what you want — a round trip through an editor will not preserve arbitrary bytes
+- `--force-binary` — Edit the file as text even if it looks binary. Almost never what you want - a round trip through an editor will not preserve arbitrary bytes
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `expand`
 
@@ -756,7 +756,7 @@ Usage: export [OPTIONS] <IMAGE> <OUT>
 - `--password` — Password for encrypted containers or an encrypted filesystem (APFS FileVault)
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `floppy`
 
@@ -776,7 +776,7 @@ Usage: convert [OPTIONS] <INPUT> <OUTPUT>
 
 **Arguments**
 
-- `<INPUT>` — Source floppy image (.xdf, .hdm, .dim, .d88) — or a directory of floppy images when paired with `--to`
+- `<INPUT>` — Source floppy image (.xdf, .hdm, .dim, .d88) - or a directory of floppy images when paired with `--to`
 - `<OUTPUT>` — Destination path. For a file input the target format is taken from the extension; for a directory input pass a directory here and use `--to <fmt>` to pick the output format
 
 **Options**
@@ -815,9 +815,9 @@ Usage: fsck [OPTIONS] <IMAGE>
 - `--repair` — Auto-repair detected issues without prompting
 - `--discard-log` — XFS only, with `--repair`: throw away a log that cannot be replayed (`xfs_repair -L`) before repairing. The changes the log holds are lost
 - `--prompt-timeout` — Accepted so older scripts still run; `--repair` asks nothing, so it has no effect
-- `--format` — Output format. `text` (default) emits the human-readable report; `json` / `yaml` emit a status-wrapped envelope mirroring the other read-only verbs. `csv` / `tsv` are rejected — the report is nested
+- `--format` — Output format. `text` (default) emits the human-readable report; `json` / `yaml` emit a status-wrapped envelope mirroring the other read-only verbs. `csv` / `tsv` are rejected - the report is nested
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `get`
 
@@ -842,12 +842,12 @@ Usage: get [OPTIONS] <IMAGE> <SRC> <DST>
 - `--case-sensitive` — Match case-sensitively regardless of the target's native rule
 - `--force` — Overwrite existing host files. Mutually exclusive with `--skip-existing`
 - `--skip-existing` — Skip silently when a host file already exists. Mutually exclusive with `--force`. Without either flag, an existing destination is a hard error
-- `--password` — Password for encrypted containers (WinImage IMZ, password-protected `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume password or personal recovery key)
+- `--password` — Password for encrypted containers (WinImage IMZ, password-protected `.zip` disks) or an encrypted filesystem (APFS FileVault - the volume password or personal recovery key)
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open (e.g. `--inside backup.img`). Matched by exact name, then case- insensitively, then by basename. Ignored for non-zip sources
 - `--deleted` — Make deleted entries the filesystem can still read addressable as `NAME [deleted]` (QNX 2; see `ls --deleted`)
 - `--rs-to-lf` — Convert text files' RS (0x1E) line separators to LF (QNX 2). Files that do not look like RS-separated text are extracted unchanged
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `get-binhex`
 
@@ -865,7 +865,7 @@ Usage: get-binhex [OPTIONS] <IMAGE> <SRC> <DST>
 
 **Options**
 
-- `--password` — Password for encrypted containers (WinImage IMZ) or an encrypted filesystem (APFS FileVault — the volume password or recovery key)
+- `--password` — Password for encrypted containers (WinImage IMZ) or an encrypted filesystem (APFS FileVault - the volume password or recovery key)
 - `--overwrite` — Replace the output file if it already exists
 - `-L` / `--literal` — Accepted for consistency with `ls`/`get`/`rm`; `get-binhex` always treats the source as an exact literal path (it never globs), so glob metacharacters in a name are addressed verbatim with or without it. A literal `/` in a name is written `\/` (or use a `:`-separated path on HFS / HFS+)
 
@@ -887,7 +887,7 @@ Usage: grow --add <ADD> <IMAGE>
 
 ### `import`
 
-Copy a host directory tree INTO a filesystem in an image — the bulk counterpart to `put`, with no tarball needed. `--expand-archives` unpacks tar archives found in the tree instead of copying them in whole
+Copy a host directory tree INTO a filesystem in an image - the bulk counterpart to `put`, with no tarball needed. `--expand-archives` unpacks tar archives found in the tree instead of copying them in whole
 
 ```
 Usage: import [OPTIONS] <IMAGE> <DIR> [DEST]
@@ -896,7 +896,7 @@ Usage: import [OPTIONS] <IMAGE> <DIR> [DEST]
 **Arguments**
 
 - `<IMAGE>` — Image reference (`path` or `path@N` for the 1-based partition index)
-- `<DIR>` — Host directory whose contents are copied in. The directory itself is not created inside the image — its *contents* land under DEST
+- `<DIR>` — Host directory whose contents are copied in. The directory itself is not created inside the image - its *contents* land under DEST
 - `<DEST>` — Destination directory inside the filesystem. Defaults to the root
 
 **Options**
@@ -912,7 +912,7 @@ Usage: import [OPTIONS] <IMAGE> <DIR> [DEST]
 - `--exclude-appledouble` — Leave macOS `._*` sidecars out entirely: neither copied as files nor taken as a file's resource fork. For a folder that only has them because it came off a modern Mac
 - `--line-endings` — Convert text files' line endings as they go in: keep (default), unix (CRLF to LF), mac (to CR) or dos (LF to CRLF). Binary files and archives copied as files are left as they are
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `inspect`
 
@@ -924,7 +924,7 @@ Usage: inspect [OPTIONS] <IMAGE>
 
 **Arguments**
 
-- `<IMAGE>` — Image path or `rb://host:port/path`. `inspect` always reads the whole disk — there is no `@N` form. For per-partition detail use `show fs-info IMG@N`
+- `<IMAGE>` — Image path or `rb://host:port/path`. `inspect` always reads the whole disk - there is no `@N` form. For per-partition detail use `show fs-info IMG@N`
 
 **Options**
 
@@ -932,9 +932,9 @@ Usage: inspect [OPTIONS] <IMAGE>
 - `--password` — Password for encrypted containers (currently: WinImage IMZ, and password-protected `.zip` disks)
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open (e.g. `--inside backup.img`). Matched by exact name, then case- insensitively, then by basename. Ignored for non-zip sources
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 - `--expect-fs` — Assert the disk carries this filesystem, e.g. `--expect-fs "DOS 3.3"`. Exits non-zero when no partition matches. Case, spacing and punctuation are ignored; the comparison is exact after that, so `FAT` does not satisfy `exFAT`
-- `--expect-layout` — Assert the disk's shape: `superfloppy` (a filesystem at sector 0, no table), `partitioned` (any table), or a scheme by name — `mbr`, `gpt`, `apm`, `rdb`, `sgi`, `sun`, `ahdi`, `x68k`, `dsd`, `none`. An unrecognised word is a usage error, not a failed assertion
+- `--expect-layout` — Assert the disk's shape: `superfloppy` (a filesystem at sector 0, no table), `partitioned` (any table), or a scheme by name - `mbr`, `gpt`, `apm`, `rdb`, `sgi`, `sun`, `ahdi`, `x68k`, `dsd`, `none`. An unrecognised word is a usage error, not a failed assertion
 
 ### `install-completions`
 
@@ -962,7 +962,7 @@ Usage: locate [OPTIONS] <IMAGE> <PATH>
 **Arguments**
 
 - `<IMAGE>` — Image reference (`path` or `path@N` for the 1-based partition index)
-- `<PATH>` — Path inside the filesystem. `/` is the separator; a literal `/` in a name is written `\/`. You may instead use `:` as the separator (the native classic-Mac convention), in which case `/` is plain data — e.g. `:System Folder:Oxyd b/w`
+- `<PATH>` — Path inside the filesystem. `/` is the separator; a literal `/` in a name is written `\/`. You may instead use `:` as the separator (the native classic-Mac convention), in which case `/` is plain data - e.g. `:System Folder:Oxyd b/w`
 
 **Options**
 
@@ -991,15 +991,15 @@ Usage: ls [OPTIONS] <IMAGE> [PATH]
 - `-o` / `--owner` — Show each entry's Unix permissions and owner. On a Linux/Unix image the owner ids are resolved to names via the image's own `/etc/passwd` and `/etc/group` (falling back to the raw numbers where there's no entry)
 - `-t` / `--time` — Show each entry's modification date, as the filesystem displays it
 - `--deleted` — Also list deleted entries the filesystem can still read (QNX 2). They are named `NAME [deleted]` and can be extracted with `get --deleted`
-- `--password` — Password for encrypted containers (WinImage IMZ, password-protected `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume password or personal recovery key)
+- `--password` — Password for encrypted containers (WinImage IMZ, password-protected `.zip` disks) or an encrypted filesystem (APFS FileVault - the volume password or personal recovery key)
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open (e.g. `--inside backup.img`). Matched by exact name, then case- insensitively, then by basename. Ignored for non-zip sources
 - `--format` — Output format. `ls` is flat-tabular, so csv and tsv are in scope alongside json and yaml
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `mac-scsi-bless`
 
-Install an Apple SCSI driver + Driver Descriptor Record into an APM disk so a classic-Mac ROM (e.g. Quadra 800) registers it over SCSI. Operates in place; partition data is never moved. (This registers the driver so the ROM can read the disk — it does not change HFS boot-block behavior.)
+Install an Apple SCSI driver + Driver Descriptor Record into an APM disk so a classic-Mac ROM (e.g. Quadra 800) registers it over SCSI. Operates in place; partition data is never moved. (This registers the driver so the ROM can read the disk - it does not change HFS boot-block behavior.)
 
 ```
 Usage: mac-scsi-bless [OPTIONS] <IMAGE>
@@ -1011,8 +1011,8 @@ Usage: mac-scsi-bless [OPTIONS] <IMAGE>
 
 **Options**
 
-- `--driver-from` — Extract the driver from a donor Apple-formatted disk's `Apple_Driver*` partition (most faithful — carries that disk's exact boot metadata)
-- `--driver` — Use a raw driver image file (advanced; `pmBootCksum` is unknown for an arbitrary driver, so it is written as 0 — see `--force-cksum-zero`)
+- `--driver-from` — Extract the driver from a donor Apple-formatted disk's `Apple_Driver*` partition (most faithful - carries that disk's exact boot metadata)
+- `--driver` — Use a raw driver image file (advanced; `pmBootCksum` is unknown for an arbitrary driver, so it is written as 0 - see `--force-cksum-zero`)
 - `--builtin-driver` — Use the bundled known-good Apple SCSI driver (this is the default when no driver source is given)
 - `--force-cksum-zero` — Force `pmBootCksum = 0`. Some ROMs skip checksum verification then
 
@@ -1078,7 +1078,7 @@ Usage: mv [OPTIONS] <IMAGE> <SRC> <DST>
 
 - `-L` / `--literal` — Accepted for consistency with `ls`/`get`/`rm`; `mv` always treats both paths as exact literal paths (it never globs)
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `new`
 
@@ -1206,7 +1206,7 @@ Usage: gpt [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 
 ### `new hd mbr`
 
-MBR (DOS / PC) disk with partitions you size and type yourself. The partitions come out empty — fill them with `write --partition N` or format them with `reformat`
+MBR (DOS / PC) disk with partitions you size and type yourself. The partitions come out empty - fill them with `write --partition N` or format them with `reformat`
 
 ```
 Usage: mbr [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
@@ -1337,7 +1337,7 @@ Usage: sgi-efs [OPTIONS] <IMAGE>
 - `--expand-archives` — With `--from-dir`: unpack tar and ZIP archives found in the tree into a directory named after each, instead of copying them in verbatim. Detected by content, so IRIX `.tardist` files count
 - `--expand-gunzip` — With `--from-dir`: strip the gzip layer off `.gz` files (a `.tgz` lands as `.tar`). With `--expand-archives` too, tarballs unpack fully and this takes the other `.gz` files
 - `--expand-images` — With `--from-dir`: copy the files out of disk images (`.dsk`, `.img`, DiskCopy, `.dmg`, `.hfv`, ...) into a folder named after each, forks included, instead of the image
-- `--flatten-folders` — With `--expand-archives`: unpack each archive into the volume root rather than a subdirectory named after it, so every archive shares one root — the shape IRIX `inst` wants. Overlapping entries are then expected, so this skips entries that already exist unless `--force`
+- `--flatten-folders` — With `--expand-archives`: unpack each archive into the volume root rather than a subdirectory named after it, so every archive shares one root - the shape IRIX `inst` wants. Overlapping entries are then expected, so this skips entries that already exist unless `--force`
 - `--force` — With `--from-dir`: overwrite entries that already exist rather than skipping them
 - `--no-permissions` — With `--from-dir`: ignore the host's Unix mode and ownership
 - `--include-appledouble` — With `--from-dir`: import macOS AppleDouble sidecars (`._*`) too
@@ -1413,12 +1413,12 @@ Usage: x68k [OPTIONS] <IMAGE>
 **Options**
 
 - `--overwrite` — Replace the image if it already exists
-- `--size` — Disk size, accepting plain bytes or `K`/`KiB`/`M`/`MiB`/`G`/`GiB` suffixes (e.g. `8M`, `16M`). Defaults to `16M` — large enough for a full Human68k system clone plus room for user files
+- `--size` — Disk size, accepting plain bytes or `K`/`KiB`/`M`/`MiB`/`G`/`GiB` suffixes (e.g. `8M`, `16M`). Defaults to `16M` - large enough for a full Human68k system clone plus room for user files
 - `--variant` — Sharp HDD controller convention to emit
 - `--stub` — Which byte-0 IPL stub to write. `print` (default) renders a status banner via IOCS; `halt` is the bare minimum 2-byte halt loop
-- `--partitions` — Number of Human68k partitions to carve out (1-8). The disk's data area is split equally; partition 1 (slot 0) is the one that gets `--system-disk` files and the optional `--boot-sector-donor` overlay. Other partitions are formatted blank FAT12/16. Defaults to 1 — multi-partition only matters when you want separate volumes for system / games / scratch on the same HDD
+- `--partitions` — Number of Human68k partitions to carve out (1-8). The disk's data area is split equally; partition 1 (slot 0) is the one that gets `--system-disk` files and the optional `--boot-sector-donor` overlay. Other partitions are formatted blank FAT12/16. Defaults to 1 - multi-partition only matters when you want separate volumes for system / games / scratch on the same HDD
 - `--system-disk` — Optional donor Human68k system floppy (flat `.img` or `.dim` / `.D88` / `.xdf` / `.hdm` container). When present, the builder recursively clones every file and subdirectory from the donor into the output partition. Without this flag, three seed text files (`HELLO.TXT`, `MISTER.TXT`, `README.TXT`) are written for engine validation
-- `--boot-sector-donor` — Optional donor *real* Sharp X68000 SCSI HDD whose Human68k partition boot sector (Sharp IPL Copyright 1990 SHARP) we'll extract and overlay onto the output partition. Eliminates the post-build `SWITCH.X /HD` step — the HDD self-boots straight to `C:>` on every power-on
+- `--boot-sector-donor` — Optional donor *real* Sharp X68000 SCSI HDD whose Human68k partition boot sector (Sharp IPL Copyright 1990 SHARP) we'll extract and overlay onto the output partition. Eliminates the post-build `SWITCH.X /HD` step - the HDD self-boots straight to `C:>` on every power-on
 - `--builtin-boot-sector` — Use the **in-tree Hero Soft V1.10 boot sector** (1024 bytes, SHA1 `3e88955020de2191441e5829ee5a6e95890a3212`) instead of requiring `--boot-sector-donor PATH`. SCSI only
 
 ### `new hd x68k-table`
@@ -1444,7 +1444,7 @@ Usage: x68k-table [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 
 ### `new volume`
 
-Blank bare single volume of arbitrary size (a "superfloppy"): the larger filesystems (NTFS, ext, HFS+, EFS, AFFS, …). No partition table
+Blank bare single volume of arbitrary size (a "superfloppy"): the larger filesystems (NTFS, ext, HFS+, EFS, AFFS, ...). No partition table
 
 ```
 Usage: volume [OPTIONS] <FS> <IMAGE>
@@ -1471,7 +1471,7 @@ Usage: volume [OPTIONS] <FS> <IMAGE>
 - `--inodes` — EFS only: approximate total inode count. Mutually exclusive with `--bytes-per-inode`
 - `--bytes-per-inode` — EFS and UFS: inode density in bytes per inode (smaller = more inodes). UFS defaults to one inode per 4 fragments, as `newfs -i` does
 - `--cluster-size` — NTFS only: cluster (allocation unit) size, e.g. `4K`, `64K`. Auto when unset
-- `--sector-size` — NTFS only: bytes per sector — 512, 1024, 2048 or 4096. Defaults to 512
+- `--sector-size` — NTFS only: bytes per sector - 512, 1024, 2048 or 4096. Defaults to 512
 - `--ntfs-version` — NTFS only: on-disk version. `1.2` (alias `nt4`) mounts on Windows NT 3.5 / 3.51 / 4.0 and every later Windows; `3.1` (alias `xp`, the default) needs Windows XP or later
 
 ### `optical`
@@ -1492,7 +1492,7 @@ Usage: boot <COMMAND>
 
 ### `optical boot extract`
 
-Extract a boot image to a file — then inspect or edit it with the disk-image verbs, and put it back with `optical boot replace`
+Extract a boot image to a file - then inspect or edit it with the disk-image verbs, and put it back with `optical boot replace`
 
 ```
 Usage: extract [OPTIONS] --to <TO> <SOURCE>
@@ -1500,7 +1500,7 @@ Usage: extract [OPTIONS] --to <TO> <SOURCE>
 
 **Arguments**
 
-- `<SOURCE>` — Bootable optical disc image (.iso, …)
+- `<SOURCE>` — Bootable optical disc image (.iso, ...)
 
 **Options**
 
@@ -1518,7 +1518,7 @@ Usage: replace [OPTIONS] --from <FROM> <SOURCE>
 
 **Arguments**
 
-- `<SOURCE>` — Bootable optical image to edit — raw `.iso` only
+- `<SOURCE>` — Bootable optical image to edit - raw `.iso` only
 
 **Options**
 
@@ -1543,7 +1543,7 @@ Usage: browse [OPTIONS] <SOURCE>
 - `--format` — Output format. `text` (default) prints the human file tree unchanged; `json` / `yaml` emit a machine-readable, deterministically path-sorted listing
 - `--hash` — Per-file content hash to attach to each file entry. Structured output only (`--format json`). Currently only `sha256`
 - `--filesystem` — Which filesystem to browse on a hybrid Mac/PC disc. `auto` (default) opens the primary (ISO 9660); `hfs` opens the Apple HFS side; `iso` forces the ISO 9660 tree; `lif` / `prep` open an HP LIF or PowerPC PReP boot area. See `optical info` to see what a disc carries
-- `--filesystem-index` — Which filesystem to open when a disc carries more than one of the same kind — Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the list `optical info` prints. Overrides `--filesystem`
+- `--filesystem-index` — Which filesystem to open when a disc carries more than one of the same kind - Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the list `optical info` prints. Overrides `--filesystem`
 
 ### `optical convert`
 
@@ -1556,7 +1556,7 @@ Usage: convert [OPTIONS] --format <FORMAT> <SOURCE> <DEST>
 **Arguments**
 
 - `<SOURCE>` — Source image (.iso, .cue, or .chd)
-- `<DEST>` — Destination file. Extension is *not* auto-derived — pass it explicitly
+- `<DEST>` — Destination file. Extension is *not* auto-derived - pass it explicitly
 
 **Options**
 
@@ -1577,7 +1577,7 @@ Usage: drives [OPTIONS]
 
 ### `optical du`
 
-Recursive both-fork (data + resource) disk usage of paths on an optical disc image — the disc counterpart of the top-level `du` verb, for hybrid Mac discs whose apps keep code in the resource fork
+Recursive both-fork (data + resource) disk usage of paths on an optical disc image - the disc counterpart of the top-level `du` verb, for hybrid Mac discs whose apps keep code in the resource fork
 
 ```
 Usage: du [OPTIONS] <SOURCE> [PATH]...
@@ -1593,8 +1593,8 @@ Usage: du [OPTIONS] <SOURCE> [PATH]...
 - `--depth` — Report subdirectory totals down to this many levels below each PATH (`0`, the default, prints only the totals for the path itself). The full subtree is always summed regardless
 - `--json` — Emit machine-readable JSON. Shorthand for `--format json`
 - `--format` — Output format
-- `--filesystem` — Which filesystem to measure on a hybrid Mac/PC disc. `auto` (default) opens the primary (ISO 9660); `hfs` opens the Apple HFS side — the one carrying resource forks. See `optical info` for what a disc holds
-- `--filesystem-index` — Which filesystem to open when a disc carries more than one of the same kind — Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the list `optical info` prints. Overrides `--filesystem`
+- `--filesystem` — Which filesystem to measure on a hybrid Mac/PC disc. `auto` (default) opens the primary (ISO 9660); `hfs` opens the Apple HFS side - the one carrying resource forks. See `optical info` for what a disc holds
+- `--filesystem-index` — Which filesystem to open when a disc carries more than one of the same kind - Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the list `optical info` prints. Overrides `--filesystem`
 
 ### `optical extract`
 
@@ -1614,12 +1614,12 @@ Usage: extract [OPTIONS] <SOURCE>
 - `--tar` — Write a `.tar` / `.tar.gz` / `.tar.zst` instead of loose files
 - `--path` — Extract only this path from the disc instead of the whole tree. Disc-relative, e.g. `/DOCS/README.TXT` or `/DOCS`. A file extracts on its own; a directory extracts the files directly inside it, and its subdirectories too when `--recursive` is given
 - `-r` / `--recursive` — Include subdirectories when `--path` names a directory. Whole-disc extraction (no `--path`) always recurses and ignores this
-- `--preserve-permissions` — Apply the POSIX mode a disc records (Rock Ridge, HFS+, EFS) to the extracted files. Unix hosts only — on Windows the bits have nowhere to go, so use `--tar`, which carries them regardless of host
+- `--preserve-permissions` — Apply the POSIX mode a disc records (Rock Ridge, HFS+, EFS) to the extracted files. Unix hosts only - on Windows the bits have nowhere to go, so use `--tar`, which carries them regardless of host
 - `--resource-forks` — How to handle HFS resource forks. Ignored on non-HFS discs; `--tar` keeps data forks only. Defaults to `appledouble`, or `[optical] resource-forks` from the config file when set
-- `--on-collision` — What to do when two names on a **case-sensitive** disc (UFS, NeXT, Rock Ridge, …) collide only by case on a **case-insensitive** destination (e.g. macOS). Defaults to `rename`, or `[optical] on-collision` from the config. Ignored when the destination is case-sensitive — everything extracts verbatim there
+- `--on-collision` — What to do when two names on a **case-sensitive** disc (UFS, NeXT, Rock Ridge, ...) collide only by case on a **case-insensitive** destination (e.g. macOS). Defaults to `rename`, or `[optical] on-collision` from the config. Ignored when the destination is case-sensitive - everything extracts verbatim there
 - `--on-error` — What to do when an entry can't be extracted (a read error, a file the destination refuses). `ask` prompts on the terminal: skip it, continue with all errors, or stop. Defaults to `ask` when stdin and stderr are a terminal, otherwise `stop`. Ignored with `--tar`
 - `--filesystem` — Which filesystem to extract from on a hybrid Mac/PC disc. `auto` (default) uses the primary (ISO 9660); `hfs` extracts the Apple HFS side; `iso` forces the ISO 9660 tree. See `optical info`
-- `--filesystem-index` — Which filesystem to open when a disc carries more than one of the same kind — Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the list `optical info` prints. Overrides `--filesystem`
+- `--filesystem-index` — Which filesystem to open when a disc carries more than one of the same kind - Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the list `optical info` prints. Overrides `--filesystem`
 - `--overwrite` — With `--tar`: replace the tar file if it already exists
 
 ### `optical info`
@@ -1648,7 +1648,7 @@ Usage: new <COMMAND>
 
 ### `optical new mac-hfs`
 
-Classic Mac CD-ROM (`.iso`): an Apple Partition Map with one `Apple_HFS` partition holding a blank HFS volume — what every Mac since System 3 mounts. Pass `--from-dir` to fill it from a host folder in the same step (`--size auto` then sizes the disc to fit); otherwise it comes out blank for `import` / `put`. Mac-only: no ISO 9660 side is written
+Classic Mac CD-ROM (`.iso`): an Apple Partition Map with one `Apple_HFS` partition holding a blank HFS volume - what every Mac since System 3 mounts. Pass `--from-dir` to fill it from a host folder in the same step (`--size auto` then sizes the disc to fit); otherwise it comes out blank for `import` / `put`. Mac-only: no ISO 9660 side is written
 
 ```
 Usage: mac-hfs [OPTIONS] <IMAGE>
@@ -1663,7 +1663,7 @@ Usage: mac-hfs [OPTIONS] <IMAGE>
 - `--overwrite` — Replace the image if it already exists
 - `--size` — Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto` to size it to `--from-dir` plus filesystem overhead and headroom. Defaults to 600M (a CD-R); keep an explicit size at or below your target media (~650-700 MiB for a CD), and use `auto` for an image you intend to mount rather than burn
 - `--from-dir` — Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root
-- `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact — a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to
+- `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact - a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to
 - `--expand-gunzip` — With `--from-dir`: strip the gzip layer off `.gz` files (a `.tgz` lands as `.tar`). With `--expand-archives` too, tarballs unpack fully and this takes the other `.gz` files
 - `--expand-images` — With `--from-dir`: copy the files out of disk images (`.dsk`, `.img`, DiskCopy, `.dmg`, `.hfv`, ...) into a folder named after each, forks included, instead of the image
 - `--force` — With `--from-dir`: overwrite entries that already exist rather than failing on the collision
@@ -1674,7 +1674,7 @@ Usage: mac-hfs [OPTIONS] <IMAGE>
 
 ### `optical new mac-hfsplus`
 
-Mac CD-ROM with an HFS+ (Mac OS Extended) volume instead of HFS — readable by Mac OS 8.1 and later. Same layout and flags as `mac-hfs`
+Mac CD-ROM with an HFS+ (Mac OS Extended) volume instead of HFS - readable by Mac OS 8.1 and later. Same layout and flags as `mac-hfs`
 
 ```
 Usage: mac-hfsplus [OPTIONS] <IMAGE>
@@ -1689,7 +1689,7 @@ Usage: mac-hfsplus [OPTIONS] <IMAGE>
 - `--overwrite` — Replace the image if it already exists
 - `--size` — Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto` to size it to `--from-dir` plus filesystem overhead and headroom. Defaults to 600M (a CD-R); keep an explicit size at or below your target media (~650-700 MiB for a CD), and use `auto` for an image you intend to mount rather than burn
 - `--from-dir` — Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root
-- `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact — a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to
+- `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact - a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to
 - `--expand-gunzip` — With `--from-dir`: strip the gzip layer off `.gz` files (a `.tgz` lands as `.tar`). With `--expand-archives` too, tarballs unpack fully and this takes the other `.gz` files
 - `--expand-images` — With `--from-dir`: copy the files out of disk images (`.dsk`, `.img`, DiskCopy, `.dmg`, `.hfv`, ...) into a folder named after each, forks included, instead of the image
 - `--force` — With `--from-dir`: overwrite entries that already exist rather than failing on the collision
@@ -1743,10 +1743,10 @@ Usage: sgi-efs [OPTIONS] <IMAGE>
 - `--overwrite` — Replace the image if it already exists
 - `--size` — Disc size (plain bytes or `K`/`M`/`G` suffixes, e.g. `600M`), or `auto` to size it to `--from-dir` plus filesystem overhead and headroom. Rounded up to a whole 32-sector CD cylinder. Defaults to 600M (a CD-R); keep an explicit size at or below your target media (~650-700 MiB for a CD), and use `auto` for an image you intend to mount rather than burn
 - `--from-dir` — Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root
-- `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Tar is detected by content, so IRIX `.tardist` files count; classic Mac archives (`.sit`, `.cpt`, `.hqx`, …) and ZIP are unpacked too
+- `--expand-archives` — With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Tar is detected by content, so IRIX `.tardist` files count; classic Mac archives (`.sit`, `.cpt`, `.hqx`, ...) and ZIP are unpacked too
 - `--expand-gunzip` — With `--from-dir`: strip the gzip layer off `.gz` files (a `.tgz` lands as `.tar`). With `--expand-archives` too, tarballs unpack fully and this takes the other `.gz` files
 - `--expand-images` — With `--from-dir`: copy the files out of disk images (`.dsk`, `.img`, DiskCopy, `.dmg`, `.hfv`, ...) into a folder named after each, forks included, instead of the image
-- `--flatten-folders` — With `--expand-archives`: unpack each archive into the volume root rather than a subdirectory named after it, so every archive shares one root. This is the shape IRIX `inst` wants — point it at one directory holding every `.tardist`'s product images instead of re-pointing it per archive. Overlapping entries are then expected (SGI freeware tardists all ship the same `fw_common*` product), so this skips entries that already exist unless `--force` is given
+- `--flatten-folders` — With `--expand-archives`: unpack each archive into the volume root rather than a subdirectory named after it, so every archive shares one root. This is the shape IRIX `inst` wants - point it at one directory holding every `.tardist`'s product images instead of re-pointing it per archive. Overlapping entries are then expected (SGI freeware tardists all ship the same `fw_common*` product), so this skips entries that already exist unless `--force` is given
 - `--force` — With `--from-dir`: overwrite entries that already exist rather than skipping them. Only meaningful alongside `--flatten-folders`, where archives can legitimately carry the same entry
 - `--no-permissions` — With `--from-dir`: ignore the host's Unix mode and ownership
 - `--include-appledouble` — With `--from-dir`: import macOS AppleDouble sidecars (`._*`) too
@@ -1855,7 +1855,7 @@ Usage: move [OPTIONS] --start-lba <START_LBA> <IMAGE> <INDEX>
 
 ### `partmap resize`
 
-Resize an existing partition entry (changes size only — data is not moved)
+Resize an existing partition entry (changes size only - data is not moved)
 
 ```
 Usage: resize [OPTIONS] --size <SIZE> <IMAGE> <INDEX>
@@ -1932,7 +1932,7 @@ Usage: put [OPTIONS] <IMAGE> [HOST_FILE] [DST]
 **Arguments**
 
 - `<IMAGE>` — Image reference (`path` or `path@N` for the 1-based partition index)
-- `<HOST_FILE>` — Host file to copy. Required when not using `--zero` or `--boot`. On a filesystem that stores resource forks (HFS / HFS+ / MFS / ProDOS) the fork is picked up from whichever host container carries it — a macOS native fork, a `._name` / `name.rsrc` sidecar beside the file, or a whole-file `.bin` MacBinary / `.hqx` BinHex wrapper, whose data fork is unwrapped so the container is not written verbatim. Finder type/creator ride along unless `--type` / `--creator` say otherwise
+- `<HOST_FILE>` — Host file to copy. Required when not using `--zero` or `--boot`. On a filesystem that stores resource forks (HFS / HFS+ / MFS / ProDOS) the fork is picked up from whichever host container carries it - a macOS native fork, a `._name` / `name.rsrc` sidecar beside the file, or a whole-file `.bin` MacBinary / `.hqx` BinHex wrapper, whose data fork is unwrapped so the container is not written verbatim. Finder type/creator ride along unless `--type` / `--creator` say otherwise
 - `<DST>` — Destination path inside the filesystem (cp-like positional). A literal `/` in the name is written `\/`; on HFS / HFS+ a `:`-separated path also works (so `/` is plain data)
 
 **Options**
@@ -1941,17 +1941,17 @@ Usage: put [OPTIONS] <IMAGE> [HOST_FILE] [DST]
 - `--zero` — Pre-allocate N zero bytes instead of copying a host file. Pair with `--dst`; a `{A..B}` range in its last component makes one file per number
 - `--dst` — Explicit destination flag; use this with `--zero` where the positional `DST` slot is awkward
 - `--boot` — Write the 1024-byte boot-block region of the image verbatim. HFS-only today
-- `--boot-from` — Copy the 1024-byte boot-block region from a donor disk that already boots (`path` or `path@N`), instead of from a raw file. The donor's classic-HFS volume is auto-located (flat `.hfv`/`.dsk` at byte 0, or an `Apple_HFS` partition) and its `'LK'` signature validated. The region is written to the *target partition's* first sector, so this works on a flat HFV and on the HFS partition of a full (APM) disk alike — target the HFS partition with `IMG@N` (the DDR / partition map / drivers ahead of it are never touched). Use it to make a bare HFS volume (e.g. an edited infinite-mac disk) bootable. HFS-only today
-- `--type` — 4-character type code (HFS / HFS+ / ProDOS). Falls back to `[put] type` from the config file, then — on HFS / HFS+ / MFS — to the file extension (same list as the GUI's type/creator picker), and finally to `BINA` for names the list doesn't recognize
+- `--boot-from` — Copy the 1024-byte boot-block region from a donor disk that already boots (`path` or `path@N`), instead of from a raw file. The donor's classic-HFS volume is auto-located (flat `.hfv`/`.dsk` at byte 0, or an `Apple_HFS` partition) and its `'LK'` signature validated. The region is written to the *target partition's* first sector, so this works on a flat HFV and on the HFS partition of a full (APM) disk alike - target the HFS partition with `IMG@N` (the DDR / partition map / drivers ahead of it are never touched). Use it to make a bare HFS volume (e.g. an edited infinite-mac disk) bootable. HFS-only today
+- `--type` — 4-character type code (HFS / HFS+ / ProDOS). Falls back to `[put] type` from the config file, then - on HFS / HFS+ / MFS - to the file extension (same list as the GUI's type/creator picker), and finally to `BINA` for names the list doesn't recognize
 - `--creator` — 4-character creator code (HFS / HFS+ only). Falls back to `[put] creator` from the config file, then to the file extension, and finally to `????`
 - `--force` — Overwrite an existing entry at the destination path
 - `--no-preserve-meta` — Give the replacement fresh metadata instead of the replaced file's
 - `--mode` — Unix permission bits for the new file, as octal (e.g. `755`, `0644`). Unix filesystems only (ext / UFS / XFS / EFS / Minix / SquashFS); ignored on FAT / HFS / exFAT, which have no such concept
 - `--uid` — Owner UID for the new file. Unix filesystems only
 - `--gid` — Owning GID for the new file. Unix filesystems only. Same precedence as `--uid`
-- `--print-offset` — After writing the file, also print the same JSON envelope `locate` would have produced — absolute byte offset, length, fragmented flag. One-shot for build scripts that need to patch disk offsets immediately after placing a payload. HFS-only, matches the locate verb's scope; ignored (with a warning) for the `--zero` and `--boot` shapes since there's no host file to describe
+- `--print-offset` — After writing the file, also print the same JSON envelope `locate` would have produced - absolute byte offset, length, fragmented flag. One-shot for build scripts that need to patch disk offsets immediately after placing a payload. HFS-only, matches the locate verb's scope. `--boot` places no file, so prints nothing
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `put-binhex`
 
@@ -2031,7 +2031,7 @@ Usage: repack [OPTIONS] <IMAGE>
 
 ### `resize`
 
-Resize the filesystem at IMG@N to a new size (FAT/NTFS/exFAT/HFS+/ ext/btrfs/SFS/PFS3/AFFS/EFS — whichever magic matches)
+Resize the filesystem at IMG@N to a new size (FAT/NTFS/exFAT/HFS+/ ext/btrfs/SFS/PFS3/AFFS/EFS - whichever magic matches)
 
 ```
 Usage: resize [OPTIONS] --size <SIZE> <IMAGE>
@@ -2114,7 +2114,7 @@ Usage: rm [OPTIONS] <IMAGE> <PATH>
 - `--ignore-case` — Match case-insensitively regardless of the target's native rule
 - `--case-sensitive` — Match case-sensitively regardless of the target's native rule
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `serve`
 
@@ -2128,7 +2128,7 @@ Usage: serve [OPTIONS] [COMMAND]
 
 - `--bind` — Address to bind, `host:port`. Default binds all interfaces on the rusty-backup port (7341). Ignored by the `service` / `setup` subcommands (those read `rb-daemon.ini`)
 - `--root` — Root directory images are served from. Every `rb://` path a client opens is sandboxed under this directory
-- `--staging-dir` — Directory for per-session upload staging blobs (write path). Defaults to the system temp dir. On a MiSTer point this at a roomy writable mount, never tmpfs — large uploads would fill RAM
+- `--staging-dir` — Directory for per-session upload staging blobs (write path). Defaults to the system temp dir. On a MiSTer point this at a roomy writable mount, never tmpfs - large uploads would fill RAM
 - `--read-only` — Serve reads only: clients can browse and copy *out* of the daemon, but every write (image edit, restore-to-target, host upload / mkdir) is refused. Without this the daemon is writable under its serve root
 
 ### `serve service`
@@ -2293,7 +2293,7 @@ Usage: create [OPTIONS] <DIR> <IMAGE>
 
 ### `squashfs plan`
 
-Report what the image occupies, what it may grow into, and how well it compressed — the numbers a size budget is chosen from. Writes nothing
+Report what the image occupies, what it may grow into, and how well it compressed - the numbers a size budget is chosen from. Writes nothing
 
 ```
 Usage: plan <IMAGE>
@@ -2314,7 +2314,7 @@ Usage: put [OPTIONS] <IMAGE> [HOST_FILE] [DST]
 **Arguments**
 
 - `<IMAGE>` — Image reference (`path` or `path@N` for the 1-based partition index)
-- `<HOST_FILE>` — Host file to copy. Required when not using `--zero` or `--boot`. On a filesystem that stores resource forks (HFS / HFS+ / MFS / ProDOS) the fork is picked up from whichever host container carries it — a macOS native fork, a `._name` / `name.rsrc` sidecar beside the file, or a whole-file `.bin` MacBinary / `.hqx` BinHex wrapper, whose data fork is unwrapped so the container is not written verbatim. Finder type/creator ride along unless `--type` / `--creator` say otherwise
+- `<HOST_FILE>` — Host file to copy. Required when not using `--zero` or `--boot`. On a filesystem that stores resource forks (HFS / HFS+ / MFS / ProDOS) the fork is picked up from whichever host container carries it - a macOS native fork, a `._name` / `name.rsrc` sidecar beside the file, or a whole-file `.bin` MacBinary / `.hqx` BinHex wrapper, whose data fork is unwrapped so the container is not written verbatim. Finder type/creator ride along unless `--type` / `--creator` say otherwise
 - `<DST>` — Destination path inside the filesystem (cp-like positional). A literal `/` in the name is written `\/`; on HFS / HFS+ a `:`-separated path also works (so `/` is plain data)
 
 **Options**
@@ -2323,17 +2323,17 @@ Usage: put [OPTIONS] <IMAGE> [HOST_FILE] [DST]
 - `--zero` — Pre-allocate N zero bytes instead of copying a host file. Pair with `--dst`; a `{A..B}` range in its last component makes one file per number
 - `--dst` — Explicit destination flag; use this with `--zero` where the positional `DST` slot is awkward
 - `--boot` — Write the 1024-byte boot-block region of the image verbatim. HFS-only today
-- `--boot-from` — Copy the 1024-byte boot-block region from a donor disk that already boots (`path` or `path@N`), instead of from a raw file. The donor's classic-HFS volume is auto-located (flat `.hfv`/`.dsk` at byte 0, or an `Apple_HFS` partition) and its `'LK'` signature validated. The region is written to the *target partition's* first sector, so this works on a flat HFV and on the HFS partition of a full (APM) disk alike — target the HFS partition with `IMG@N` (the DDR / partition map / drivers ahead of it are never touched). Use it to make a bare HFS volume (e.g. an edited infinite-mac disk) bootable. HFS-only today
-- `--type` — 4-character type code (HFS / HFS+ / ProDOS). Falls back to `[put] type` from the config file, then — on HFS / HFS+ / MFS — to the file extension (same list as the GUI's type/creator picker), and finally to `BINA` for names the list doesn't recognize
+- `--boot-from` — Copy the 1024-byte boot-block region from a donor disk that already boots (`path` or `path@N`), instead of from a raw file. The donor's classic-HFS volume is auto-located (flat `.hfv`/`.dsk` at byte 0, or an `Apple_HFS` partition) and its `'LK'` signature validated. The region is written to the *target partition's* first sector, so this works on a flat HFV and on the HFS partition of a full (APM) disk alike - target the HFS partition with `IMG@N` (the DDR / partition map / drivers ahead of it are never touched). Use it to make a bare HFS volume (e.g. an edited infinite-mac disk) bootable. HFS-only today
+- `--type` — 4-character type code (HFS / HFS+ / ProDOS). Falls back to `[put] type` from the config file, then - on HFS / HFS+ / MFS - to the file extension (same list as the GUI's type/creator picker), and finally to `BINA` for names the list doesn't recognize
 - `--creator` — 4-character creator code (HFS / HFS+ only). Falls back to `[put] creator` from the config file, then to the file extension, and finally to `????`
 - `--force` — Overwrite an existing entry at the destination path
 - `--no-preserve-meta` — Give the replacement fresh metadata instead of the replaced file's
 - `--mode` — Unix permission bits for the new file, as octal (e.g. `755`, `0644`). Unix filesystems only (ext / UFS / XFS / EFS / Minix / SquashFS); ignored on FAT / HFS / exFAT, which have no such concept
 - `--uid` — Owner UID for the new file. Unix filesystems only
 - `--gid` — Owning GID for the new file. Unix filesystems only. Same precedence as `--uid`
-- `--print-offset` — After writing the file, also print the same JSON envelope `locate` would have produced — absolute byte offset, length, fragmented flag. One-shot for build scripts that need to patch disk offsets immediately after placing a payload. HFS-only, matches the locate verb's scope; ignored (with a warning) for the `--zero` and `--boot` shapes since there's no host file to describe
+- `--print-offset` — After writing the file, also print the same JSON envelope `locate` would have produced - absolute byte offset, length, fragmented flag. One-shot for build scripts that need to patch disk offsets immediately after placing a payload. HFS-only, matches the locate verb's scope. `--boot` places no file, so prints nothing
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 - `--size` — Ceiling on the rebuilt image, e.g. `512M`. `fit` accepts whatever the rebuild produces. Omitted, the container decides: a bare `.squashfs` grows freely, a partition-hosted image may not outgrow its partition
 - `--grow` — Allow the rebuilt image to exceed its *current* size by at most this much, e.g. `64M`. Resolved against the image once it is opened
 
@@ -2358,13 +2358,13 @@ Usage: rm [OPTIONS] <IMAGE> <PATH>
 - `--ignore-case` — Match case-insensitively regardless of the target's native rule
 - `--case-sensitive` — Match case-sensitively regardless of the target's native rule
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 - `--size` — Ceiling on the rebuilt image, e.g. `512M`. `fit` accepts whatever the rebuild produces. Omitted, the container decides: a bare `.squashfs` grows freely, a partition-hosted image may not outgrow its partition
 - `--grow` — Allow the rebuilt image to exceed its *current* size by at most this much, e.g. `64M`. Resolved against the image once it is opened
 
 ### `squashfs verify`
 
-Structurally verify an image: walk every inode, dirent and data block, decompressing everything. Not an fsck — SquashFS has no checksums, so this finds broken structure, not altered content
+Structurally verify an image: walk every inode, dirent and data block, decompressing everything. Not an fsck - SquashFS has no checksums, so this finds broken structure, not altered content
 
 ```
 Usage: verify <IMAGE>
@@ -2403,7 +2403,7 @@ Usage: tar [OPTIONS] <IMAGE> <SRC> <OUT>
 **Arguments**
 
 - `<IMAGE>` — Image reference (`path` or `path@N` for the 1-based partition index)
-- `<SRC>` — Source path inside the filesystem to archive — a directory (archived recursively) or a single file. Use `/` for the whole volume
+- `<SRC>` — Source path inside the filesystem to archive - a directory (archived recursively) or a single file. Use `/` for the whole volume
 - `<OUT>` — Output archive path. Compression is inferred from the extension (`.tar` = none, `.tar.zst` = zstd, otherwise gzip) unless one of `--gzip` / `--zstd` / `--no-compress` is given
 
 **Options**
@@ -2415,10 +2415,10 @@ Usage: tar [OPTIONS] <IMAGE> <SRC> <OUT>
 - `--overwrite` — Replace OUT if it already exists (`--force` is the old spelling)
 - `--ignore-case` — Match `--exclude` globs case-insensitively (default follows the filesystem's native rule)
 - `--case-sensitive` — Match `--exclude` globs case-sensitively (default follows the filesystem's native rule)
-- `--password` — Password for encrypted containers (WinImage IMZ, password-protected `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume password or personal recovery key)
+- `--password` — Password for encrypted containers (WinImage IMZ, password-protected `.zip` disks) or an encrypted filesystem (APFS FileVault - the volume password or personal recovery key)
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open (e.g. `--inside backup.img`). Ignored for non-zip sources
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `terminal`
 
@@ -2446,7 +2446,7 @@ Usage: tree [OPTIONS] <IMAGE>
 - `--password` — Passphrase for an encrypted volume or container (APFS, BitLocker, IMZ)
 - `--inside` — The disk image to open inside a `.zip` that holds several
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `tui`
 
@@ -2486,7 +2486,7 @@ Usage: untar [OPTIONS] <IMAGE> <ARCHIVE> [DEST]
 - `--include-appledouble` — Import macOS AppleDouble sidecars (`._*`) too. By default they are skipped as Mac metadata cruft
 - `--line-endings` — Convert text files' line endings as they go in: keep (default), unix, mac or dos
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
-- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem — e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
+- `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 
 ### `update`
 
@@ -2521,7 +2521,7 @@ Usage: write [OPTIONS] <IMAGE> <DEVICE>
 
 ### `xattr`
 
-Read or edit a file's extended attributes (`list` / `set` / `rm`) — the scriptable form of the GUI and TUI File Info panel. SquashFS today; other xattr-bearing filesystems as their write side lands
+Read or edit a file's extended attributes (`list` / `set` / `rm`) - the scriptable form of the GUI and TUI File Info panel. SquashFS today; other xattr-bearing filesystems as their write side lands
 
 ```
 Usage: xattr <COMMAND>
@@ -2566,7 +2566,7 @@ Usage: set [OPTIONS] <IMAGE> <PATH> <NAME> [VALUE]
 
 - `<IMAGE>` — Image reference (`path` or `path@N`)
 - `<PATH>` — Absolute path of the file inside the filesystem
-- `<NAME>` — Fully-qualified attribute name, including its namespace prefix — `user.` / `trusted.` / `security.` / `system.` (e.g. `security.capability`). A name without one cannot be stored and is refused
+- `<NAME>` — Fully-qualified attribute name, including its namespace prefix - `user.` / `trusted.` / `security.` / `system.` (e.g. `security.capability`). A name without one cannot be stored and is refused
 - `<VALUE>` — Attribute value. A `0x`-prefixed string is decoded as raw hex bytes (what a capability struct needs); anything else is stored as its UTF-8 bytes. Mutually exclusive with `--value-file`
 
 **Options**

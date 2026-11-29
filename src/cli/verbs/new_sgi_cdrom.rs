@@ -45,7 +45,7 @@ pub struct NewSgiCdromArgs {
     /// With `--from-dir`: unpack archives found in the tree into a directory
     /// named after each, instead of copying them in verbatim. Tar is detected
     /// by content, so IRIX `.tardist` files count; classic Mac archives
-    /// (`.sit`, `.cpt`, `.hqx`, …) and ZIP are unpacked too.
+    /// (`.sit`, `.cpt`, `.hqx`, ...) and ZIP are unpacked too.
     ///
     /// Off by default: a software-distribution disc usually wants its
     /// archives left intact so the target system's installer can consume
@@ -65,7 +65,7 @@ pub struct NewSgiCdromArgs {
 
     /// With `--expand-archives`: unpack each archive into the volume root
     /// rather than a subdirectory named after it, so every archive shares one
-    /// root. This is the shape IRIX `inst` wants — point it at one directory
+    /// root. This is the shape IRIX `inst` wants - point it at one directory
     /// holding every `.tardist`'s product images instead of re-pointing it per
     /// archive. Overlapping entries are then expected (SGI freeware tardists
     /// all ship the same `fw_common*` product), so this skips entries that

@@ -26,11 +26,11 @@ pub enum BackupFormat {
     /// Zstd-compressed raw per-partition.
     Zstd,
     /// Gzip-compressed raw per-partition (`partition-N.gz`). The codec
-    /// shared with crusty-backup (`cb-dos`) — the desktop restores and
+    /// shared with crusty-backup (`cb-dos`) - the desktop restores and
     /// resizes it exactly like a `.zst` member.
     Gzip,
     /// LZ4-compressed raw per-partition (`partition-N.lz4`). The other codec
-    /// shared with crusty-backup (`cb-dos` `/CODEC:LZ4`) — faster than gzip on
+    /// shared with crusty-backup (`cb-dos` `/CODEC:LZ4`) - faster than gzip on
     /// a slow CPU, lower ratio; restored/resized exactly like a `.gz` member.
     Lz4,
     /// Uncompressed raw per-partition.
@@ -98,13 +98,13 @@ pub struct BackupArgs {
 
     /// Defragment FAT partitions: relocate each file's clusters contiguously
     /// (boot files first) before imaging. Same output size as ordinary
-    /// compaction — the restored disk is just defragmented. Non-FAT
+    /// compaction - the restored disk is just defragmented. Non-FAT
     /// filesystems are unaffected. (The desktop sibling of cb-dos `/DEFRAG`.)
     #[arg(long)]
     pub defrag: bool,
 
-    /// Per-partition filter — comma-separated selectors to include, in any of
-    /// the `IMG@…` forms: `1,3` (the `idx` column of `inspect`), `s6,s7` (the
+    /// Per-partition filter - comma-separated selectors to include, in any of
+    /// the `IMG@...` forms: `1,3` (the `idx` column of `inspect`), `s6,s7` (the
     /// table's own slots) or `DH0,DH1`. Default is "all partitions".
     #[arg(long)]
     pub partitions: Option<String>,
@@ -256,7 +256,7 @@ fn parse_checksum(s: &str) -> Option<ChecksumKind> {
 }
 
 /// Resolve `--partitions` to the table slots `partition_filter` matches against
-/// `PartitionInfo::index`. Each element accepts any `IMG@…` form.
+/// `PartitionInfo::index`. Each element accepts any `IMG@...` form.
 ///
 /// Resolving here rather than at parse time means an entry that names nothing
 /// is an error, not an empty backup: the old parser turned `--partitions 1`

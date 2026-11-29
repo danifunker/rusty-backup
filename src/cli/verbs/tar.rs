@@ -32,7 +32,7 @@ pub struct TarArgs {
     /// Image reference (`path` or `path@N` for the 1-based partition index).
     pub image: ImageRef,
 
-    /// Source path inside the filesystem to archive — a directory (archived
+    /// Source path inside the filesystem to archive - a directory (archived
     /// recursively) or a single file. Use `/` for the whole volume.
     pub src: String,
 
@@ -73,7 +73,7 @@ pub struct TarArgs {
     pub case_sensitive: bool,
 
     /// Password for encrypted containers (WinImage IMZ, password-protected
-    /// `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume
+    /// `.zip` disks) or an encrypted filesystem (APFS FileVault - the volume
     /// password or personal recovery key).
     #[arg(long)]
     pub password: Option<String>,

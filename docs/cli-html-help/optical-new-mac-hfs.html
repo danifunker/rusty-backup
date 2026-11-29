@@ -7,7 +7,7 @@
 <body>
 <nav class="breadcrumb"><a href="index.html">rb-cli</a> &raquo; <a href="optical.html">optical</a> &raquo; <a href="optical-new.html">new</a> &raquo; <span>mac-hfs</span></nav>
 <h1><code>rb-cli optical new mac-hfs</code></h1>
-<p>Classic Mac CD-ROM (`.iso`): an Apple Partition Map with one `Apple_HFS` partition holding a blank HFS volume — what every Mac since System 3 mounts. Pass `--from-dir` to fill it from a host folder in the same step (`--size auto` then sizes the disc to fit); otherwise it comes out blank for `import` / `put`. Mac-only: no ISO 9660 side is written</p>
+<p>Classic Mac CD-ROM (`.iso`): an Apple Partition Map with one `Apple_HFS` partition holding a blank HFS volume - what every Mac since System 3 mounts. Pass `--from-dir` to fill it from a host folder in the same step (`--size auto` then sizes the disc to fit); otherwise it comes out blank for `import` / `put`. Mac-only: no ISO 9660 side is written</p>
 <h2>Usage</h2>
 <pre><code>Usage: mac-hfs [OPTIONS] &lt;IMAGE&gt;</code></pre>
 <h2>Arguments</h2>
@@ -24,7 +24,7 @@
 <dt><code>--from-dir</code></dt>
 <dd>Populate the disc from this host directory after formatting it. The directory's *contents* land at the volume root</dd>
 <dt><code>--expand-archives</code></dt>
-<dd>With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact — a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to</dd>
+<dd>With `--from-dir`: unpack archives found in the tree into a directory named after each, instead of copying them in verbatim. Classic Mac archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks and their Finder type/creator intact - a disc the target Mac can run straight off, rather than one it has to unstuff first. Tar archives are unpacked too. `--size auto` measures what they unpack to</dd>
 <dt><code>--expand-gunzip</code></dt>
 <dd>With `--from-dir`: strip the gzip layer off `.gz` files (a `.tgz` lands as `.tar`). With `--expand-archives` too, tarballs unpack fully and this takes the other `.gz` files</dd>
 <dt><code>--expand-images</code></dt>

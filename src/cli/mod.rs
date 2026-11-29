@@ -80,7 +80,7 @@ pub enum Command {
     /// Install an Apple SCSI driver + Driver Descriptor Record into an APM
     /// disk so a classic-Mac ROM (e.g. Quadra 800) registers it over SCSI.
     /// Operates in place; partition data is never moved. (This registers the
-    /// driver so the ROM can read the disk — it does not change HFS
+    /// driver so the ROM can read the disk - it does not change HFS
     /// boot-block behavior.)
     #[command(name = "mac-scsi-bless")]
     MacScsiBless(verbs::mac_scsi_bless::MacScsiBlessArgs),
@@ -101,7 +101,7 @@ pub enum Command {
 
     /// Recursive both-fork (data + resource) disk usage of paths inside a
     /// filesystem. Unlike `ls`, which reports data-fork sizes only, `du`
-    /// counts the resource fork too — essential for classic-Mac apps whose
+    /// counts the resource fork too - essential for classic-Mac apps whose
     /// code lives in a resource fork over a 0-byte data fork.
     Du(verbs::du::DuArgs),
 
@@ -138,7 +138,7 @@ pub enum Command {
     /// supports them.
     Untar(verbs::untar::UntarArgs),
 
-    /// Copy a host directory tree INTO a filesystem in an image — the bulk
+    /// Copy a host directory tree INTO a filesystem in an image - the bulk
     /// counterpart to `put`, with no tarball needed. `--expand-archives`
     /// unpacks tar archives found in the tree instead of copying them in
     /// whole.
@@ -177,7 +177,7 @@ pub enum Command {
     Chmeta(verbs::chmeta::ChmetaArgs),
 
     /// Change POSIX permission bits on an entry inside an image. Works on
-    /// every filesystem that stores a Unix mode — ext, EFS, UFS, Minix,
+    /// every filesystem that stores a Unix mode - ext, EFS, UFS, Minix,
     /// JFS, XFS, SquashFS, and HFS+ (its `HFSPlusBSDInfo`, which is how
     /// OS X carries permissions).
     Chmod(verbs::chmod::ChmodArgs),
@@ -194,7 +194,7 @@ pub enum Command {
         cmd: verbs::squashfs::SquashfsCommand,
     },
 
-    /// Read or edit a file's extended attributes (`list` / `set` / `rm`) —
+    /// Read or edit a file's extended attributes (`list` / `set` / `rm`) -
     /// the scriptable form of the GUI and TUI File Info panel. SquashFS
     /// today; other xattr-bearing filesystems as their write side lands.
     Xattr {
@@ -230,7 +230,7 @@ pub enum Command {
     GetBinHex(verbs::binhex::GetBinHexArgs),
 
     /// Resize the filesystem at IMG@N to a new size (FAT/NTFS/exFAT/HFS+/
-    /// ext/btrfs/SFS/PFS3/AFFS/EFS — whichever magic matches).
+    /// ext/btrfs/SFS/PFS3/AFFS/EFS - whichever magic matches).
     Resize(verbs::resize::ResizeArgs),
 
     /// Defragment a Human68k (X68000) partition in place: clone it into a
@@ -387,7 +387,7 @@ pub enum Command {
 
     /// Unstable scratch namespace for low-level operations. Kept as a
     /// deprecated alias for the flat verbs above; grammar inside `api`
-    /// is expected to churn — do not depend on it from durable scripts.
+    /// is expected to churn - do not depend on it from durable scripts.
     #[command(hide = true)]
     Api {
         #[command(subcommand)]
@@ -410,8 +410,8 @@ pub fn run(cli: Cli) -> Result<()> {
 }
 
 /// Handle `rb-cli` with no subcommand. On an interactive terminal this offers to
-/// launch the TUI (respecting the `[tui] launch` config preference); otherwise —
-/// or when the `tui` feature isn't built — it prints the help text, so a bare
+/// launch the TUI (respecting the `[tui] launch` config preference); otherwise -
+/// or when the `tui` feature isn't built - it prints the help text, so a bare
 /// `rb-cli` in a script or pipe still behaves like `--help`.
 fn no_command() -> Result<()> {
     #[cfg(feature = "tui")]
@@ -467,7 +467,7 @@ fn prompt_and_launch_tui() -> Result<()> {
     use std::io::Write;
 
     eprintln!(
-        "rusty-backup {} — interactive terminal UI",
+        "rusty-backup {} - interactive terminal UI",
         env!("APP_VERSION")
     );
     eprint!("Launch the TUI now? [Y/n]  (type 'never' to stop asking): ");

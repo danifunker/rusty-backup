@@ -20,8 +20,7 @@
 //!   target's native rule and accept `--ignore-case` /
 //!   `--case-sensitive` to override.
 //!
-//! Include / exclude lists follow the **exclude-always-wins** rule
-//! documented in `docs/cli-todo.md`: a match-set is built from
+//! Include / exclude lists follow the **exclude-always-wins** rule: a match-set is built from
 //! includes, then exclude matches are subtracted unconditionally.
 
 use anyhow::{anyhow, Result};
@@ -38,7 +37,7 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// Compile a single pattern. Internally calls [`expand_braces`] —
+    /// Compile a single pattern. Internally calls [`expand_braces`] -
     /// only the first expansion is used; callers wanting multi-match
     /// from brace expansion should compile the full expansion via
     /// [`compile_patterns`].
@@ -65,17 +64,10 @@ pub fn compile_patterns(pattern: &str, case_insensitive: bool) -> Result<Vec<Pat
 }
 
 fn build_glob(pattern: &str, case_insensitive: bool) -> Result<Glob> {
-    // Normalize the anchoring rule: leading `/` is anchored; otherwise
-    // we wrap with `**/` so the pattern matches anywhere.
-    let normalized = if pattern.starts_with('/') {
-        pattern.to_string()
-    } else if pattern.contains('/') {
-        // Mid-path pattern but no leading slash — keep as-is and let
-        // globset's `**` handling do the work via `**/` wrap below.
-        format!("**/{pattern}")
-    } else {
-        // Single-component pattern: match anywhere.
-        format!("**/{pattern}")
+    // A leading `/` anchors at the root; anything else matches at any depth (LCO-024).
+    let normalized = match pattern.starts_with('/') {
+        true => pattern.to_string(),
+        false => format!("**/{pattern}"),
     };
 
     GlobBuilder::new(&normalized)
@@ -86,7 +78,7 @@ fn build_glob(pattern: &str, case_insensitive: bool) -> Result<Glob> {
 }
 
 /// Expand `{a,b,c}` brace alternatives into individual patterns.
-/// Recursive — `foo/{a,b}/{1,2}` becomes 4 patterns.
+/// Recursive - `foo/{a,b}/{1,2}` becomes 4 patterns.
 ///
 /// Backslash escapes the next character so `\{` is literal.
 pub fn expand_braces(pattern: &str) -> Vec<String> {

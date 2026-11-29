@@ -13,7 +13,7 @@ pub fn has_glob_chars(s: &str) -> bool {
 }
 
 /// Compute the longest leading prefix of a glob pattern that contains no
-/// glob characters — the segments to strip when laying matches under a
+/// glob characters - the segments to strip when laying matches under a
 /// destination.
 ///
 /// Examples:

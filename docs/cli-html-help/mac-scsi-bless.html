@@ -7,7 +7,7 @@
 <body>
 <nav class="breadcrumb"><a href="index.html">rb-cli</a> &raquo; <span>mac-scsi-bless</span></nav>
 <h1><code>rb-cli mac-scsi-bless</code></h1>
-<p>Install an Apple SCSI driver + Driver Descriptor Record into an APM disk so a classic-Mac ROM (e.g. Quadra 800) registers it over SCSI. Operates in place; partition data is never moved. (This registers the driver so the ROM can read the disk — it does not change HFS boot-block behavior.)</p>
+<p>Install an Apple SCSI driver + Driver Descriptor Record into an APM disk so a classic-Mac ROM (e.g. Quadra 800) registers it over SCSI. Operates in place; partition data is never moved. (This registers the driver so the ROM can read the disk - it does not change HFS boot-block behavior.)</p>
 <h2>Usage</h2>
 <pre><code>Usage: mac-scsi-bless [OPTIONS] &lt;IMAGE&gt;</code></pre>
 <h2>Arguments</h2>
@@ -18,9 +18,9 @@
 <h2>Options</h2>
 <dl class="args">
 <dt><code>--driver-from</code></dt>
-<dd>Extract the driver from a donor Apple-formatted disk's `Apple_Driver*` partition (most faithful — carries that disk's exact boot metadata)</dd>
+<dd>Extract the driver from a donor Apple-formatted disk's `Apple_Driver*` partition (most faithful - carries that disk's exact boot metadata)</dd>
 <dt><code>--driver</code></dt>
-<dd>Use a raw driver image file (advanced; `pmBootCksum` is unknown for an arbitrary driver, so it is written as 0 — see `--force-cksum-zero`)</dd>
+<dd>Use a raw driver image file (advanced; `pmBootCksum` is unknown for an arbitrary driver, so it is written as 0 - see `--force-cksum-zero`)</dd>
 <dt><code>--builtin-driver</code></dt>
 <dd>Use the bundled known-good Apple SCSI driver (this is the default when no driver source is given)</dd>
 <dt><code>--force-cksum-zero</code></dt>

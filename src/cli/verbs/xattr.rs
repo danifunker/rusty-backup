@@ -42,7 +42,7 @@ pub struct XattrSetArgs {
     pub image: ImageRef,
     /// Absolute path of the file inside the filesystem.
     pub path: String,
-    /// Fully-qualified attribute name, including its namespace prefix —
+    /// Fully-qualified attribute name, including its namespace prefix -
     /// `user.` / `trusted.` / `security.` / `system.` (e.g.
     /// `security.capability`). A name without one cannot be stored and is
     /// refused.

@@ -158,7 +158,7 @@ pub fn run(args: RestoreArgs) -> Result<()> {
     if device_target_needs_flag(&args.target, args.device) {
         bail!(
             "{} is a device path, but --device was not given, so it would be written \
-             as if it were an image file — skipping the safety preflight, the unmount \
+             as if it were an image file - skipping the safety preflight, the unmount \
              and the write-protect check. Pass --device --yes to restore to it, or \
              give an image-file path.",
             args.target.display()
@@ -255,7 +255,7 @@ pub fn run(args: RestoreArgs) -> Result<()> {
 }
 
 /// Restore a backup folder to a remote target (device or image file) over the
-/// block tier. Materializes locally then pushes — see
+/// block tier. Materializes locally then pushes - see
 /// [`crate::model::restore_remote`].
 #[cfg(feature = "remote")]
 fn run_remote(args: RestoreArgs, remote: crate::remote::RemoteRef) -> Result<()> {
@@ -376,7 +376,7 @@ fn remote_device_size(
 /// means "original size for everything", so only `Minimum` needs entries.
 ///
 /// Both restore paths used to hardcode this empty. The local path at least
-/// resolved the flag first — into a variable named `_size_choice` that was then
+/// resolved the flag first - into a variable named `_size_choice` that was then
 /// dropped on the floor (the leading underscore is why no dead-code warning
 /// ever pointed at it); the remote path never read `--size` at all. Either way
 /// `--size minimum` parsed, validated against the config file, and then did

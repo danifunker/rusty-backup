@@ -84,7 +84,7 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// One line describing where clients should point — first LAN address with the
+/// One line describing where clients should point - first LAN address with the
 /// bind port, plus a hint about any extras, or a clear "no network" note.
 fn connect_line(status: &ServiceStatus) -> String {
     let port = svc::bind_port(&status.bind);

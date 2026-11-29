@@ -6,7 +6,7 @@ pub use crate::model::resolve::*;
 /// Flatten-able CLI flag group: an explicit filesystem-dispatch override.
 ///
 /// CP/M floppies (Altair, Amstrad, PCW, Einstein, SVI328, MultiComp, ZX
-/// +3) carry NO on-disk signature for their FS — the BIOS knows the
+/// +3) carry NO on-disk signature for their FS - the BIOS knows the
 /// Disk Parameter Block (DPB) out-of-band. So `open_filesystem` can't
 /// autodetect them, and every rb-cli verb operating on a CP/M image
 /// needs the user to declare the DPB via `--fs-type cpm:<preset_name>`.
@@ -29,7 +29,7 @@ pub struct FsDispatchOverride {
     pub fs_type: Option<String>,
 
     /// Scan the **entire** image for recoverable text in the synthetic carve
-    /// view (used for disks with no recognized filesystem — e.g. custom
+    /// view (used for disks with no recognized filesystem - e.g. custom
     /// bootblock Amiga "NDOS" disks). By default the carve view only scans
     /// the first 10 MB. No effect on disks with a real filesystem.
     #[arg(long = "carve-full")]

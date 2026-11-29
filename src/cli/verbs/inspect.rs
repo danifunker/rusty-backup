@@ -24,7 +24,7 @@ use disk_core::display::format_size;
 
 #[derive(Debug, Args)]
 pub struct InspectArgs {
-    /// Image path or `rb://host:port/path`. `inspect` always reads the whole disk — there is
+    /// Image path or `rb://host:port/path`. `inspect` always reads the whole disk - there is
     /// no `@N` form. For per-partition detail use `show fs-info IMG@N`.
     pub image: PathBuf,
 
@@ -57,7 +57,7 @@ pub struct InspectArgs {
     pub expect_fs: Option<String>,
 
     /// Assert the disk's shape: `superfloppy` (a filesystem at sector 0, no
-    /// table), `partitioned` (any table), or a scheme by name — `mbr`, `gpt`,
+    /// table), `partitioned` (any table), or a scheme by name - `mbr`, `gpt`,
     /// `apm`, `rdb`, `sgi`, `sun`, `ahdi`, `x68k`, `dsd`, `none`. An
     /// unrecognised word is a usage error, not a failed assertion.
     #[arg(long = "expect-layout", value_name = "KIND")]
@@ -213,7 +213,7 @@ fn open_source(
 
 /// Apply `--expect-layout` / `--expect-fs`.
 ///
-/// `inspect` opens anything — that is what a universal tool is for, and a disk
+/// `inspect` opens anything - that is what a universal tool is for, and a disk
 /// with no recognisable filesystem still yields a carve view. The cost is that
 /// a clean exit means "readable", not "identified", so "`inspect` opened it"
 /// was accepted as verification for a fixture that had no filesystem at all
@@ -277,7 +277,7 @@ fn emit_text(
     if let PartitionTable::Apm(apm) = pt {
         if !apm.ddr_present {
             out_stdout(
-                "Driver descriptor: absent (zeroed block 0 — common on mastered Mac CD-ROMs)",
+                "Driver descriptor: absent (zeroed block 0 - common on mastered Mac CD-ROMs)",
             );
         }
     }
@@ -451,7 +451,7 @@ struct InspectPayload {
 struct PartitionRow {
     /// 1-based position in the partition list, i.e. the number the selectors
     /// take (`IMG@N`, `--partition N`, `--partitions 1,3`). Not the raw table
-    /// slot — see the note in `emit_text`.
+    /// slot - see the note in `emit_text`.
     index: usize,
     type_name: String,
     /// Whether `type_name` is a filesystem we recognised, or the engine saying
