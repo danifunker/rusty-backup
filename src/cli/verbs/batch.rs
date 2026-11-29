@@ -23,7 +23,6 @@ use std::path::PathBuf;
 
 use crate::cli::img_at::{ImageRef, PartSelector};
 use crate::cli::logging::{log_stderr, out_stdout};
-use crate::cli::parse::split_mac_path;
 use crate::cli::resolve::resolve_partition_rw;
 use crate::model::format::{FormatOptions, FsKind, Window};
 use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions};
@@ -757,11 +756,11 @@ fn apply_setrsrc(
 }
 
 fn apply_mkdir(fs: &mut dyn disk_core::filesystem::EditableFilesystem, path: &str) -> Result<()> {
-    let (parent_path, name) = split_mac_path(path)?;
+    // The flat verbs' escape / colon grammar, so `/Games/Oxyd b\/w` names one folder (LCO-012).
+    let (parent, name) = super::ls::resolve_parent(fs.as_filesystem_mut(), path)?;
     if name.is_empty() {
         bail!("mkdir: empty basename for {path:?}");
     }
-    let parent = super::ls::resolve_path(fs.as_filesystem_mut(), &parent_path)?;
     fs.create_directory(&parent, &name, &CreateDirectoryOptions::default())
         .map_err(|e| anyhow!("{e}"))?;
     Ok(())
@@ -772,11 +771,10 @@ fn apply_put(
     op: &PutOp,
     defaults: &DefaultOptions,
 ) -> Result<()> {
-    let (parent_path, name) = split_mac_path(&op.dst)?;
+    let (parent, name) = super::ls::resolve_parent(fs.as_filesystem_mut(), &op.dst)?;
     if name.is_empty() {
         bail!("put: empty basename for {:?}", op.dst);
     }
-    let parent = super::ls::resolve_path(fs.as_filesystem_mut(), &parent_path)?;
     let force = op.force || defaults.force.unwrap_or(false);
 
     let fold = fs.case_insensitive_lookup();
@@ -788,24 +786,35 @@ fn apply_put(
         bail!("{} already exists (set \"overwrite\": true)", op.dst);
     }
     // The old file goes only once the new one is written, so a failed create keeps it (LCO-001).
+    // A replaced file keeps its metadata (dates, flags, its codes unless named), as `put` does.
     let policy = crate::fs::replace::ReplacePolicy {
         on_conflict: crate::fs::replace::OnConflict::Replace,
-        preserve_meta: false,
+        preserve_meta: true,
     };
 
-    let type_code = op
-        .type_code
-        .clone()
-        .or_else(|| defaults.type_code.clone())
-        .unwrap_or_else(|| "BINA".to_string());
-    let creator = op
-        .creator
-        .clone()
-        .or_else(|| defaults.creator.clone())
-        .unwrap_or_else(|| "????".to_string());
+    // As `put` ranks them: the script's codes, then a replaced file's own (left to the replace),
+    // then the name's extension, then BINA / ????.
+    let named = |own: &Option<String>, dflt: &Option<String>| own.clone().or_else(|| dflt.clone());
+    let (type_code, creator) = match (
+        named(&op.type_code, &defaults.type_code),
+        named(&op.creator, &defaults.creator),
+    ) {
+        // Each half the script leaves unnamed keeps the old file's (`apply_to_options`).
+        (t, c) if existing.is_some() => (t, c),
+        (t, c) => {
+            let inferred = fs_mac::hfs_common::type_creator_for_filename(&name);
+            let text = |b: [u8; 4]| String::from_utf8_lossy(&b).into_owned();
+            (
+                t.or_else(|| inferred.map(|(t, _)| text(t)))
+                    .or_else(|| Some("BINA".into())),
+                c.or_else(|| inferred.map(|(_, c)| text(c)))
+                    .or_else(|| Some("????".into())),
+            )
+        }
+    };
     let options = CreateFileOptions {
-        type_code: Some(type_code),
-        creator_code: Some(creator),
+        type_code,
+        creator_code: creator,
         ..Default::default()
     };
 
@@ -830,8 +839,7 @@ fn apply_rm(
     path: &str,
     recursive: bool,
 ) -> Result<()> {
-    let (parent_path, name) = split_mac_path(path)?;
-    let parent = super::ls::resolve_path(fs.as_filesystem_mut(), &parent_path)?;
+    let (parent, name) = super::ls::resolve_parent(fs.as_filesystem_mut(), path)?;
     let fold = fs.case_insensitive_lookup();
     let children = fs
         .list_directory(&parent)

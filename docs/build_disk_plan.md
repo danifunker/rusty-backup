@@ -28,7 +28,7 @@ Three separate paths build disks today. None of them can do everything:
 | `rb-cli new floppy` / `new volume` | `src/cli/verbs/new.rs` (`FsKind`, `format_image`) | One bare volume of any of the 34 `FsKind` filesystems, written as a raw file. **The dispatch to the crate formatters lives in this CLI verb**, which is shell code. |
 | `rb-cli new hd <scheme>` | `src/cli/verbs/new_partitioned_hd.rs` over `partition::provision` + `model::provision_runner` | Same engine as GUI Build Disk, plus two extras that live only in the verb: `--filesystem DOSTYPE=PATH` (`provision::write_rdb_filesystems`) and a fixed-VHD footer when the name ends in `.vhd` (`dsk_vm::vhd::build_vhd_footer`). `--fill N=PATH` pours in an image. Partitions are otherwise empty. |
 | `rb-cli new hd x68k` / `sgi-efs`, `optical new sgi-efs / mac-hfs / mac-hfsplus / next-ufs` | `partition::{x68k_hdd_builder, sgi_hdd_builder, mac_cd_builder, next_cd_builder}` | Fixed-shape bootable builders. Each formats its own filesystem (Human68k on FAT, EFS, HFS / HFS+, 4.3BSD UFS). The SGI and CD builders can fill from a host folder. |
-| TUI New Disk wizard | `src/cli/verbs/tui_app.rs` (`NewWizard`, `newdisk_create`); `controller::new_disk` only re-exports constants | Builds a `NewCommand` and calls `cli::verbs::new::run`. It offers 22 of the 34 filesystems, 10 hard-disk targets with **one** whole-disk partition, and the 4 CD targets. |
+| TUI New Disk tab | `src/cli/verbs/tui_app.rs` (`NEW_CLASSES`, `open_build_disk`) | Retired as a wizard (2026-11-29, LTU-012): two shortcuts that open the Build Disk tab on the Preset or CD kind. |
 
 `rb-cli reformat` formats a partition in place, but only for HFS
 (`src/cli/verbs/reformat.rs`). Restore's **New Disk** mode (restore a backup onto

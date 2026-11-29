@@ -12,12 +12,6 @@ pub fn blank_ext4(size: u64, label: &str) -> Vec<u8> {
     fs_unix::ext_format::create_blank_ext4(size, label).expect("blank ext4")
 }
 
-/// Whether `path` starts with a NeXT disk label.
-pub fn has_next_label(path: &std::path::Path) -> bool {
-    let mut f = std::fs::File::open(path).expect("open");
-    part_tables::next::detect(&mut f).is_some()
-}
-
 const MIB: usize = 1024 * 1024;
 
 /// A 16 MiB MBR disk image: a 4 MiB FAT16 partition at LBA 2048, the rest free.

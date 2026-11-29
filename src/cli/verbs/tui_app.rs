@@ -6,8 +6,8 @@
 //! (a selectable disk list; a disk, image, backup or remote image opens on the
 //! shared Inspect controller with its grid and disk tools, see
 //! `tui_app/inspect.rs`, each partition opening a filesystem **Explorer**, one
-//! browser pane over the partition: see `tui_app/explorer.rs`); **New Disk** (a wizard that
-//! creates blank images through the shared `new` verb); and **Settings** (an
+//! browser pane over the partition: see `tui_app/explorer.rs`); **New Disk** (two shortcuts
+//! into the Build Disk tab: a bootable preset or a CD-ROM); and **Settings** (an
 //! interactive `UpdateConfig` editor). The progress overlay (live rate + ETA via
 //! `RateTracker`) is wired as a preview. Later milestones fill the remaining
 //! tabs (Backup / Restore / Optical / Archives / Commander / Convert). See
@@ -45,7 +45,6 @@ use ratatui::{DefaultTerminal, Frame};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::cli::verbs::new::{HdCommand, NewCommand};
 use crate::controller::app::{format_size, RateTracker};
 use crate::controller::app::{DiskDevice, RecentMode};
 
@@ -968,200 +967,20 @@ pub fn run_on(initial_tab: usize, label: &'static str) -> Result<()> {
 /// Tab index of the Backup screen (used by the `menu` alias entry).
 pub const BACKUP_TAB: usize = 0;
 
-/// The New Disk creation wizard: a three-step form (media class -> filesystem ->
-/// path/size/name) that creates a blank image through the shared `new` verb
-/// (`crate::cli::verbs::new::run`), so every filesystem funnels through the same
-/// validation and formatter the CLI uses. HFV/HD/CD-ROM caveats mirror `new.rs`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WizStep {
-    Class,
-    Fs,
-    Details,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DiskClass {
-    Hd,
-    Cdrom,
-}
-
-/// The media classes the wizard can create end-to-end. The hard-disk and
-/// CD-ROM targets build with their defaults (path + size is enough); their
-/// donor / custom partition options - `--system-disk`, `--boot-sector-donor`,
-/// `--partitions`, EFS inode density - remain CLI-only.
-const NEW_CLASSES: &[(&str, DiskClass, &str)] = &[
+/// The New Disk tab's two entries. Each opens Build Disk on that kind, whose controller builds
+/// the disk through the model, so the tab holds no wizard of its own (LTU-012).
+const NEW_CLASSES: &[(&str, crate::controller::build_disk::DiskKind, &str)] = &[
     (
         "Bootable hard disk",
-        DiskClass::Hd,
-        "A ready-to-boot preset: Sharp X68000 (Human68k) or SGI IRIX (EFS). Any other disk: Build Disk.",
+        crate::controller::build_disk::DiskKind::Preset,
+        "A ready-to-boot preset: Sharp X68000 (Human68k), SGI IRIX (EFS), and the easy targets.",
     ),
     (
         "CD-ROM",
-        DiskClass::Cdrom,
-        "Bootable-media disc image (.iso). Optionally filled from a host folder.",
+        crate::controller::build_disk::DiskKind::Cd,
+        "A disc image (.iso) for SGI, Mac or NeXT, blank or filled from a host folder.",
     ),
 ];
-
-/// Disc targets offered under the "CD-ROM" class. Each maps to one
-/// `optical new <target>` verb.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum CdTarget {
-    SgiEfs,
-    MacHfs,
-    MacHfsPlus,
-    NextUfs,
-}
-
-const CD_TARGETS: &[(&str, CdTarget)] = &[
-    ("SGI IRIX (EFS CD, slot-7 SYSV)", CdTarget::SgiEfs),
-    ("Classic Mac (APM + HFS)", CdTarget::MacHfs),
-    ("Mac OS 8.1+ (APM + HFS+)", CdTarget::MacHfsPlus),
-    ("NeXTSTEP (NeXT label + 4.3BSD UFS)", CdTarget::NextUfs),
-];
-
-/// Bootable hard-disk platforms offered under the "Hard disk" class. Each
-/// builds with its defaults; donor-cloning and custom partition layouts stay on
-/// the CLI (`rb-cli new hd ...`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HdPlatform {
-    X68k,
-    SgiEfs,
-}
-
-const HD_PLATFORMS: &[(&str, HdPlatform)] = &[
-    ("Sharp X68000 (Human68k)", HdPlatform::X68k),
-    ("SGI IRIX (EFS, dvh)", HdPlatform::SgiEfs),
-];
-
-/// The details form's text fields: path, size, name - plus, for a CD-ROM, an
-/// optional source folder and the expand-archives toggle. See
-/// [`NewWizard::field_count`].
-const WIZ_FIELDS: usize = 3;
-
-/// Index of the expand-archives toggle on the CD-ROM details form. The only
-/// non-text row, so the key handler special-cases it.
-const WIZ_FIELD_EXPAND: usize = 4;
-
-/// Index of the expand-gunzip toggle (`--expand-gunzip`).
-const WIZ_FIELD_GUNZIP: usize = 5;
-
-/// Index of the expand-images toggle (`--expand-images`), the last CD-ROM row.
-const WIZ_FIELD_IMAGES: usize = 6;
-
-/// The CD-ROM expansion toggles, as the builders' `--expand-*` flags take them.
-#[derive(Clone, Copy)]
-struct Expand {
-    archives: bool,
-    gunzip: bool,
-    images: bool,
-}
-
-struct NewWizard {
-    step: WizStep,
-    class_sel: usize,
-    fs_sel: usize,
-    /// Details form: 0 = path, 1 = size, 2 = name, 3 = source folder (CD only),
-    /// 4 = expand-archives toggle (CD only).
-    field: usize,
-    path: String,
-    size: String,
-    name: String,
-    /// Host folder to fill a CD-ROM from, empty for a blank disc. Only
-    /// reachable on the CD-ROM class; `rb-cli optical new sgi-efs --from-dir`.
-    from_dir: String,
-    /// Unpack tar / classic-Mac archives found in [`Self::from_dir`] instead of
-    /// copying them in packed; `--expand-archives` on either CD verb. Also
-    /// changes what `--size auto` measures (what the archives unpack to).
-    expand_archives: bool,
-    /// Strip only the gzip layer of `.gz` files in [`Self::from_dir`]; `--expand-gunzip`.
-    expand_gunzip: bool,
-    /// Copy the files out of disk images in [`Self::from_dir`]; `--expand-images`.
-    expand_images: bool,
-    /// Tab-to-browse picker for the path field.
-    picker: Option<FilePicker>,
-    /// Result of the last create attempt (success or error text).
-    status: Option<String>,
-    is_error: bool,
-    /// The existing path the user agreed to replace with a second Enter.
-    overwrite_ok: Option<std::path::PathBuf>,
-}
-
-impl Default for NewWizard {
-    fn default() -> Self {
-        NewWizard {
-            step: WizStep::Class,
-            class_sel: 0,
-            fs_sel: 0,
-            field: 0,
-            path: String::new(),
-            size: "32M".to_string(),
-            name: "rusty-backup".to_string(),
-            from_dir: String::new(),
-            expand_archives: false,
-            expand_gunzip: false,
-            expand_images: false,
-            picker: None,
-            status: None,
-            is_error: false,
-            overwrite_ok: None,
-        }
-    }
-}
-
-impl NewWizard {
-    fn class(&self) -> DiskClass {
-        NEW_CLASSES[self.class_sel.min(NEW_CLASSES.len() - 1)].1
-    }
-    fn class_label(&self) -> &'static str {
-        NEW_CLASSES[self.class_sel.min(NEW_CLASSES.len() - 1)].0
-    }
-    /// Re-seed the size field with a sensible default for the selected class,
-    /// but only while it still holds another class's default - so a size the
-    /// user typed is never clobbered by arrowing through the class list.
-    fn seed_size_for_class(&mut self) {
-        const DEFAULTS: [&str; 2] = ["32M", "600M"];
-        let cur = self.size.trim();
-        // `auto` is a size the CD class can produce for itself, so treat it as
-        // a default too — otherwise arrowing off CD-ROM and back would leave a
-        // stale `auto` on a class that can't use it.
-        if cur.is_empty() || cur.eq_ignore_ascii_case("auto") || DEFAULTS.contains(&cur) {
-            self.size = match self.class() {
-                DiskClass::Hd => DEFAULTS[0],
-                DiskClass::Cdrom => DEFAULTS[1],
-            }
-            .to_string();
-        }
-    }
-
-    /// Rows on the details form. The CD-ROM class adds the optional
-    /// source-folder row and the expand-archives toggle; every other class
-    /// stops at name.
-    fn field_count(&self) -> usize {
-        match self.class() {
-            DiskClass::Cdrom => WIZ_FIELD_IMAGES + 1,
-            _ => WIZ_FIELDS,
-        }
-    }
-
-    fn cd_target(&self) -> CdTarget {
-        CD_TARGETS[self.fs_sel.min(CD_TARGETS.len() - 1)].1
-    }
-
-    fn fs_count(&self) -> usize {
-        match self.class() {
-            // The "filesystem" step picks the target platform / disc layout for
-            // a hard disk or a CD.
-            DiskClass::Hd => HD_PLATFORMS.len(),
-            DiskClass::Cdrom => CD_TARGETS.len(),
-        }
-    }
-    fn fs_label(&self, i: usize) -> &'static str {
-        match self.class() {
-            DiskClass::Hd => HD_PLATFORMS[i.min(HD_PLATFORMS.len() - 1)].0,
-            DiskClass::Cdrom => CD_TARGETS[i.min(CD_TARGETS.len() - 1)].0,
-        }
-    }
-}
 
 /// What a finished [`TuiTask`] does to the app, run on the UI thread.
 type TaskDone = Box<dyn FnOnce(&mut App) + Send>;
@@ -1195,8 +1014,8 @@ struct App {
     devices_loaded: bool,
     /// `r` started a device refresh whose end the status line reports.
     refreshing_devices: bool,
-    /// The New Disk creation wizard state (lazily created on first visit).
-    newdisk: Option<NewWizard>,
+    /// The New Disk tab's highlighted entry.
+    newdisk_sel: usize,
     /// The Backup screen state (lazily created on first visit).
     backup: Option<BackupState>,
     /// The Restore screen state (lazily created on first visit).
@@ -1268,7 +1087,7 @@ impl App {
             shell,
             devices_loaded: false,
             refreshing_devices: false,
-            newdisk: None,
+            newdisk_sel: 0,
             backup: None,
             restore: None,
             build_disk: None,
@@ -1526,8 +1345,7 @@ impl App {
             return;
         }
 
-        // The New Disk wizard owns most keys on its tab (Left/Right still switch
-        // tabs; typed text in the details form is consumed here).
+        // New Disk takes Up / Down / Enter; Left / Right still switch tabs.
         if self.current() == TabId::NewDisk && self.handle_newdisk_key(key.code) {
             return;
         }
@@ -1917,9 +1735,6 @@ impl App {
                 self.inspect = Some(InspectState::new(self.shell.recent_handle()));
             }
         }
-        if self.current() == TabId::NewDisk && self.newdisk.is_none() {
-            self.newdisk = Some(NewWizard::default());
-        }
         if self.current() == TabId::Backup {
             if self.backup.is_none() {
                 self.backup = Some(BackupState::new(self.shell.recent_handle()));
@@ -1956,414 +1771,41 @@ impl App {
         }
     }
 
-    /// New Disk wizard keys. Returns `true` when consumed; `false` lets the key
-    /// fall through to the shell (so Left/Right still switch tabs, `q` still
-    /// quits from the class/fs steps, etc.).
+    /// New Disk keys: Up/Down pick an entry, Enter opens Build Disk on it.
     fn handle_newdisk_key(&mut self, code: KeyCode) -> bool {
-        if self.newdisk.is_none() {
-            self.newdisk = Some(NewWizard::default());
-        }
-        // The path field's Tab-to-browse picker is modal while open.
-        if self
-            .newdisk
-            .as_ref()
-            .map(|w| w.picker.is_some())
-            .unwrap_or(false)
-        {
-            let res = self
-                .newdisk
-                .as_mut()
-                .unwrap()
-                .picker
-                .as_mut()
-                .unwrap()
-                .handle_key(code);
-            match res {
-                Some(PickResult::Cancel) => self.newdisk.as_mut().unwrap().picker = None,
-                Some(PickResult::Confirm(path)) => {
-                    let w = self.newdisk.as_mut().unwrap();
-                    w.picker = None;
-                    // Route to whichever field opened the picker — field 3 is
-                    // the CD-ROM source folder, everything else the image path.
-                    let picked = path.to_string_lossy().into_owned();
-                    if w.field == 3 {
-                        w.from_dir = picked;
-                    } else {
-                        w.path = picked;
-                    }
-                }
-                None => {}
+        match code {
+            KeyCode::Up => self.newdisk_sel = self.newdisk_sel.saturating_sub(1),
+            KeyCode::Down => self.newdisk_sel = (self.newdisk_sel + 1).min(NEW_CLASSES.len() - 1),
+            KeyCode::Enter => {
+                let kind = NEW_CLASSES[self.newdisk_sel.min(NEW_CLASSES.len() - 1)].1;
+                self.open_build_disk(kind);
             }
-            return true;
+            _ => return false,
         }
-
-        let step = self.newdisk.as_ref().unwrap().step;
-        // Create is handled outside the borrow below.
-        if step == WizStep::Details && code == KeyCode::Enter {
-            self.newdisk_create();
-            return true;
-        }
-        let w = self.newdisk.as_mut().unwrap();
-        match step {
-            WizStep::Class => match code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    w.class_sel = w.class_sel.saturating_sub(1);
-                    w.fs_sel = 0;
-                    w.seed_size_for_class();
-                    true
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    w.class_sel = (w.class_sel + 1).min(NEW_CLASSES.len() - 1);
-                    w.fs_sel = 0;
-                    w.seed_size_for_class();
-                    true
-                }
-                KeyCode::Enter => {
-                    w.step = WizStep::Fs;
-                    w.status = None;
-                    true
-                }
-                _ => false,
-            },
-            WizStep::Fs => match code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    w.fs_sel = w.fs_sel.saturating_sub(1);
-                    true
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    w.fs_sel = (w.fs_sel + 1).min(w.fs_count() - 1);
-                    true
-                }
-                KeyCode::Enter => {
-                    w.step = WizStep::Details;
-                    w.field = 0;
-                    true
-                }
-                KeyCode::Esc => {
-                    w.step = WizStep::Class;
-                    true
-                }
-                _ => false,
-            },
-            WizStep::Details => match code {
-                KeyCode::Esc => {
-                    w.step = WizStep::Fs;
-                    w.status = None;
-                    true
-                }
-                KeyCode::Down => {
-                    let n = w.field_count();
-                    w.field = (w.field + 1) % n;
-                    true
-                }
-                KeyCode::Up | KeyCode::BackTab => {
-                    let n = w.field_count();
-                    w.field = (w.field + n - 1) % n;
-                    true
-                }
-                // Tab browses on the two path-shaped fields, else advances.
-                KeyCode::Tab => {
-                    match w.field {
-                        0 => {
-                            w.picker = Some(FilePicker::new(PickKind::Any, "Browse for image path"))
-                        }
-                        3 => {
-                            w.picker =
-                                Some(FilePicker::new(PickKind::Dir, "Browse for source folder"))
-                        }
-                        _ => {
-                            let n = w.field_count();
-                            w.field = (w.field + 1) % n;
-                        }
-                    }
-                    true
-                }
-                KeyCode::Backspace => {
-                    w.status = None;
-                    match w.field {
-                        0 => w.path.pop(),
-                        1 => w.size.pop(),
-                        2 => w.name.pop(),
-                        // The toggle rows hold no text to erase.
-                        WIZ_FIELD_EXPAND | WIZ_FIELD_GUNZIP | WIZ_FIELD_IMAGES => None,
-                        _ => w.from_dir.pop(),
-                    };
-                    true
-                }
-                // Space flips the toggle rather than typing into it; every
-                // other row takes it as an ordinary character (a volume name
-                // may well contain one).
-                KeyCode::Char(' ') if w.field == WIZ_FIELD_EXPAND => {
-                    w.status = None;
-                    w.expand_archives = !w.expand_archives;
-                    true
-                }
-                KeyCode::Char(' ') if w.field == WIZ_FIELD_GUNZIP => {
-                    w.status = None;
-                    w.expand_gunzip = !w.expand_gunzip;
-                    true
-                }
-                KeyCode::Char(' ') if w.field == WIZ_FIELD_IMAGES => {
-                    w.status = None;
-                    w.expand_images = !w.expand_images;
-                    true
-                }
-                KeyCode::Char(c) if !c.is_control() => {
-                    w.status = None;
-                    match w.field {
-                        0 => w.path.push(c),
-                        1 => w.size.push(c),
-                        2 => w.name.push(c),
-                        WIZ_FIELD_EXPAND | WIZ_FIELD_GUNZIP | WIZ_FIELD_IMAGES => {}
-                        _ => w.from_dir.push(c),
-                    }
-                    true
-                }
-                _ => false,
-            },
-        }
+        true
     }
 
-    /// Build a `NewCommand` from the wizard and run it through the shared `new`
-    /// verb, which validates and dispatches to the per-fs formatter.
-    fn newdisk_create(&mut self) {
-        let Some(w) = self.newdisk.as_ref() else {
+    /// Switch to the Build Disk tab, started over with `kind` chosen, past its first step.
+    fn open_build_disk(&mut self, kind: crate::controller::build_disk::DiskKind) {
+        use crate::controller::build_disk::BuildDiskAction;
+        let Some(at) = TABS.iter().position(|(t, _)| *t == TabId::Build) else {
             return;
         };
-        let path = expand_tilde(w.path.trim());
-        if path.as_os_str().is_empty() {
-            let w = self.newdisk.as_mut().unwrap();
-            w.status = Some("Enter a path for the new image.".to_string());
-            w.is_error = true;
+        self.active = at;
+        self.on_tab_changed();
+        let Some(b) = self.build_disk.as_mut() else {
             return;
-        }
-        // An existing file is replaced only after a second Enter on the same path (LTU-004).
-        if path.exists() && w.overwrite_ok.as_deref() != Some(path.as_path()) {
-            let w = self.newdisk.as_mut().unwrap();
-            w.status = Some(format!(
-                "{} already exists. Press Enter again to replace it.",
-                path.display()
-            ));
-            w.is_error = true;
-            w.overwrite_ok = Some(path);
-            return;
-        }
-        // One confirmation covers one build, not every later Enter on that path.
-        self.newdisk.as_mut().unwrap().overwrite_ok = None;
-        let w = self.newdisk.as_ref().unwrap();
-        let size = w.size.trim().to_string();
-        let name = w.name.trim().to_string();
-        let from_dir = w.from_dir.trim().to_string();
-        // A CD-ROM is built by `optical new <target>`, which is a different
-        // command tree from `new` — so the wizard produces one of two shapes
-        // and dispatches accordingly rather than forcing everything through
-        // `NewCommand`.
-        if w.class() == DiskClass::Cdrom {
-            let target = w.cd_target();
-            let expand = Expand {
-                archives: w.expand_archives,
-                gunzip: w.expand_gunzip,
-                images: w.expand_images,
-            };
-            self.newdisk_create_cdrom(target, path, size, name, from_dir, expand);
-            return;
-        }
-        // Only the bootable presets are here; any other disk is built in the Build Disk tab.
-        let platform = HD_PLATFORMS[w.fs_sel.min(HD_PLATFORMS.len() - 1)].1;
-        let cmd = NewCommand::Hd {
-            cmd: match platform {
-                HdPlatform::X68k => {
-                    HdCommand::X68k(crate::cli::verbs::new_x68k_hdd::NewX68kHddArgs {
-                        overwrite: true,
-                        image: path.clone(),
-                        size,
-                        variant: crate::cli::verbs::new_x68k_hdd::CliVariant::Sasi,
-                        stub: crate::cli::verbs::new_x68k_hdd::CliStub::Print,
-                        partitions: 1,
-                        system_disk: None,
-                        boot_sector_donor: None,
-                        builtin_boot_sector: false,
-                    })
-                }
-                HdPlatform::SgiEfs => {
-                    HdCommand::SgiEfs(crate::cli::verbs::new_sgi_hdd::NewSgiHddArgs {
-                        overwrite: true,
-                        image: path.clone(),
-                        size,
-                        name,
-                        fs: crate::cli::verbs::new_sgi_hdd::SgiFs::Efs,
-                        label_only: false,
-                        swap: None,
-                        heads: crate::controller::new_disk::DEFAULT_HEADS,
-                        sectors: crate::controller::new_disk::DEFAULT_SECTORS_PER_TRACK,
-                        inodes: None,
-                        bytes_per_inode: None,
-                        // The TUI's "new disk" flow formats only; it
-                        // has no folder picker, so populating stays a
-                        // separate `import` step.
-                        from_dir: None,
-                        expand_archives: false,
-                        expand_gunzip: false,
-                        expand_images: false,
-                        flatten_folders: false,
-                        force: false,
-                        no_permissions: false,
-                        include_appledouble: false,
-                        exclude_appledouble: false,
-                        line_endings: Default::default(),
-                    })
-                }
-            },
         };
-        // A task: building (and filling) a big image takes a while. `new::run` logs
-        // advisories to stderr, which the task silences so they don't land on the alt-screen.
-        self.start_task("Creating the disk image", move |job| {
-            job.set_can_cancel(false);
-            let outcome = crate::cli::verbs::new::run(cmd);
-            Ok(Box::new(move |app: &mut App| {
-                let Some(w) = app.newdisk.as_mut() else {
-                    return;
-                };
-                match outcome {
-                    Ok(()) => {
-                        let size_note = std::fs::metadata(&path)
-                            .map(|m| format!(" ({})", format_size(m.len())))
-                            .unwrap_or_default();
-                        w.status = Some(format!("Created {}{size_note}", path.display()));
-                        w.is_error = false;
-                    }
-                    Err(e) => {
-                        // `{e:#}` shows the whole anyhow context chain (root cause).
-                        w.status = Some(format!("{e:#}"));
-                        w.is_error = true;
-                    }
-                }
-            }) as TaskDone)
-        });
-    }
-
-    /// Build a CD-ROM disc image, optionally filling it from a host folder.
-    ///
-    /// Mirrors `rb-cli optical new <target>`, including `--size auto` and
-    /// `--expand-archives`. Only `--flatten-folders` stays CLI-only: it is
-    /// meaningful for an IRIX `inst` distribution and near-meaningless
-    /// elsewhere, so it would be a fourth row that misleads on two of the
-    /// three targets.
-    fn newdisk_create_cdrom(
-        &mut self,
-        target: CdTarget,
-        path: std::path::PathBuf,
-        size: String,
-        name: String,
-        from_dir: String,
-        expand: Expand,
-    ) {
-        let Expand {
-            archives: expand_archives,
-            gunzip: expand_gunzip,
-            images: expand_images,
-        } = expand;
-        let from = (!from_dir.is_empty()).then(|| expand_tilde(&from_dir));
-        if let Some(d) = &from {
-            if !d.is_dir() {
-                let w = self.newdisk.as_mut().unwrap();
-                w.status = Some(format!("Source folder not found: {}", d.display()));
-                w.is_error = true;
-                return;
-            }
-        }
-        if from.is_none() && size.eq_ignore_ascii_case("auto") {
-            let w = self.newdisk.as_mut().unwrap();
-            w.status = Some("Size 'auto' needs a source folder to measure.".to_string());
-            w.is_error = true;
+        // A running build keeps its screen; New Disk only lands on it.
+        if b.ctl.is_running() {
             return;
         }
-        // A task like `new::run` above; the builders' stderr advisories are silenced.
-        self.start_task("Building the CD-ROM image", move |job| {
-            job.set_can_cancel(false);
-            let outcome = match target {
-                CdTarget::SgiEfs => crate::cli::verbs::new_sgi_cdrom::run(
-                    crate::cli::verbs::new_sgi_cdrom::NewSgiCdromArgs {
-                        overwrite: true,
-                        image: path.clone(),
-                        size,
-                        name,
-                        inodes: None,
-                        bytes_per_inode: None,
-                        from_dir: from,
-                        expand_archives,
-                        expand_gunzip,
-                        expand_images,
-                        flatten_folders: false,
-                        force: false,
-                        no_permissions: false,
-                        include_appledouble: false,
-                        exclude_appledouble: false,
-                    },
-                ),
-                CdTarget::MacHfs | CdTarget::MacHfsPlus => {
-                    let fs = if target == CdTarget::MacHfs {
-                        crate::controller::new_disk::MacCdFs::Hfs
-                    } else {
-                        crate::controller::new_disk::MacCdFs::HfsPlus
-                    };
-                    crate::cli::verbs::new_mac_cdrom::run(
-                        fs,
-                        crate::cli::verbs::new_mac_cdrom::NewMacCdromArgs {
-                            overwrite: true,
-                            image: path.clone(),
-                            size,
-                            name,
-                            from_dir: from,
-                            expand_archives,
-                            expand_gunzip,
-                            expand_images,
-                            force: false,
-                            include_appledouble: false,
-                            exclude_appledouble: false,
-                            block_size: None,
-                        },
-                    )
-                }
-                CdTarget::NextUfs => crate::cli::verbs::new_next_cdrom::run(
-                    crate::cli::verbs::new_next_cdrom::NewNextCdromArgs {
-                        overwrite: true,
-                        image: path.clone(),
-                        size,
-                        name,
-                        from_dir: from,
-                        expand_archives,
-                        expand_gunzip,
-                        expand_images,
-                        flatten_folders: false,
-                        force: false,
-                        no_permissions: false,
-                        include_appledouble: false,
-                        exclude_appledouble: false,
-                        bytes_per_inode: None,
-                    },
-                ),
-            };
-            Ok(Box::new(move |app: &mut App| {
-                let Some(w) = app.newdisk.as_mut() else {
-                    return;
-                };
-                match outcome {
-                    Ok(()) => {
-                        let size_note = std::fs::metadata(&path)
-                            .map(|m| format!(" ({})", format_size(m.len())))
-                            .unwrap_or_default();
-                        w.status = Some(format!("Created {}{size_note}", path.display()));
-                        w.is_error = false;
-                    }
-                    Err(e) => {
-                        // `{e:#}` shows the whole anyhow context chain (root cause).
-                        w.status = Some(format!("{e:#}"));
-                        w.is_error = true;
-                    }
-                }
-            }) as TaskDone)
-        });
+        // From the start, with the output asked for again: a `Next` from a Review step left
+        // earlier would build a disk nobody saw (LTU-012 review).
+        b.act(BuildDiskAction::BuildAnother);
+        b.act(BuildDiskAction::SetKind(kind));
+        b.act(BuildDiskAction::Next);
+        b.sel = 0;
     }
 
     /// Whether the Inspect tab is showing its top-level selectable disk list.
@@ -2451,13 +1893,6 @@ impl App {
         if let Some(ex) = self.explorer.take() {
             ex.release();
         }
-    }
-
-    /// Tests: wait for the running task and apply it, as `tick` would.
-    #[cfg(test)]
-    fn finish_task(&mut self) {
-        self.task.wait();
-        self.poll_task();
     }
 
     /// Apply a finished task, or report how it ended.
@@ -2686,10 +2121,8 @@ impl App {
             }
         }
         if self.current() == TabId::NewDisk {
-            if let Some(w) = &self.newdisk {
-                self.draw_newdisk(frame, area, w);
-                return;
-            }
+            self.draw_newdisk(frame, area);
+            return;
         }
         if self.current() == TabId::Backup {
             if let Some(b) = &self.backup {
@@ -2853,207 +2286,31 @@ impl App {
         lines
     }
 
-    /// The New Disk wizard: media class -> filesystem -> path/size/name, drawn as
-    /// a single-pane form that changes with the current step.
-    fn draw_newdisk(&self, frame: &mut Frame, area: Rect, w: &NewWizard) {
-        let mut lines: Vec<Line> = Vec::new();
-        let (title, step_no): (&str, &str) = match w.step {
-            WizStep::Class => ("New Disk  -  step 1/3: media class", "class"),
-            WizStep::Fs => ("New Disk  -  step 2/3: filesystem", "fs"),
-            WizStep::Details => ("New Disk  -  step 3/3: details", "details"),
-        };
-        let _ = step_no;
-
-        match w.step {
-            WizStep::Class => {
-                lines.push(Line::styled("Pick a media class:", self.palette.accent()));
-                lines.push(Line::raw(""));
-                for (i, (label, _, desc)) in NEW_CLASSES.iter().enumerate() {
-                    let sel = i == w.class_sel;
-                    let marker = if sel { "> " } else { "  " };
-                    let style = if sel {
-                        self.palette
-                            .accent()
-                            .add_modifier(Modifier::REVERSED | Modifier::BOLD)
-                    } else {
-                        self.palette.accent()
-                    };
-                    lines.push(Line::styled(format!("{marker}{label}"), style));
-                    lines.push(Line::styled(format!("     {desc}"), self.palette.dim()));
-                }
-                lines.push(Line::raw(""));
-                lines.push(Line::styled(
-                    "The presets build with their defaults; donor-cloning needs the CLI \
-                     (`rb-cli new hd x68k --system-disk ...`). Floppies, bare volumes \
-                     and partitioned disks of any kind: the Build Disk tab.",
-                    self.palette.dim(),
-                ));
-                lines.push(Line::raw(""));
-                lines.push(Line::styled(
-                    "Up/Down select   Enter next   Left/Right change tab",
-                    self.palette.dim(),
-                ));
-            }
-            WizStep::Fs => {
-                lines.push(Line::from(vec![
-                    Span::styled("Class: ", self.palette.dim()),
-                    Span::styled(w.class_label(), self.palette.accent()),
-                ]));
-                lines.push(Line::raw(""));
-                lines.push(Line::styled("Pick a filesystem:", self.palette.accent()));
-                lines.push(Line::raw(""));
-                let visible = area.height.saturating_sub(8) as usize;
-                let start = w.fs_sel.saturating_sub(visible.saturating_sub(1));
-                for i in start..w.fs_count().min(start + visible.max(1)) {
-                    let sel = i == w.fs_sel;
-                    let marker = if sel { "> " } else { "  " };
-                    let style = if sel {
-                        self.palette
-                            .accent()
-                            .add_modifier(Modifier::REVERSED | Modifier::BOLD)
-                    } else {
-                        self.palette.accent()
-                    };
-                    lines.push(Line::styled(format!("{marker}{}", w.fs_label(i)), style));
-                }
-                lines.push(Line::raw(""));
-                lines.push(Line::styled(
-                    "Up/Down select   Enter next   Esc back",
-                    self.palette.dim(),
-                ));
-            }
-            WizStep::Details => {
-                let fs_label = w.fs_label(w.fs_sel);
-                lines.push(Line::from(vec![
-                    Span::styled("Creating: ", self.palette.dim()),
-                    Span::styled(
-                        format!("{} / {fs_label}", w.class_label()),
-                        self.palette.accent(),
-                    ),
-                ]));
-                lines.push(Line::raw(""));
-                let field = |idx: usize, label: &str, val: &str, hint: &str| -> Line<'static> {
-                    let active = w.field == idx;
-                    let cursor = if active {
-                        Span::styled(" ", self.palette.accent().add_modifier(Modifier::REVERSED))
-                    } else {
-                        Span::raw("")
-                    };
-                    let shown = if val.is_empty() && !active {
-                        hint.to_string()
-                    } else {
-                        val.to_string()
-                    };
-                    let val_style = if val.is_empty() && !active {
-                        self.palette.dim()
-                    } else {
-                        Style::default()
-                    };
-                    Line::from(vec![
-                        Span::styled(format!("  {label:<8}"), self.palette.accent()),
-                        Span::styled(shown, val_style),
-                        cursor,
-                    ])
-                };
-                lines.push(field(
-                    0,
-                    "Path:",
-                    &w.path,
-                    "(type a path, or Tab to browse)",
-                ));
-                lines.push(field(
-                    1,
-                    "Size:",
-                    &w.size,
-                    if w.class() == DiskClass::Cdrom {
-                        "600M (or auto)"
-                    } else {
-                        "800K"
-                    },
-                ));
-                lines.push(field(2, "Name:", &w.name, "rusty-backup"));
-                if w.class() == DiskClass::Cdrom {
-                    lines.push(field(
-                        3,
-                        "From:",
-                        &w.from_dir,
-                        "(optional: folder to fill the disc from, Tab to browse)",
-                    ));
-                    // The toggles only bite with a source folder, so they read
-                    // dim until one is set.
-                    let armed = !w.from_dir.trim().is_empty();
-                    let toggle = |row: usize, label: &str, on: bool, text: &str| {
-                        let active = w.field == row;
-                        let box_ = if on { "[x]" } else { "[ ]" };
-                        let label_style = if armed || active {
-                            Style::default()
-                        } else {
-                            self.palette.dim()
-                        };
-                        Line::from(vec![
-                            Span::styled(format!("  {label:<8}"), self.palette.accent()),
-                            Span::styled(format!("{box_} {text}"), label_style),
-                            if active {
-                                Span::styled(
-                                    " ",
-                                    self.palette.accent().add_modifier(Modifier::REVERSED),
-                                )
-                            } else {
-                                Span::raw("")
-                            },
-                        ])
-                    };
-                    lines.push(toggle(
-                        WIZ_FIELD_EXPAND,
-                        "Expand:",
-                        w.expand_archives,
-                        "unpack .tar / .zip / .sit / .cpt / .hqx into the disc",
-                    ));
-                    lines.push(toggle(
-                        WIZ_FIELD_GUNZIP,
-                        "Gunzip:",
-                        w.expand_gunzip,
-                        "strip the gzip layer only (.tar.gz -> .tar)",
-                    ));
-                    lines.push(toggle(
-                        WIZ_FIELD_IMAGES,
-                        "Images:",
-                        w.expand_images,
-                        "copy the files out of .dsk / .img / .dmg / .hfv",
-                    ));
-                }
-                lines.push(Line::raw(""));
-                if let Some(s) = &w.status {
-                    let style = if w.is_error {
-                        self.palette.warn()
-                    } else {
-                        self.palette.accent()
-                    };
-                    lines.push(Line::styled(format!("  {s}"), style));
-                    lines.push(Line::raw(""));
-                }
-                lines.push(Line::styled(
-                    if w.class() == DiskClass::Cdrom {
-                        "Up/Down field   Tab browse (path/folder)   Space toggle   Enter create   Esc back"
-                    } else {
-                        "Up/Down field   Tab browse (path/folder)   Enter create   Esc back"
-                    },
-                    self.palette.dim(),
-                ));
-            }
+    /// The New Disk tab: its two entries and what each opens.
+    fn draw_newdisk(&self, frame: &mut Frame, area: Rect) {
+        let mut lines = vec![
+            Line::raw("Pick what to make; Enter opens Build Disk on it."),
+            Line::raw(""),
+        ];
+        for (i, (label, _, hint)) in NEW_CLASSES.iter().enumerate() {
+            let on = i == self.newdisk_sel.min(NEW_CLASSES.len() - 1);
+            let style = if on {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::styled(
+                format!("{} {label}", if on { ">" } else { " " }),
+                style,
+            ));
+            lines.push(Line::styled(format!("    {hint}"), self.palette.dim()));
         }
-
         frame.render_widget(
             Paragraph::new(Text::from(lines))
-                .block(self.pane_block(title, true))
+                .block(self.pane_block("New Disk", true))
                 .wrap(Wrap { trim: false }),
             area,
         );
-
-        // The path field's browse picker draws on top.
-        if let Some(picker) = &w.picker {
-            picker.draw(frame, area, self.palette, self.border);
-        }
     }
 
     /// The Convert screen: the form, the file list and the run.
@@ -3239,26 +2496,12 @@ impl App {
             self.draw_footer_badge(frame, cols[1]);
             return;
         } else if self.current() == TabId::NewDisk {
-            let step = self.newdisk.as_ref().map(|w| w.step);
-            match step {
-                Some(WizStep::Details) => {
-                    let mut keys = vec![("<-/->", "Tabs"), ("Up/Dn", "Field"), ("Tab", "Browse")];
-                    // The toggle row only exists on the CD-ROM class.
-                    if self.newdisk.as_ref().map(|w| w.class()) == Some(DiskClass::Cdrom) {
-                        keys.push(("Space", "Toggle"));
-                    }
-                    keys.push(("Enter", "Create"));
-                    keys.push(("Esc", "Back"));
-                    keys
-                }
-                _ => vec![
-                    ("<-/->", "Tabs"),
-                    ("Up/Dn", "Select"),
-                    ("Enter", "Next"),
-                    ("Esc", "Back"),
-                    ("?", "Help"),
-                ],
-            }
+            vec![
+                ("<-/->", "Tabs"),
+                ("Up/Dn", "Select"),
+                ("Enter", "Open"),
+                ("?", "Help"),
+            ]
         } else if self.current() == TabId::Settings {
             vec![
                 ("<-/->", "Tabs"),
@@ -3479,7 +2722,8 @@ impl App {
             TabId::Commander => Text::default(),
             // The Convert screen draws its own tab.
             TabId::Convert => Text::default(),
-            TabId::NewDisk => self.newdisk_content(),
+            // The New Disk screen draws its own tab.
+            TabId::NewDisk => Text::default(),
             TabId::Build => self.stub(
                 "Build a disk: partitioned or one volume, to an image file or a device.",
                 &[
@@ -3503,17 +2747,6 @@ impl App {
             }
         }
         text
-    }
-
-    fn newdisk_content(&self) -> Text<'static> {
-        self.stub(
-            "Bootable presets and CD-ROM images; any other disk is the Build Disk tab.",
-            &[
-                "Bootable hard disk - Sharp X68000 (Human68k) or SGI IRIX (EFS).",
-                "CD-ROM   - an SGI / Mac / NeXT disc, optionally filled from a folder.",
-            ],
-            "Drives `new hd x68k / sgi-efs` and `optical new`.",
-        )
     }
 
     /// A placeholder body: one-line summary, bullet steps, and the milestone /
@@ -5671,178 +4904,50 @@ mod tests {
         assert!(!app.inspect.as_ref().unwrap().dialog_open());
     }
 
-    /// Walk the wizard's class list to a given class the way the arrow keys do.
-    fn wizard_on(class: DiskClass) -> NewWizard {
-        let mut w = NewWizard {
-            class_sel: NEW_CLASSES
-                .iter()
-                .position(|c| c.1 == class)
-                .expect("class"),
-            ..Default::default()
-        };
-        w.seed_size_for_class();
-        w
-    }
-
-    /// The CD-ROM class carries two extra rows - "source folder" and the
-    /// expand-archives toggle. If `field_count` didn't grow with them, Up/Down
-    /// would never reach them and Tab from Name would wrap back to Path.
+    /// LTU-012: New Disk holds no wizard; each entry opens Build Disk on its kind, past step one.
     #[test]
-    fn cdrom_class_exposes_the_source_folder_field() {
-        assert_eq!(
-            wizard_on(DiskClass::Cdrom).field_count(),
-            WIZ_FIELD_IMAGES + 1
-        );
-        assert_eq!(wizard_on(DiskClass::Hd).field_count(), WIZ_FIELDS);
-    }
-
-    /// Space flips the expand-archives toggle on its own row, and stays an
-    /// ordinary character everywhere else - a volume name may contain one.
-    #[test]
-    fn space_toggles_expand_archives_only_on_its_row() {
-        let mut app = App::new_on(DEFAULT_TAB);
-        app.newdisk = Some(wizard_on(DiskClass::Cdrom));
-        {
-            let w = app.newdisk.as_mut().unwrap();
-            w.step = WizStep::Details;
-            w.name = "My".to_string();
-            w.field = 2;
+    fn new_disk_entries_open_build_disk_on_their_kind() {
+        use crate::controller::build_disk::DiskKind;
+        for (downs, kind) in [(0, DiskKind::Preset), (1, DiskKind::Cd)] {
+            let mut app = App::headless_on(tab_index(TabId::NewDisk));
+            for _ in 0..downs {
+                app.on_key_inner(crossterm::event::KeyEvent::new(
+                    KeyCode::Down,
+                    KeyModifiers::NONE,
+                ));
+            }
+            app.on_key_inner(crossterm::event::KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+            ));
+            assert!(app.current() == TabId::Build);
+            let b = app.build_disk.as_ref().expect("Build Disk opened");
+            assert_eq!(b.ctl.kind(), kind);
+            assert_ne!(b.ctl.step(), b.ctl.steps()[0], "past the first step");
         }
-        app.handle_newdisk_key(KeyCode::Char(' '));
-        {
-            let w = app.newdisk.as_ref().unwrap();
-            assert_eq!(w.name, "My ", "Space types into the name field");
-            assert!(!w.expand_archives);
-        }
-
-        app.newdisk.as_mut().unwrap().field = WIZ_FIELD_EXPAND;
-        app.handle_newdisk_key(KeyCode::Char(' '));
-        assert!(app.newdisk.as_ref().unwrap().expand_archives, "toggled on");
-        app.handle_newdisk_key(KeyCode::Char(' '));
-        assert!(
-            !app.newdisk.as_ref().unwrap().expand_archives,
-            "toggled back off"
-        );
-
-        // The toggle row holds no text: typing and Backspace must not corrupt
-        // the source-folder field it sits under.
-        app.newdisk.as_mut().unwrap().from_dir = "/tmp/src".to_string();
-        app.handle_newdisk_key(KeyCode::Char('x'));
-        app.handle_newdisk_key(KeyCode::Backspace);
-        assert_eq!(app.newdisk.as_ref().unwrap().from_dir, "/tmp/src");
-    }
-
-    fn wizard_on_next_cd() -> NewWizard {
-        let mut w = wizard_on(DiskClass::Cdrom);
-        w.fs_sel = CD_TARGETS
-            .iter()
-            .position(|(_, t)| *t == CdTarget::NextUfs)
-            .expect("NeXT target listed");
-        w
-    }
-
-    /// Every CD target has the gunzip and images rows; Space flips each and they hold no text.
-    #[test]
-    fn cd_targets_have_gunzip_and_images_toggle_rows() {
-        assert_eq!(wizard_on_next_cd().field_count(), WIZ_FIELD_IMAGES + 1);
-        assert_eq!(
-            wizard_on(DiskClass::Cdrom).field_count(),
-            WIZ_FIELD_IMAGES + 1
-        );
-
-        let mut app = App::new_on(DEFAULT_TAB);
-        app.newdisk = Some(wizard_on_next_cd());
-        {
-            let w = app.newdisk.as_mut().unwrap();
-            w.step = WizStep::Details;
-            w.from_dir = "/tmp/src".to_string();
-            w.field = WIZ_FIELD_GUNZIP;
-        }
-        app.handle_newdisk_key(KeyCode::Char(' '));
-        let w = app.newdisk.as_ref().unwrap();
-        assert!(
-            w.expand_gunzip && !w.expand_archives,
-            "only the gunzip row flipped"
-        );
-        app.newdisk.as_mut().unwrap().field = WIZ_FIELD_IMAGES;
-        app.handle_newdisk_key(KeyCode::Char(' '));
-        let w = app.newdisk.as_ref().unwrap();
-        assert!(
-            w.expand_images && !w.expand_archives,
-            "the images row flipped"
-        );
-        app.handle_newdisk_key(KeyCode::Char('x'));
-        app.handle_newdisk_key(KeyCode::Backspace);
-        assert_eq!(app.newdisk.as_ref().unwrap().from_dir, "/tmp/src");
-    }
-
-    /// The wizard's NeXT target reaches `optical new next-ufs` and leaves a NeXT disc.
-    #[test]
-    fn wizard_builds_a_next_cd() {
+        // Left on its last step, Build Disk starts over rather than building what that step held.
+        use crate::controller::build_disk::{BuildDiskAction, Step};
+        let mut app = App::headless_on(tab_index(TabId::NewDisk));
+        app.open_build_disk(DiskKind::Partitioned);
         let dir = tempfile::tempdir().unwrap();
-        let iso = dir.path().join("next.iso");
-        let mut app = App::new_on(DEFAULT_TAB);
-        let mut w = wizard_on_next_cd();
-        w.step = WizStep::Details;
-        w.path = iso.to_string_lossy().into_owned();
-        w.size = "8M".to_string();
-        app.newdisk = Some(w);
-        app.newdisk_create();
-        app.finish_task();
-        let w = app.newdisk.as_ref().unwrap();
-        assert!(!w.is_error, "{:?}", w.status);
-        assert!(
-            crate::controller::test_fixtures::has_next_label(iso.as_path()),
-            "a NeXT label at block 0"
-        );
-    }
-
-    /// Every class needs its own sensible default size, and `auto` - which
-    /// only the CD class can act on - must not survive a move to a class that
-    /// would choke on it.
-    #[test]
-    fn size_default_follows_the_selected_class() {
-        assert_eq!(wizard_on(DiskClass::Hd).size, "32M");
-        assert_eq!(wizard_on(DiskClass::Cdrom).size, "600M");
-
-        // `auto` set on the CD class, then arrow away: must be re-seeded.
-        let mut w = wizard_on(DiskClass::Cdrom);
-        w.size = "auto".to_string();
-        w.class_sel = NEW_CLASSES
-            .iter()
-            .position(|c| c.1 == DiskClass::Hd)
-            .unwrap();
-        w.seed_size_for_class();
-        assert_eq!(w.size, "32M", "'auto' must not leak onto a non-CD class");
-
-        // A size the user typed is still never clobbered.
-        let mut w = wizard_on(DiskClass::Hd);
-        w.size = "1440K".to_string();
-        w.class_sel = NEW_CLASSES
-            .iter()
-            .position(|c| c.1 == DiskClass::Cdrom)
-            .unwrap();
-        w.seed_size_for_class();
-        assert_eq!(w.size, "1440K");
-    }
-
-    /// The "filesystem" step doubles as the disc-layout picker for a CD, so
-    /// its list has to be non-empty and indexable without panicking.
-    #[test]
-    fn cdrom_class_offers_a_disc_target() {
-        let w = wizard_on(DiskClass::Cdrom);
-        assert_eq!(w.fs_count(), CD_TARGETS.len());
-        assert!(w.fs_count() > 0);
-        // Out-of-range selection clamps rather than panicking, matching the
-        // other classes.
-        assert_eq!(w.fs_label(999), CD_TARGETS[CD_TARGETS.len() - 1].0);
-        assert_eq!(CD_TARGETS[0].1, CdTarget::SgiEfs);
-        assert!(
-            CD_TARGETS
-                .iter()
-                .any(|(_, t)| *t == CdTarget::MacHfs || *t == CdTarget::MacHfsPlus),
-            "the Mac disc targets are reachable from the wizard"
-        );
+        let b = app.build_disk.as_mut().unwrap();
+        b.act(BuildDiskAction::Picked {
+            purpose: crate::controller::build_disk::purpose::OUTPUT_IMAGE,
+            path: Some(dir.path().join("out.img")),
+        });
+        while b.ctl.step() != Step::Review && b.ctl.next_blocked().is_none() {
+            b.act(BuildDiskAction::Next);
+        }
+        assert_eq!(b.ctl.step(), Step::Review, "{:?}", b.ctl.next_blocked());
+        app.active = tab_index(TabId::NewDisk);
+        app.on_key_inner(crossterm::event::KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ));
+        let b = app.build_disk.as_ref().unwrap();
+        assert!(!b.ctl.is_running(), "no build started");
+        assert_eq!(b.ctl.kind(), DiskKind::Preset);
+        assert_ne!(b.ctl.step(), Step::Review);
     }
 
     fn tab_index(tab: TabId) -> usize {
