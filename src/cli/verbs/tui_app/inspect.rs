@@ -967,7 +967,7 @@ impl InspectState {
     }
 
     fn open_resize(&mut self) {
-        if let Some(plan) = self.ctl.resize_plan() {
+        if let Some(plan) = self.ctl.begin_resize() {
             self.zact(ResizeAction::Open(Box::new(plan)));
             self.rwin.reset(&self.resize);
         }

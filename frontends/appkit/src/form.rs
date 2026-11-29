@@ -106,6 +106,32 @@ fn fire(slot: &Slot, c: Ctl, ev: Ev) {
     }
 }
 
+/// Clear every delegate, data source and action target under `view`. AppKit holds them
+/// unretained, so they must be gone before the Rust objects behind them are freed (APK-004).
+fn detach(view: &NSView) {
+    use objc2::runtime::AnyObject;
+    use objc2::sel;
+    let nil: *const AnyObject = std::ptr::null();
+    // SAFETY: each setter is sent only to a view that answers it, with nil, on the main thread.
+    unsafe {
+        if view.respondsToSelector(sel!(setDataSource:)) {
+            let _: () = objc2::msg_send![view, setDataSource: nil];
+        }
+        if view.respondsToSelector(sel!(setDelegate:)) {
+            let _: () = objc2::msg_send![view, setDelegate: nil];
+        }
+        if view.respondsToSelector(sel!(setTarget:)) {
+            let _: () = objc2::msg_send![view, setTarget: nil];
+        }
+    }
+    // Into a scroll view's table or text view only: a container may hold a live nested surface.
+    if let Some(scroll) = view.downcast_ref::<objc2_app_kit::NSScrollView>() {
+        if let Some(doc) = scroll.documentView() {
+            detach(&doc);
+        }
+    }
+}
+
 struct Rec {
     body: Retained<NSView>,
     views: Vec<(Ctl, Retained<NSView>)>,
@@ -288,6 +314,10 @@ impl Host for AppKitHost {
             if let Some((w, _)) = &rec.window {
                 w.setDelegate(None);
                 w.orderOut(None);
+            }
+            // Its own views only: the body may hold a nested surface that lives on.
+            for (_, v) in &rec.views {
+                detach(v);
             }
             drop(rec);
         }
@@ -610,20 +640,33 @@ impl Host for AppKitHost {
 
     fn append_text_view(&self, s: Surface, c: Ctl, text: &str, follow: bool) {
         let view = self.with(s, |r| {
-            let entry = r.texts.iter_mut().find(|x| x.0 == c)?;
-            entry.2.push_str(text);
+            // No shadow copy: the view holds the text, and `set_text` compares against it (APK-005).
+            let entry = r.texts.iter().find(|x| x.0 == c)?;
             Some(entry.1.clone())
         });
         if let Some(v) = view {
-            // SAFETY: inserting at the end of the view's own text storage.
+            // SAFETY: appending to and styling the view's own text storage.
             unsafe {
                 if let Some(store) = v.textStorage() {
+                    store.beginEditing();
+                    let start = store.length();
                     let attributed = objc2_foundation::NSAttributedString::from_nsstring(&ns(text));
                     store.appendAttributedString(&attributed);
+                    // Only the new run is styled; restyling the whole log made appends quadratic.
+                    let range = NSRange::new(start, store.length() - start);
+                    let font = crate::app::log_font();
+                    let colour = NSColor::textColor();
+                    let font: &objc2::runtime::AnyObject = &font;
+                    let colour: &objc2::runtime::AnyObject = &colour;
+                    store.addAttribute_value_range(objc2_app_kit::NSFontAttributeName, font, range);
+                    store.addAttribute_value_range(
+                        objc2_app_kit::NSForegroundColorAttributeName,
+                        colour,
+                        range,
+                    );
+                    store.endEditing();
                 }
             }
-            v.setFont(Some(&crate::app::log_font()));
-            v.setTextColor(Some(&NSColor::textColor()));
             if follow {
                 v.scrollRangeToVisible(NSRange::new(v.string().length(), 0));
             }
@@ -856,6 +899,16 @@ impl Host for AppKitHost {
     }
 
     fn remove(&self, s: Surface, c: Ctl) {
+        // Off the view before its delegate and data source are dropped below (APK-004).
+        let view = self.with(s, |r| {
+            r.views
+                .iter()
+                .find(|(x, _)| *x == c)
+                .map(|(_, v)| v.clone())
+        });
+        if let Some(v) = &view {
+            detach(v);
+        }
         let gone = self.with(s, |r| {
             r.delegates.retain(|(x, _)| *x != c);
             r.tables.retain(|t| t.0 != c);
@@ -993,7 +1046,7 @@ impl Host for AppKitHost {
     }
 
     fn quit(&self) {
-        NSApplication::sharedApplication(self.mtm).terminate(None);
+        crate::app::quit_now(&NSApplication::sharedApplication(self.mtm));
     }
 
     fn pick(&self, spec: &PickSpec, folder: bool) -> Option<PathBuf> {

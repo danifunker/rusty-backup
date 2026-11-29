@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSButton, NSControl, NSControlTextEditingDelegate,
     NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSMenuItem, NSPasteboardTypeFileURL,
@@ -278,8 +278,9 @@ pub fn on_change(mtm: MainThreadMarker, f: Box<dyn Fn()>) -> Retained<TextChange
 
 thread_local! {
     static TARGET: OnceCell<Retained<Target>> = const { OnceCell::new() };
-    /// Every control by its controller id, so the menu bar can mirror its state.
-    static CONTROLS: RefCell<Vec<(String, Retained<NSControl>)>> = const { RefCell::new(Vec::new()) };
+    /// Every control by its controller id, so the menu bar can mirror its state. Weak: a closed
+    /// dialog's controls go with it and their entries are pruned (APK-006).
+    static CONTROLS: RefCell<Vec<(String, objc2::rc::Weak<NSControl>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Remember `control` under `id`; a menu item with the same id follows its state.
@@ -287,15 +288,21 @@ pub fn register(control: &NSControl, id: &str) {
     if id.is_empty() {
         return;
     }
-    let keep: Retained<NSControl> = control.retain();
-    CONTROLS.with(|c| c.borrow_mut().push((id.to_string(), keep)));
+    CONTROLS.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(_, v)| v.load().is_some());
+        c.push((id.to_string(), objc2::rc::Weak::from(control)));
+    });
 }
 
 /// Whether the control with `id` is on screen and enabled: what its menu item should say.
 pub fn usable(id: &str) -> bool {
     CONTROLS.with(|c| {
         c.borrow().iter().any(|(i, v)| {
-            i == id && v.isEnabled() && !v.isHiddenOrHasHiddenAncestor() && v.window().is_some()
+            i == id
+                && v.load().is_some_and(|v| {
+                    v.isEnabled() && !v.isHiddenOrHasHiddenAncestor() && v.window().is_some()
+                })
         })
     })
 }
@@ -351,6 +358,8 @@ pub fn progress(mtm: MainThreadMarker) -> Retained<NSProgressIndicator> {
     p.setStyle(NSProgressIndicatorStyle::Bar);
     p.setMinValue(0.0);
     p.setMaxValue(100.0);
+    // Starts determinate, so a first sweep is a change and starts its animation (APK-015).
+    p.setIndeterminate(false);
     p
 }
 
@@ -358,13 +367,18 @@ pub fn progress(mtm: MainThreadMarker) -> Retained<NSProgressIndicator> {
 pub fn set_progress(bar: &NSProgressIndicator, running: bool, pct: Option<u32>) {
     set_visible(bar, running);
     let sweep = running && pct.is_none();
+    // The sweep starts and stops on the change, not on every tick (APK-015).
     if bar.isIndeterminate() != sweep {
         bar.setIndeterminate(sweep);
+        // SAFETY: plain animation calls on the main thread.
+        unsafe {
+            match sweep {
+                true => bar.startAnimation(None),
+                false => bar.stopAnimation(None),
+            }
+        }
     }
-    if sweep {
-        // SAFETY: a plain animation start on the main thread.
-        unsafe { bar.startAnimation(None) };
-    } else {
+    if !sweep {
         bar.setDoubleValue(f64::from(pct.unwrap_or(0)));
     }
 }

@@ -231,10 +231,18 @@ impl InspectTab {
         }
     }
 
+    /// Whether the browse view has edits a quit would lose (GUA-003).
+    pub fn holds_quit(&self) -> bool {
+        self.browse_view.holds_quit()
+    }
+
     /// The running Inspect job other tabs must wait for (export, expand, repack, resize, ...), if any.
     pub fn running_job(&self) -> Option<&'static str> {
         if let Some(job) = self.ctl.running_job() {
             Some(job)
+        } else if self.physical_disk_export.is_writing() {
+            // A physical-disk write is the job other tabs must wait for most (GUB-004).
+            Some("Inspect: Write to disk")
         } else if self.resize_popup.as_ref().is_some_and(|r| r.is_running()) {
             Some("Inspect: Resize")
         } else if self
@@ -611,7 +619,7 @@ impl InspectTab {
     }
 
     fn open_resize_popup(&mut self) {
-        if let Some(plan) = self.ctl.resize_plan() {
+        if let Some(plan) = self.ctl.begin_resize() {
             self.resize_popup = Some(Box::new(super::resize_popup::ResizePopup::new(plan)));
         }
     }

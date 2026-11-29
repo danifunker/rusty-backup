@@ -42,11 +42,13 @@ impl SettingsDialog {
                             ui.label(
                                 egui::RichText::new("Info:")
                                     .size(14.0)
-                                    .color(super::theme::info(ui.visuals()))
+                                    .color(super::theme::info(ui.visuals())),
                             );
                             ui.vertical(|ui| {
-                                ui.label("Rusty Backup uses sudo to request administrator privileges.");
-                                ui.label("You'll be prompted for your password when accessing disk devices.");
+                                ui.label(
+                                    "Rusty Backup asks through the macOS administrator dialog",
+                                );
+                                ui.label("when it opens a disk device.");
                             });
                         });
 

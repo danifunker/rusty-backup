@@ -21,6 +21,16 @@ thread_local! {
     static DELEGATE: RefCell<Option<Retained<Delegate>>> = const { RefCell::new(None) };
     /// Files asked for before the window was built: opened once it is.
     static PENDING: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+    /// The window agreed to quit, so the next `terminate:` goes through.
+    static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A held quit's question is queued, so a second Cmd+Q doesn't ask twice.
+    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Quit for real: the close and Quit paths have both been through `close_asked` by now.
+pub fn quit_now(ns_app: &NSApplication) {
+    QUITTING.with(|q| q.set(true));
+    ns_app.terminate(None);
 }
 
 fn app() -> Option<Rc<MainWindow>> {
@@ -52,6 +62,30 @@ define_class!(
             open_later(paths);
         }
 
+        /// Cmd+Q and the Dock's Quit ask the window first, as its close button does (APK-003).
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(
+            &self,
+            _app: &NSApplication,
+        ) -> objc2_app_kit::NSApplicationTerminateReply {
+            use objc2_app_kit::NSApplicationTerminateReply as Reply;
+            if QUITTING.with(|q| q.get()) {
+                return Reply::TerminateNow;
+            }
+            // Idle, a quit (or a logout) goes straight on; only a held one is asked about.
+            match app().filter(|a| a.quit_held()) {
+                Some(app) if !ASKING.with(|q| q.replace(true)) => {
+                    later(Box::new(move || {
+                        app.close_asked();
+                        ASKING.with(|q| q.set(false));
+                    }));
+                    Reply::TerminateCancel
+                }
+                Some(_) => Reply::TerminateCancel,
+                None => Reply::TerminateNow,
+            }
+        }
+
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn last_window_closed(&self, _app: &NSApplication) -> bool {
             true
@@ -69,17 +103,21 @@ fn open_later(paths: Vec<std::path::PathBuf>) {
 
 /// `RUSTY_BACKUP_APPEARANCE=light|dark` pins the look, so a screenshot tour can shoot both.
 fn force_appearance(ns_app: &NSApplication) {
-    use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
-    let want = std::env::var("RUSTY_BACKUP_APPEARANCE").unwrap_or_default();
-    // SAFETY: AppKit's own appearance name constants.
-    let name = unsafe {
-        match want.as_str() {
-            "dark" => NSAppearanceNameDarkAqua,
-            "light" => NSAppearanceNameAqua,
-            _ => return,
-        }
+    use objc2_app_kit::NSAppearance;
+    // By name, not the 10.14 extern statics, so the binary still loads on 10.13 (APK-002).
+    let name = match std::env::var("RUSTY_BACKUP_APPEARANCE")
+        .unwrap_or_default()
+        .as_str()
+    {
+        "dark" => "NSAppearanceNameDarkAqua",
+        "light" => "NSAppearanceNameAqua",
+        _ => return,
     };
-    ns_app.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    if !ns_app.respondsToSelector(objc2::sel!(setAppearance:)) {
+        return;
+    }
+    let name = objc2_foundation::NSString::from_str(name);
+    ns_app.setAppearance(NSAppearance::appearanceNamed(&name).as_deref());
 }
 
 /// The app's own icon, so a build run outside its bundle (the flows, the tour) shows it in
@@ -125,9 +163,20 @@ fn start(mtm: MainThreadMarker) {
         Box::new(move || ticked.ticked()),
     );
     APP.with(|a| *a.borrow_mut() = Some(app));
-    NSApplication::sharedApplication(mtm).activate();
-    // A file named on the command line, then any Finder asked for while launching.
-    let named = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let ns_app = NSApplication::sharedApplication(mtm);
+    // `activate` is macOS 14+; older systems take the old call (APK-001).
+    if ns_app.respondsToSelector(objc2::sel!(activate)) {
+        ns_app.activate();
+    } else {
+        #[allow(deprecated)]
+        ns_app.activateIgnoringOtherApps(true);
+    }
+    // A file named on the command line (not `-psn_...` or Xcode's flags), then any Finder asked for.
+    let named = std::env::args_os()
+        .nth(1)
+        .filter(|a| !a.to_string_lossy().starts_with('-'))
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.exists());
     let mut pending: Vec<std::path::PathBuf> = named.into_iter().collect();
     pending.extend(PENDING.with(|q| q.take()));
     open_later(pending);

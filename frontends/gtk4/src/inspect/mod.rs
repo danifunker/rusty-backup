@@ -455,9 +455,14 @@ impl InspectScreen {
     }
 
     fn open_resize(&self) {
-        let busy = self.resize.borrow().as_ref().is_some_and(|d| d.is_open());
-        let plan = self.ctrl.borrow().resize_plan();
-        if let (false, Some(plan)) = (busy, plan) {
+        if self.resize.borrow().as_ref().is_some_and(|d| d.is_open()) {
+            return;
+        }
+        // The browse view's staged edits counted first, then its close and any refusal carried out.
+        self.after(Vec::new());
+        let plan = self.ctrl.borrow_mut().begin_resize();
+        self.after(Vec::new());
+        if let Some(plan) = plan {
             let d = ResizeDialog::open(self.notify.clone(), self.host.clone(), plan);
             d.set_devices(&self.devices.borrow());
             *self.resize.borrow_mut() = Some(d);

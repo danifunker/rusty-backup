@@ -125,8 +125,13 @@ pub fn ask(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[String]
         a.addButtonWithTitle(&ns(b));
     }
     a.addButtonWithTitle(&ns("Cancel"));
-    let i = (a.runModal() - NSAlertFirstButtonReturn).max(0) as usize;
-    (i < buttons.len()).then_some(i)
+    // A stop / abort response is no button, so Cancel, not the first (APK-010).
+    button_index(a.runModal()).filter(|i| *i < buttons.len())
+}
+
+/// The button a modal response names, `None` for a stop / abort or anything else.
+fn button_index(response: isize) -> Option<usize> {
+    usize::try_from(response - NSAlertFirstButtonReturn).ok()
 }
 
 pub(crate) fn confirm(mtm: MainThreadMarker, spec: &ConfirmSpec) -> bool {
@@ -135,6 +140,10 @@ pub(crate) fn confirm(mtm: MainThreadMarker, spec: &ConfirmSpec) -> bool {
     a.addButtonWithTitle(&ns("Cancel"));
     if spec.destructive {
         a.setAlertStyle(NSAlertStyle::Critical);
+        // No Return default: only a deliberate click overwrites a disk; Esc still cancels (APK-007).
+        if let Some(go) = a.buttons().iter().next() {
+            go.setKeyEquivalent(&ns(""));
+        }
     }
     a.runModal() == NSAlertFirstButtonReturn
 }
@@ -153,11 +162,9 @@ pub(crate) fn choose(mtm: MainThreadMarker, spec: &ChoiceSpec) -> usize {
     {
         b.setKeyEquivalent(&ns("\u{1b}"));
     }
-    let i = (a.runModal() - NSAlertFirstButtonReturn).max(0) as usize;
-    if i < spec.choices.len() {
-        i
-    } else {
-        spec.dismiss
+    match button_index(a.runModal()) {
+        Some(i) if i < spec.choices.len() => i,
+        _ => spec.dismiss,
     }
 }
 

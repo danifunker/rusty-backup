@@ -649,9 +649,9 @@ impl CommanderScreen {
         }
     }
 
-    /// Staged edits would be lost if the window closed now.
-    pub fn has_staged_edits(&self) -> bool {
-        self.ctrl.borrow().has_staged_edits()
+    /// A quit would lose or cut off something here: staged edits, a write, an unsaved Edit Mode.
+    pub fn holds_quit(&self) -> bool {
+        self.ctrl.borrow().quit_needs_asking()
     }
 
     /// The window is closing with edits staged: ask the controller, which may quit after.

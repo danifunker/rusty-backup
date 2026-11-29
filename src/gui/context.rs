@@ -11,7 +11,7 @@
 //!
 //! Extracted from per-tab argument lists per §5 of `docs/codecleanup.md`.
 
-use rusty_backup::device::DiskDevice;
+use rusty_backup::controller::app::DiskDevice;
 
 use rusty_backup::controller::log::LogStore;
 

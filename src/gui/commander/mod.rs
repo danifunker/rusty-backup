@@ -122,13 +122,19 @@ impl CommanderMode {
 
     /// The window is closing: `true` holds it while the controller asks about staged edits.
     pub fn hold_quit(&mut self, ctx: &egui::Context) -> bool {
-        if !self.ctl.has_staged_edits() {
+        // An unsaved Edit Mode copy holds it too (GUA-003); a write is the app's job question.
+        if self.ctl.writing() || !self.ctl.quit_needs_asking() {
             return false;
         }
         if !self.effects.modal_open() {
             self.dispatch(ctx, A::RequestQuit);
         }
         true
+    }
+
+    /// A copy, apply or Edit Mode save is in flight.
+    pub fn writing(&self) -> bool {
+        self.ctl.writing()
     }
 
     /// The Settings dialog cleared the persisted recent lists.

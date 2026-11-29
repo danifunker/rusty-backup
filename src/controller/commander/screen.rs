@@ -1587,6 +1587,14 @@ impl CommanderController {
         Vec::new()
     }
 
+    /// Whether a quit now has something to say first: a write in flight, staged edits, or an
+    /// unsaved Edit Mode copy. `RequestQuit` then says it; otherwise a quit can go straight on.
+    pub fn quit_needs_asking(&self) -> bool {
+        self.writing()
+            || self.has_staged_edits()
+            || (self.modes_active() && self.has_unsaved_edits())
+    }
+
     /// A write is in flight (a pane's apply or tool, a copy, an Edit Mode save): closing kills it.
     pub fn writing(&self) -> bool {
         let panes = [&self.left, &self.right].iter().any(|p| p.writing_now());

@@ -20,7 +20,7 @@ pub struct State {
     painter: Option<Painter>,
     /// The last click and the canvas's size then.
     click: Cell<Option<(f64, f64, f64, f64)>>,
-    on_click: Option<Box<dyn Fn()>>,
+    on_click: Option<std::rc::Rc<dyn Fn()>>,
 }
 
 define_class!(
@@ -56,9 +56,9 @@ define_class!(
                 .borrow()
                 .click
                 .set(Some((at.x, at.y, b.size.width, b.size.height)));
-            // Out of the borrow: the screen reads the click back through the host.
-            let state = self.ivars().borrow();
-            if let Some(f) = &state.on_click {
+            // Out of the borrow: the screen reads the click back through the host (APK-013).
+            let on_click = self.ivars().borrow().on_click.clone();
+            if let Some(f) = on_click {
                 f();
             }
         }
@@ -75,7 +75,7 @@ impl Canvas {
         let state = State {
             painter: Some(painter),
             click: Cell::new(None),
-            on_click: Some(on_click),
+            on_click: Some(std::rc::Rc::from(on_click)),
         };
         let this = mtm.alloc::<Canvas>().set_ivars(RefCell::new(state));
         // SAFETY: NSView's designated initialiser.
@@ -114,7 +114,15 @@ impl AppKitPen {
                 1.0,
             ),
             Ink::Label => NSColor::labelColor(),
-            Ink::Separator => NSColor::separatorColor(),
+            // `separatorColor` is 10.14+; 10.13 takes the grid colour (APK-002).
+            Ink::Separator
+                if <NSColor as objc2::ClassType>::class()
+                    .class_method(objc2::sel!(separatorColor))
+                    .is_some() =>
+            {
+                NSColor::separatorColor()
+            }
+            Ink::Separator => NSColor::gridColor(),
             Ink::OnFill if self.dark => NSColor::whiteColor(),
             Ink::OnFill => NSColor::blackColor(),
         }

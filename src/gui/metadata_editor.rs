@@ -6,28 +6,18 @@
 //! Mode's File Info window stage identical edits. Each widget is read-only
 //! when `edit_mode` is false and a full editor (text fields + dictionary
 //! pulldown + Set/Reset) when true. Instead of touching a `BrowseView`, they
-//! take a [`MetadataSink`] (an `EditQueue` stages directly; Commander's sends the
-//! [`MetadataEdit`] to its controller), the per-entry editor scratch state, and a
+//! take a [`MetadataSink`] (Commander's sends the [`MetadataEdit`] to its
+//! controller, which checks read-only and busy first), the per-entry editor scratch state, and a
 //! human-readable result string by mutable reference.
 
 use rusty_backup::controller::commander::metadata as rules;
 use rusty_backup::controller::commander::{EditQueue, FileEntry, IdNameMap, MetadataEdit, Xattr};
 
-/// Where an editor's change goes: straight onto a queue, or back to a controller as an action.
+/// Where an editor's change goes: back to a controller as an action.
 pub trait MetadataSink {
     fn queue(&self) -> &EditQueue;
     /// Stage `edit`; `Some` is the result line to show now.
     fn stage(&mut self, edit: MetadataEdit) -> Option<String>;
-}
-
-impl MetadataSink for EditQueue {
-    fn queue(&self) -> &EditQueue {
-        self
-    }
-
-    fn stage(&mut self, edit: MetadataEdit) -> Option<String> {
-        Some(self.stage_metadata(edit))
-    }
 }
 
 /// Inline editor state for an HFS/HFS+ file's type and creator codes.

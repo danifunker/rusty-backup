@@ -458,12 +458,28 @@ impl MainWindow {
     }
 
     /// The window asked to close: Commander's staged edits would be lost, so its controller asks.
-    fn close_asked(&self) {
+    /// Whether quitting now has a question to ask first; Quit goes straight on otherwise.
+    pub fn quit_held(&self) -> bool {
+        let commander = self.commander.borrow().clone();
+        commander.is_some_and(|c| c.holds_quit()) || self.running_job().is_some()
+    }
+
+    /// The close button and Quit both land here (APK-003).
+    pub fn close_asked(&self) {
         let held = self.commander.borrow().clone();
-        match held.filter(|c| c.has_staged_edits()) {
-            Some(c) => c.hold_quit(),
-            None => self.ui.quit(),
+        if let Some(c) = held.filter(|c| c.holds_quit()) {
+            c.hold_quit();
+            return;
         }
+        // Quitting stops a disk job part way, so it is asked for.
+        if let Some(what) = self.running_job() {
+            let buttons = ["Keep Running".to_string(), "Quit Anyway".to_string()];
+            let message = format!("{what} is still running. Quitting now stops it part way.");
+            if self.ui.ask("A job is still running", &message, &buttons) != Some(1) {
+                return;
+            }
+        }
+        self.ui.quit();
     }
 
     /// Files dropped on the window at `(x, y)`: Commander takes them by pane, else the screen on
@@ -606,13 +622,13 @@ impl MainWindow {
         }
     }
 
-    /// One disk job at a time: each screen hears who else runs.
-    fn lock_screens(&self) {
+    /// The screens' jobs, by tab: `Some(job)` for each running one.
+    fn jobs(&self) -> [(&'static str, Option<&'static str>); 6] {
         #[cfg(feature = "optical")]
         let optical = self.optical.is_running().then_some("Optical");
         #[cfg(not(feature = "optical"))]
         let optical: Option<&'static str> = None;
-        let running = [
+        [
             ("Inspect", self.inspect.running_job()),
             ("Backup", self.backup.is_running().then_some("Backup")),
             ("Restore", self.restore.is_running().then_some("Restore")),
@@ -622,7 +638,17 @@ impl MainWindow {
             ),
             ("Optical", optical),
             ("Convert", self.convert.is_running().then_some("Convert")),
-        ];
+        ]
+    }
+
+    /// The first running job, if any.
+    fn running_job(&self) -> Option<&'static str> {
+        self.jobs().into_iter().find_map(|(_, r)| r)
+    }
+
+    /// One disk job at a time: each screen hears who else runs.
+    fn lock_screens(&self) {
+        let running = self.jobs();
         let elsewhere = |me: &str| {
             running
                 .iter()

@@ -31,7 +31,7 @@ impl ResizePopup {
     }
 
     /// A refreshed device list: a device that left closes the window unwritten.
-    pub fn reconcile_devices(&mut self, devices: &[rusty_backup::device::DiskDevice]) {
+    pub fn reconcile_devices(&mut self, devices: &[rusty_backup::controller::app::DiskDevice]) {
         self.ctl.reconcile_devices(devices);
     }
 

@@ -498,9 +498,14 @@ impl InspectScreen {
 
     /// Resize Partitions: a dialog with its own controller, on the table read here.
     fn open_resize(&self) {
-        let busy = self.resize.borrow().as_ref().is_some_and(|d| d.is_open());
-        let plan = self.ctrl.borrow().resize_plan();
-        if let (false, Some(plan)) = (busy, plan) {
+        if self.resize.borrow().as_ref().is_some_and(|d| d.is_open()) {
+            return;
+        }
+        // The browse view's staged edits counted first, then its close and any refusal carried out.
+        self.after(Vec::new());
+        let plan = self.ctrl.borrow_mut().begin_resize();
+        self.after(Vec::new());
+        if let Some(plan) = plan {
             let d = ResizeWindow::open(
                 self.ui.clone(),
                 self.notify.clone(),
