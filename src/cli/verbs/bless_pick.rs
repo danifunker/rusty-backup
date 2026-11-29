@@ -93,7 +93,7 @@ fn load_child_dirs(fs: &mut dyn Filesystem, parent: &FileEntry) -> Vec<FileEntry
 /// Whether a node's children have been examined yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildState {
-    /// Never expanded — we don't yet know if it has subfolders.
+    /// Never expanded - we don't yet know if it has subfolders.
     Unknown,
     /// Expanded once and found to have no subfolders (a leaf).
     Leaf,
@@ -310,7 +310,7 @@ struct RowView<'a> {
 
 /// RAII terminal mode guard: enters raw mode + the alternate screen on
 /// construction and unconditionally restores both (and the cursor) on drop,
-/// including during unwinding — critical so a panic can't wedge the console.
+/// including during unwinding - critical so a panic can't wedge the console.
 struct TermGuard;
 
 impl TermGuard {

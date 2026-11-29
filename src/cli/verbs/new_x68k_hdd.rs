@@ -1,4 +1,4 @@
-//! `rb-cli new-x68k-hdd IMG --size 16M [--scsi] [--system-disk PATH.DIM]`
+//! `rb-cli new hd x68k IMG --size 16M [--scsi] [--system-disk PATH.DIM]`
 //! — Build a self-bootable Sharp X68000 HDD image with an X68K partition
 //! table, IPL stub, and a blank or donor-cloned Human68k partition.
 //!
@@ -39,12 +39,12 @@ impl From<CliVariant> for HddVariant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliStub {
     /// Byte 0 is `BRA.S self` (2 bytes). IPL ROM chains in, code halts.
-    /// Minimum-footprint stub — useful for engine validation when you
+    /// Minimum-footprint stub - useful for engine validation when you
     /// don't need any visible output.
     Halt,
     /// Byte 0 is `BRA.S +2` followed by a clean-room 68000 stub that
     /// calls IOCS `B_PRINT` (function $21 via TRAP #15) to clear the
-    /// screen and print a "Rusty Backup X68000 HDD — Boot Human68k from
+    /// screen and print a "Rusty Backup X68000 HDD - Boot Human68k from
     /// FDD0 to mount as C:" banner before halting.
     Print,
 }
@@ -68,7 +68,7 @@ pub struct NewX68kHddArgs {
     pub overwrite: bool,
 
     /// Disk size, accepting plain bytes or `K`/`KiB`/`M`/`MiB`/`G`/`GiB`
-    /// suffixes (e.g. `8M`, `16M`). Defaults to `16M` — large enough for
+    /// suffixes (e.g. `8M`, `16M`). Defaults to `16M` - large enough for
     /// a full Human68k system clone plus room for user files.
     #[arg(long, default_value = "16M")]
     pub size: String,
@@ -87,7 +87,7 @@ pub struct NewX68kHddArgs {
     /// data area is split equally; partition 1 (slot 0) is the one
     /// that gets `--system-disk` files and the optional
     /// `--boot-sector-donor` overlay. Other partitions are formatted
-    /// blank FAT12/16. Defaults to 1 — multi-partition only matters
+    /// blank FAT12/16. Defaults to 1 - multi-partition only matters
     /// when you want separate volumes for system / games / scratch on
     /// the same HDD.
     #[arg(long, default_value = "1")]
@@ -111,7 +111,7 @@ pub struct NewX68kHddArgs {
     /// Optional donor *real* Sharp X68000 SCSI HDD whose Human68k
     /// partition boot sector (Sharp IPL Copyright 1990 SHARP) we'll
     /// extract and overlay onto the output partition. Eliminates the
-    /// post-build `SWITCH.X /HD` step — the HDD self-boots straight
+    /// post-build `SWITCH.X /HD` step - the HDD self-boots straight
     /// to `C:>` on every power-on.
     ///
     /// **Well-known donor**: `hd0.hds` (100 MB Sharp / Keisoku Giken
@@ -132,7 +132,7 @@ pub struct NewX68kHddArgs {
     /// FAT geometry, so any `--size` works regardless of donor size.
     /// Well-known OEMs (`SHARP/KG    `, `Hudson...`, `Hero...`,
     /// `SxSI...`) pass silently; unfamiliar OEMs log a warning and
-    /// proceed — most community SCSI formatters share the same Sharp/KG
+    /// proceed - most community SCSI formatters share the same Sharp/KG
     /// BPB layout so they boot fine after patching.
     ///
     /// **Naked-sector mode**: passing a file that's exactly one sector
@@ -142,10 +142,10 @@ pub struct NewX68kHddArgs {
     /// (`hero_soft_boot.bin` is 1 KB) instead of carrying around a
     /// full 100+ MB HDD image.
     ///
-    /// **SASI variant**: shipped experimental — accepts donors whose
+    /// **SASI variant**: shipped experimental - accepts donors whose
     /// byte 0 carries either the `\x82w68000W` Sharp empty-marker or a
     /// `0x60` BRA opcode (self-bootable IPL discs like `Bomberman.hdf`).
-    /// OEM marker can be `SHARP/KG    ` or `Hudson...` — the latter
+    /// OEM marker can be `SHARP/KG    ` or `Hudson...` - the latter
     /// only logs a warning rather than failing. The donor's BPB ships
     /// verbatim (no patching) since we don't have a validated Sharp/KG
     /// SASI donor to develop the patch against, so for the boot to
@@ -153,8 +153,8 @@ pub struct NewX68kHddArgs {
     /// partition size and FAT geometry exactly. If the boot hangs,
     /// fall back to `--system-disk` + the SWITCH.X workflow.
     ///
-    /// Sharp's boot-sector bytes never live in the rusty-backup repo
-    /// — they flow from the user's donor file into the user's output
+    /// Sharp's boot-sector bytes never live in the rusty-backup repo;
+    /// they flow from the user's donor file into the user's output
     /// file at build time. Same license footprint as `--system-disk`.
     #[arg(long = "boot-sector-donor", conflicts_with = "builtin_boot_sector")]
     pub boot_sector_donor: Option<PathBuf>,
@@ -164,7 +164,7 @@ pub struct NewX68kHddArgs {
     /// requiring `--boot-sector-donor PATH`. SCSI only.
     ///
     /// Convenience for users who don't have any X68000 HDD donor on
-    /// hand — `--system-disk donor.dim --builtin-boot-sector
+    /// hand - `--system-disk donor.dim --builtin-boot-sector
     /// --variant scsi` produces a fully self-bootable HDD with no
     /// SWITCH.X step and no donor file beyond the Human68k system
     /// floppy. The embedded bytes were extracted from the "Eidis 2011"

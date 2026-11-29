@@ -30,7 +30,7 @@ pub struct LsArgs {
     ///
     /// A literal `/` inside a name (classic-Mac volumes allow it) is written
     /// `\/` (and a literal `\` as `\\`). On HFS / HFS+ you may instead use `:`
-    /// as the separator — the native Mac convention — so `/` is just data:
+    /// as the separator - the native Mac convention - so `/` is just data:
     /// `:System Folder:Oxyd b/w`.
     #[arg(default_value = "/")]
     pub path: String,
@@ -75,7 +75,7 @@ pub struct LsArgs {
     pub deleted: bool,
 
     /// Password for encrypted containers (WinImage IMZ, password-protected
-    /// `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume
+    /// `.zip` disks) or an encrypted filesystem (APFS FileVault - the volume
     /// password or personal recovery key).
     #[arg(long)]
     pub password: Option<String>,
@@ -138,7 +138,7 @@ impl LsRow {
     }
 }
 
-/// Emit collected rows in a structured format. Text never reaches here — it
+/// Emit collected rows in a structured format. Text never reaches here - it
 /// stays on [`print_entry`] so its column layout is untouched.
 fn emit_rows(format: OutputFormat, rows: &[LsRow]) -> Result<()> {
     match format {
@@ -258,7 +258,7 @@ pub fn run(args: LsArgs) -> Result<()> {
 
 /// Remote directory listing over an `rb://` reference. Lists either the
 /// daemon's host filesystem (`rb://host/` or a host directory) or the contents
-/// of an image on it (`rb://host/img@N`), auto-detected. Literal paths only —
+/// of an image on it (`rb://host/img@N`), auto-detected. Literal paths only -
 /// globbing would need server-side volume walking, deferred.
 #[cfg(feature = "remote")]
 fn remote_ls(
@@ -405,9 +405,7 @@ fn kind_of(entry: &disk_core::entry::FileEntry) -> &'static str {
     }
 }
 
-fn has_glob_chars(s: &str) -> bool {
-    s.chars().any(|c| matches!(c, '*' | '?' | '[' | '{'))
-}
+use crate::cli::copy_paths::has_glob_chars;
 
 /// True when `path` should be parsed with the colon grammar: only on a
 /// filesystem that reserves `:` (HFS / HFS+) and only when the path actually
@@ -523,7 +521,7 @@ mod tests {
     use fs_mac::hfs::{create_blank_hfs, HfsFilesystem};
     use std::io::Cursor;
 
-    /// Build a blank HFS volume holding `/Oxyd 3.6/Oxyd b/w` — a folder with a
+    /// Build a blank HFS volume holding `/Oxyd 3.6/Oxyd b/w` - a folder with a
     /// child file whose name contains a literal `/` (legal on classic-Mac
     /// volumes). Returns the opened filesystem.
     fn hfs_with_slash_named_file() -> HfsFilesystem<Cursor<Vec<u8>>> {

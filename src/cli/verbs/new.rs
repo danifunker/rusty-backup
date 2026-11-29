@@ -27,7 +27,7 @@ pub use crate::model::format::{DEFAULT_VOLUME_NAME, PRODOS_DEFAULT_VOLUME_NAME};
 use crate::cli::logging::log_stderr;
 use crate::cli::parse::parse_size;
 
-/// The three media classes `new` creates. CD-ROM images are not here —
+/// The three media classes `new` creates. CD-ROM images are not here -
 /// they live under `optical new`.
 #[derive(Debug, Subcommand)]
 pub enum NewCommand {
@@ -36,7 +36,7 @@ pub enum NewCommand {
     Floppy(FloppyArgs),
 
     /// Blank bare single volume of arbitrary size (a "superfloppy"): the
-    /// larger filesystems (NTFS, ext, HFS+, EFS, AFFS, …). No partition table.
+    /// larger filesystems (NTFS, ext, HFS+, EFS, AFFS, ...). No partition table.
     Volume(VolumeArgs),
 
     /// Partition-table-wrapped, self-bootable hard-disk image.
@@ -46,7 +46,7 @@ pub enum NewCommand {
     },
 }
 
-/// Bootable hard-disk targets — each wraps a platform partition table around
+/// Bootable hard-disk targets - each wraps a platform partition table around
 /// a formatted root, so the "filesystem" here is really the platform. Reuses
 /// the standalone builders (formerly `new-x68k-hdd` / `new-sgi-hdd`).
 #[derive(Debug, Subcommand)]
@@ -66,7 +66,7 @@ pub enum HdCommand {
     SgiEfs(super::new_sgi_hdd::NewSgiHddArgs),
 
     /// MBR (DOS / PC) disk with partitions you size and type yourself. The
-    /// partitions come out empty — fill them with `write --partition N` or
+    /// partitions come out empty - fill them with `write --partition N` or
     /// format them with `reformat`.
     Mbr(super::new_partitioned_hd::PartitionedHdArgs),
 
@@ -138,38 +138,38 @@ pub enum HdCommand {
 pub enum FloppyFs {
     /// FAT12 / FAT16 (auto by cluster count at floppy sizes).
     Fat,
-    /// Classic HFS (Mac OS Standard) — a 400/800 KB Mac floppy.
+    /// Classic HFS (Mac OS Standard) - a 400/800 KB Mac floppy.
     Hfs,
-    /// Atari DOS 2.0S (Atari 8-bit) — 90 KB single-density.
+    /// Atari DOS 2.0S (Atari 8-bit) - 90 KB single-density.
     Atari,
-    /// Apple DOS 3.3 (Apple II) — 140 KB 5.25".
+    /// Apple DOS 3.3 (Apple II) - 140 KB 5.25".
     #[value(alias = "appledos", alias = "dos33")]
     AppleDos,
-    /// CP/M (Amstrad / PCW, Einstein, SV-328, Altair, MultiComp, ZX +3) —
+    /// CP/M (Amstrad / PCW, Einstein, SV-328, Altair, MultiComp, ZX +3) -
     /// geometry from `--cpm-preset`.
     Cpm,
-    /// OS-9 / NitrOS-9 RBF (Tandy CoCo, Dragon) — 35-track floppy.
+    /// OS-9 / NitrOS-9 RBF (Tandy CoCo, Dragon) - 35-track floppy.
     #[value(alias = "nitros9", alias = "rbf")]
     Os9,
-    /// UCSD p-System (UCSD Pascal) — defaults to a 140 KB Apple II floppy.
+    /// UCSD p-System (UCSD Pascal) - defaults to a 140 KB Apple II floppy.
     #[value(alias = "pascal", alias = "psystem")]
     Ucsd,
-    /// TR-DOS (ZX Spectrum Beta Disk) — 160/320/640 KB.
+    /// TR-DOS (ZX Spectrum Beta Disk) - 160/320/640 KB.
     #[value(alias = "beta", alias = "betadisk", alias = "zx")]
     Trdos,
-    /// TI-99/4A disk (flat V9T9 `.dsk`) — 90/180/360 KB.
+    /// TI-99/4A disk (flat V9T9 `.dsk`) - 90/180/360 KB.
     #[value(alias = "ti99_4a", alias = "ti994a")]
     Ti99,
-    /// Oric Jasmin (Oric-1 / Atmos / Telestrat) — 178 KB single-sided.
+    /// Oric Jasmin (Oric-1 / Atmos / Telestrat) - 178 KB single-sided.
     #[value(alias = "jasmin")]
     Oric,
-    /// MFS (Macintosh File System) — 400/800 KB pre-HFS floppy.
+    /// MFS (Macintosh File System) - 400/800 KB pre-HFS floppy.
     #[value(alias = "macintosh")]
     Mfs,
-    /// Acorn ADFS E-format (Archimedes / RISC OS) — 800 KB.
+    /// Acorn ADFS E-format (Archimedes / RISC OS) - 800 KB.
     #[value(alias = "acorn")]
     Adfs,
-    /// Minix V1 — classic 30-char-name filesystem, `mkfs.minix -1` geometry.
+    /// Minix V1 - classic 30-char-name filesystem, `mkfs.minix -1` geometry.
     #[value(alias = "minix1")]
     Minix,
 }
@@ -201,7 +201,7 @@ pub enum VolumeFs {
     Hfs,
     /// HFS+ / HFSX (Mac OS Extended). Use --case-sensitive for HFSX.
     Hfsplus,
-    /// BasiliskII HFV — a flat classic-HFS volume, capped at 4063 MB.
+    /// BasiliskII HFV - a flat classic-HFS volume, capped at 4063 MB.
     Hfv,
     /// FAT12 / FAT16 / FAT32, auto-selected by size.
     Fat,
@@ -209,37 +209,37 @@ pub enum VolumeFs {
     Ntfs,
     /// HPFS (OS/2). A bare volume with an empty root directory.
     Hpfs,
-    /// ext2 (Linux) — plain rev-1, no journal or checksums.
+    /// ext2 (Linux) - plain rev-1, no journal or checksums.
     #[value(alias = "ext2")]
     Ext,
-    /// ext3 (Linux) — ext2 plus an empty jbd2 journal.
+    /// ext3 (Linux) - ext2 plus an empty jbd2 journal.
     Ext3,
-    /// ext4 (Linux) — extents + metadata_csum (crc32c) + a jbd2 journal.
+    /// ext4 (Linux) - extents + metadata_csum (crc32c) + a jbd2 journal.
     Ext4,
     /// Amiga FFS / OFS (variant via --affs-variant).
     Affs,
-    /// Amiga PFS3 (`PFS\3`) — a bare volume.
+    /// Amiga PFS3 (`PFS\3`) - a bare volume.
     Pfs3,
-    /// Amiga SFS (`SFS\0`) — a bare volume, minimum 64 blocks (32 KiB).
+    /// Amiga SFS (`SFS\0`) - a bare volume, minimum 64 blocks (32 KiB).
     Sfs,
-    /// ProDOS (Apple II / IIgs) — up to ~32 MiB.
+    /// ProDOS (Apple II / IIgs) - up to ~32 MiB.
     Prodos,
-    /// IRIX EFS (single cylinder group) — a bare EFS superfloppy.
+    /// IRIX EFS (single cylinder group) - a bare EFS superfloppy.
     Efs,
-    /// SGI EFS v1 (IRIS 2000 / 3000) — a bare superfloppy, native byte order.
+    /// SGI EFS v1 (IRIS 2000 / 3000) - a bare superfloppy, native byte order.
     #[value(name = "efs-v1")]
     EfsV1,
-    /// XFS (IRIX 6 / Linux) — a bare v5/CRC volume, minimum 32 MiB.
+    /// XFS (IRIX 6 / Linux) - a bare v5/CRC volume, minimum 32 MiB.
     Xfs,
-    /// Minix V2 — 32-bit zone pointers, `mkfs.minix -2`.
+    /// Minix V2 - 32-bit zone pointers, `mkfs.minix -2`.
     Minix2,
-    /// Minix V3 — 60-char names, `mkfs.minix -3`.
+    /// Minix V3 - 60-char names, `mkfs.minix -3`.
     Minix3,
-    /// BFS (BeOS / Haiku) — a bare volume, minimum 72 MiB. `--big-endian`
+    /// BFS (BeOS / Haiku) - a bare volume, minimum 72 MiB. `--big-endian`
     /// writes the BeOS/PPC byte order.
     #[value(alias = "befs", alias = "beos")]
     Bfs,
-    /// BeOS OFS (the pre-BFS Hobbit BeBox filesystem) — big-endian, 512-byte
+    /// BeOS OFS (the pre-BFS Hobbit BeBox filesystem) - big-endian, 512-byte
     /// sectors.
     #[value(alias = "beos-ofs")]
     Ofs,
@@ -287,7 +287,7 @@ impl VolumeFs {
     }
 }
 
-/// `new floppy <fs> IMG` — a bare floppy-geometry volume.
+/// `new floppy <fs> IMG` - a bare floppy-geometry volume.
 #[derive(Debug, Args)]
 pub struct FloppyArgs {
     /// Filesystem to format (see the per-value help above).
@@ -356,7 +356,7 @@ impl FloppyArgs {
     }
 }
 
-/// `new volume <fs> IMG` — a bare single volume of arbitrary size.
+/// `new volume <fs> IMG` - a bare single volume of arbitrary size.
 #[derive(Debug, Args)]
 pub struct VolumeArgs {
     /// Filesystem to format (see the per-value help above).
@@ -433,7 +433,7 @@ pub struct VolumeArgs {
     #[arg(long = "cluster-size")]
     pub cluster_size: Option<String>,
 
-    /// NTFS only: bytes per sector — 512, 1024, 2048 or 4096. Defaults to 512.
+    /// NTFS only: bytes per sector - 512, 1024, 2048 or 4096. Defaults to 512.
     #[arg(long = "sector-size")]
     pub sector_size: Option<u32>,
 
@@ -537,10 +537,13 @@ pub fn run(cmd: NewCommand) -> Result<()> {
 }
 
 /// A size flag in bytes, clamped to `u32` as the formatters take it.
-fn parse_opt_size(s: Option<&str>, flag: &str) -> Result<Option<u32>> {
-    s.map(|s| parse_size(s).with_context(|| format!("parsing {flag}")))
-        .transpose()
-        .map(|v| v.map(|v| v.min(u32::MAX as u64) as u32))
+pub(crate) fn parse_opt_size(s: Option<&str>, flag: &str) -> Result<Option<u32>> {
+    // A value past 4 GiB is refused, not clamped (LWR-026).
+    s.map(|s| {
+        let v = parse_size(s).with_context(|| format!("parsing {flag}"))?;
+        u32::try_from(v).map_err(|_| anyhow::anyhow!("{flag} must be below 4G (got {v})"))
+    })
+    .transpose()
 }
 
 /// Format through the model and report it the way every `new` verb does.

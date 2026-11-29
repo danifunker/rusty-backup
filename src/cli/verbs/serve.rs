@@ -33,7 +33,7 @@ pub struct ServeArgs {
 
     /// Directory for per-session upload staging blobs (write path). Defaults to
     /// the system temp dir. On a MiSTer point this at a roomy writable mount,
-    /// never tmpfs — large uploads would fill RAM.
+    /// never tmpfs - large uploads would fill RAM.
     #[arg(long = "staging-dir")]
     pub staging_dir: Option<PathBuf>,
 

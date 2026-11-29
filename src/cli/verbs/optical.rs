@@ -27,17 +27,11 @@ use sha2::{Digest, Sha256};
 use crate::backup::LogMessage;
 use crate::cli::logging::log_stderr;
 use crate::cli::output::{emit_envelope, require_non_flat, Envelope, OutputFormat};
-#[cfg(feature = "chd")]
-use crate::optical::convert::{chd_to_bincue, chd_to_iso, to_chd};
+use crate::model::job::{Job, NoNotify, Status};
 
-/// Message for a build that has `optical` but not `chd`.
-#[cfg(not(feature = "chd"))]
-fn no_chd_support(action: &str) -> String {
-    format!("{action} needs CHD support, which this build was compiled without (enable the `chd` feature)")
-}
 use crate::optical::{
-    convert::{bincue_to_iso, iso_to_bincue, ConvertProgress},
-    rip::{run_rip, OpticalTarget, RipConfig, RipFormat, RipProgress},
+    convert::ConvertProgress,
+    rip::{OpticalTarget, RipProgress},
 };
 use crate::rbformats::chd_options::{ChdOptions, ChdProfile};
 use disk_core::display::format_size;
@@ -53,7 +47,7 @@ pub enum OpticalCommand {
     /// List the file tree on an optical disc image.
     Browse(BrowseArgs),
     /// Recursive both-fork (data + resource) disk usage of paths on an optical
-    /// disc image — the disc counterpart of the top-level `du` verb, for
+    /// disc image - the disc counterpart of the top-level `du` verb, for
     /// hybrid Mac discs whose apps keep code in the resource fork.
     Du(OpticalDuArgs),
     /// Print volume-level metadata for an optical disc image (leniently).
@@ -72,7 +66,7 @@ pub enum OpticalCommand {
     },
 }
 
-/// `optical new <target> IMG` — build a blank CD-ROM disc image. Split out from
+/// `optical new <target> IMG` - build a blank CD-ROM disc image. Split out from
 /// `new` because CD geometry and volume-header conventions differ from the
 /// hard-disk / floppy targets.
 #[derive(Debug, Subcommand)]
@@ -88,14 +82,14 @@ pub enum OpticalNewCommand {
     SgiEfs(super::new_sgi_cdrom::NewSgiCdromArgs),
 
     /// Classic Mac CD-ROM (`.iso`): an Apple Partition Map with one
-    /// `Apple_HFS` partition holding a blank HFS volume — what every Mac since
+    /// `Apple_HFS` partition holding a blank HFS volume - what every Mac since
     /// System 3 mounts. Pass `--from-dir` to fill it from a host folder in the
     /// same step (`--size auto` then sizes the disc to fit); otherwise it comes
     /// out blank for `import` / `put`. Mac-only: no ISO 9660 side is written.
     #[command(name = "mac-hfs")]
     MacHfs(super::new_mac_cdrom::NewMacCdromArgs),
 
-    /// Mac CD-ROM with an HFS+ (Mac OS Extended) volume instead of HFS —
+    /// Mac CD-ROM with an HFS+ (Mac OS Extended) volume instead of HFS -
     /// readable by Mac OS 8.1 and later. Same layout and flags as `mac-hfs`.
     #[command(name = "mac-hfsplus")]
     MacHfsPlus(super::new_mac_cdrom::NewMacCdromArgs),
@@ -130,14 +124,14 @@ fn run_new(cmd: OpticalNewCommand) -> Result<()> {
     }
 }
 
-/// `optical boot <SUBCOMMAND>` — El Torito boot-image operations. The disc layer
+/// `optical boot <SUBCOMMAND>` - El Torito boot-image operations. The disc layer
 /// (this crate + opticaldiscs) extracts / places the boot image as an opaque
 /// blob; the boot image *is* a nested disk image, so its filesystem is browsed
 /// and edited with rusty-backup's ordinary disk-image verbs (`ls`, `inspect`,
-/// `get`, `put`, `rm`, `mkdir`, `fsck`, …).
+/// `get`, `put`, `rm`, `mkdir`, `fsck`, ...).
 #[derive(Debug, Subcommand)]
 pub enum BootCommand {
-    /// Extract a boot image to a file — then inspect or edit it with the
+    /// Extract a boot image to a file - then inspect or edit it with the
     /// disk-image verbs, and put it back with `optical boot replace`.
     Extract(BootExtractArgs),
     /// Replace a boot image with the bytes of a (edited) disk-image file.
@@ -154,7 +148,7 @@ fn run_boot(cmd: BootCommand) -> Result<()> {
 
 #[derive(Debug, Args)]
 pub struct BootExtractArgs {
-    /// Bootable optical disc image (.iso, …).
+    /// Bootable optical disc image (.iso, ...).
     pub source: PathBuf,
     /// Destination file for the extracted boot image.
     #[arg(long)]
@@ -169,7 +163,7 @@ pub struct BootExtractArgs {
 
 #[derive(Debug, Args)]
 pub struct BootReplaceArgs {
-    /// Bootable optical image to edit — raw `.iso` only.
+    /// Bootable optical image to edit - raw `.iso` only.
     pub source: PathBuf,
     /// Disk-image file whose bytes become the new boot image.
     #[arg(long)]
@@ -316,27 +310,40 @@ pub struct DrivesArgs {
 
 /// List optical drives via the unified picker core: local drives, plus the
 /// drives of each `--remote` daemon. Prints one drive per line to stdout as
-/// `<device-arg>  <display-name>` — `<device-arg>` is a local path or an
+/// `<device-arg>  <display-name>` - `<device-arg>` is a local path or an
 /// `rb://host:port/dev/sr0` URL, feedable straight to `optical rip --device`.
 /// ASCII only (no glyphs) per the project's terminal-output rule.
 fn run_drives_verb(args: DrivesArgs) -> Result<()> {
     // `devices` is only mutated by the remote arm below.
     #[cfg_attr(not(feature = "remote"), allow(unused_mut))]
     let mut devices = crate::model::optical_devices::list_local_rip_devices();
+    // One unreachable daemon is reported and skipped, so the rest still list (LOP-014).
+    #[cfg_attr(not(feature = "remote"), allow(unused_mut))]
+    let mut unreachable = 0usize;
     #[cfg(feature = "remote")]
     for addr in &args.remotes {
-        let conn = crate::remote::connection::RemoteConnection::connect_shared(addr)
-            .with_context(|| format!("connecting to {addr}"))?;
-        crate::model::optical_devices::append_remote_rip_devices(&mut devices, &conn);
+        match crate::remote::connection::RemoteConnection::connect_shared(addr) {
+            Ok(conn) => {
+                crate::model::optical_devices::append_remote_rip_devices(&mut devices, &conn);
+            }
+            Err(e) => {
+                log_stderr(format!("error: connecting to {addr}: {e:#}"));
+                unreachable += 1;
+            }
+        }
     }
     #[cfg(not(feature = "remote"))]
     if !args.remotes.is_empty() {
         bail!("--remote needs the `remote` feature; this binary was built without it");
     }
 
+    let done = || match unreachable {
+        0 => Ok(()),
+        n => Err(anyhow::anyhow!("{n} remote daemon(s) could not be reached")),
+    };
     if devices.is_empty() {
         log_stderr("No optical drives found.");
-        return Ok(());
+        return done();
     }
     log_stderr(format!("Found {} optical drive(s):", devices.len()));
     for d in &devices {
@@ -350,7 +357,7 @@ fn run_drives_verb(args: DrivesArgs) -> Result<()> {
             println!("{}  {}", arg, d.display_name);
         }
     }
-    Ok(())
+    done()
 }
 
 // ---------------- rip ----------------
@@ -361,15 +368,8 @@ pub enum RipFmt {
     Iso,
     /// BIN/CUE pair (raw 2352-byte sectors, all tracks).
     Bincue,
-}
-
-impl From<RipFmt> for RipFormat {
-    fn from(f: RipFmt) -> Self {
-        match f {
-            RipFmt::Iso => RipFormat::Iso,
-            RipFmt::Bincue => RipFormat::BinCue,
-        }
-    }
+    /// One CD CHD (all tracks), as the GUI and TUI rip it.
+    Chd,
 }
 
 #[derive(Debug, Args)]
@@ -381,7 +381,7 @@ pub struct RipArgs {
     #[arg(long)]
     pub device: PathBuf,
 
-    /// Output path: `.iso` for `--format iso`, `.cue` for `--format bincue`.
+    /// Output path: `.iso` for `--format iso`, `.cue` for `--format bincue`, `.chd` for `chd`.
     #[arg(long)]
     pub output: PathBuf,
 
@@ -402,6 +402,7 @@ fn run_rip_verb(args: RipArgs) -> Result<()> {
     let out_fmt = match args.format {
         RipFmt::Iso => crate::model::optical_ops::OutputFormat::Iso,
         RipFmt::Bincue => crate::model::optical_ops::OutputFormat::BinCue,
+        RipFmt::Chd => crate::model::optical_ops::OutputFormat::Chd,
     };
     if let Some(why) = crate::model::optical_ops::output_refusal(&args.output, out_fmt, &[]) {
         bail!("{why}");
@@ -416,15 +417,29 @@ fn run_rip_verb(args: RipArgs) -> Result<()> {
         args.output.display(),
         args.format
     ));
-    let config = RipConfig {
-        device: OpticalTarget::resolve(&args.device.to_string_lossy())?,
-        output_path: args.output,
-        format: args.format.into(),
-        eject_after: args.eject,
-    };
+    let target = OpticalTarget::resolve(&args.device.to_string_lossy())?;
+    let _sigint = interrupt::install();
+    // The model's rip as a job, as the GUI and TUI run it, not a thread of the verb's own (LOP-006).
+    if let RipFmt::Chd = args.format {
+        let progress = Arc::new(Mutex::new(ConvertProgress::new()));
+        let p = Arc::clone(&progress);
+        let (out, eject) = (args.output.clone(), args.eject);
+        let job = Job::spawn("rip", Arc::new(NoNotify), move |_| {
+            let _wake = crate::os::wakelock::acquire("Rusty Backup: optical rip to CHD");
+            let options = ChdOptions::defaults_for(ChdProfile::Cd);
+            crate::model::optical_ops::rip_to_chd(target, &out, eject, options, &p)
+        });
+        let _status = watch_convert(&progress);
+        drain_convert(Arc::clone(&progress), || !job.is_running())?;
+        return finish(job, "rip");
+    }
     let progress = Arc::new(Mutex::new(RipProgress::new()));
-    let progress_thread = Arc::clone(&progress);
-    let worker = std::thread::spawn(move || run_rip(config, progress_thread));
+    let p = Arc::clone(&progress);
+    let (out, eject) = (args.output, args.eject);
+    let job = Job::spawn("rip", Arc::new(NoNotify), move |_| {
+        let _wake = crate::os::wakelock::acquire("Rusty Backup: optical rip");
+        crate::model::optical_ops::rip(target, out, out_fmt, eject, p)
+    });
     let _status = crate::cli::status::watch({
         let p = Arc::clone(&progress);
         move || {
@@ -437,11 +452,84 @@ fn run_rip_verb(args: RipArgs) -> Result<()> {
             })
         }
     });
-    drain_rip(progress, || worker.is_finished())?;
-    worker
-        .join()
-        .map_err(|_| anyhow::anyhow!("rip worker thread panicked"))?
-        .context("rip failed")
+    drain_rip(progress, || !job.is_running())?;
+    finish(job, "rip")
+}
+
+/// The finished job's own result: an error, a cancel or a panic is a failure.
+fn finish(job: Job<()>, what: &str) -> Result<()> {
+    // The engine says `finished` just before its job ends, so wait for the job's own verdict.
+    match job.wait().status {
+        Status::Done => Ok(()),
+        Status::Failed(e) => bail!("{what} failed: {e}"),
+        _ => bail!("{what} cancelled"),
+    }
+}
+
+/// The status line for a conversion-style job.
+fn watch_convert(
+    progress: &Arc<Mutex<ConvertProgress>>,
+) -> Option<crate::cli::status::StatusGuard> {
+    let p = Arc::clone(progress);
+    crate::cli::status::watch(move || {
+        let g = crate::model::worker::lock_status(&p);
+        Some(crate::cli::status::Sample {
+            step: g.operation.clone(),
+            done: g.current_bytes,
+            total: g.total_bytes,
+            finished: g.finished,
+        })
+    })
+}
+
+/// Ctrl-C asks the running rip or conversion to stop, so it removes its partial output; a second
+/// press exits at once (LOP-010).
+mod interrupt {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static HIT: AtomicBool = AtomicBool::new(false);
+
+    pub fn hit() -> bool {
+        HIT.load(Ordering::SeqCst)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    extern "C" fn on_sigint(_: libc::c_int) {
+        if HIT.swap(true, Ordering::SeqCst) {
+            // SAFETY: `_exit` is async-signal-safe.
+            unsafe { libc::_exit(130) };
+        }
+    }
+
+    /// Puts the previous SIGINT handler back, so `terminal` and the TUI palette's later verbs keep theirs.
+    pub struct Installed(#[allow(dead_code)] usize);
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            // SAFETY: restores the disposition `signal` returned when this was installed.
+            unsafe {
+                libc::signal(libc::SIGINT, self.0 as libc::sighandler_t);
+            }
+            HIT.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[must_use]
+    pub fn install() -> Installed {
+        HIT.store(false, Ordering::SeqCst);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        // SAFETY: the handler only touches an atomic and calls `_exit`.
+        let prev: libc::sighandler_t = unsafe {
+            libc::signal(
+                libc::SIGINT,
+                on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            )
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let prev: usize = 0;
+        Installed(prev)
+    }
 }
 
 /// One look at a worker's shared status: (new log lines, step, done, total, finished, error).
@@ -452,13 +540,22 @@ type Tick = (Vec<LogMessage>, String, u64, u64, bool, Option<String>);
 fn drain(
     what: &str,
     worker_ended: impl Fn() -> bool,
+    cancel: impl Fn(),
     mut tick: impl FnMut() -> Result<Tick>,
 ) -> Result<()> {
+    let mut cancelled = false;
     let mut last_op = String::new();
     let mut last_pct: i32 = -1;
     let mut tracker = crate::model::rate_tracker::RateTracker::default();
     loop {
         std::thread::sleep(Duration::from_millis(250));
+        if interrupt::hit() && !cancelled {
+            cancelled = true;
+            log_stderr(format!(
+                "Stopping the {what}... (Ctrl-C again to quit at once)"
+            ));
+            cancel();
+        }
         let ended = worker_ended();
         let (logs, op, cur, total, finished, error) = tick()?;
         for LogMessage { level, message } in logs {
@@ -495,7 +592,13 @@ fn drain(
 }
 
 fn drain_rip(progress: Arc<Mutex<RipProgress>>, worker_ended: impl Fn() -> bool) -> Result<()> {
-    drain("rip", worker_ended, || match progress.lock() {
+    let flag = Arc::clone(&progress);
+    let cancel = move || {
+        if let Ok(mut p) = flag.lock() {
+            p.cancel_requested = true;
+        }
+    };
+    drain("rip", worker_ended, cancel, || match progress.lock() {
         Ok(mut p) => Ok((
             p.log_messages.drain(..).collect(),
             p.operation.clone(),
@@ -524,7 +627,7 @@ pub enum OpticalConvertFmt {
 pub struct ConvertArgs {
     /// Source image (.iso, .cue, or .chd).
     pub source: PathBuf,
-    /// Destination file. Extension is *not* auto-derived — pass it explicitly.
+    /// Destination file. Extension is *not* auto-derived - pass it explicitly.
     pub dest: PathBuf,
     /// Output format.
     #[arg(long, value_enum)]
@@ -536,95 +639,64 @@ pub struct ConvertArgs {
 }
 
 fn run_convert_verb(args: ConvertArgs) -> Result<()> {
-    let src_ext = args
-        .source
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    // An output that is the source was truncated before it was read (OPT-002).
+    // The disc says what it is, as the GUI reads it: by extension a .bin of a BIN/CUE, a .toast
+    // or a mislabelled file went wrong (LOP-006).
+    let info = crate::model::optical_ops::detect(&args.source, false)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", args.source.display()))?;
+    let source_format = info.format;
     let out_fmt = match args.format {
         OpticalConvertFmt::Iso => crate::model::optical_ops::OutputFormat::Iso,
         OpticalConvertFmt::Bincue => crate::model::optical_ops::OutputFormat::BinCue,
         OpticalConvertFmt::Chd => crate::model::optical_ops::OutputFormat::Chd,
     };
-    let disc = (src_ext == "cue").then_some(opticaldiscs::formats::DiscFormat::BinCue);
-    let sources = crate::model::optical_ops::source_files(&args.source, disc);
+    // An output that is the source was truncated before it was read (OPT-002).
+    let sources = crate::model::optical_ops::source_files(&args.source, Some(source_format));
     if let Some(why) = crate::model::optical_ops::output_refusal(&args.dest, out_fmt, &sources) {
         bail!("{why}");
     }
-    let from_chd = src_ext == "chd";
+    let from_chd = source_format == opticaldiscs::formats::DiscFormat::Chd;
     for file in crate::model::optical_ops::written_files(&args.dest, out_fmt, from_chd) {
         crate::cli::outputs::check_new_output(&file, args.overwrite)?;
     }
     log_stderr(format!(
-        "rb-cli optical convert: {} -> {} (format: {:?})",
+        "rb-cli optical convert: {} ({}) -> {} (format: {:?})",
         args.source.display(),
+        disc_format_token(source_format),
         args.dest.display(),
         args.format
     ));
+    let _sigint = interrupt::install();
     let progress = Arc::new(Mutex::new(ConvertProgress::new()));
-    let progress_thread = Arc::clone(&progress);
-    let dest = args.dest.clone();
-    let source = args.source.clone();
+    let p = Arc::clone(&progress);
+    let (source, dest) = (args.source.clone(), args.dest.clone());
     let chd_options = Some(ChdOptions::defaults_for(ChdProfile::Cd));
-    let worker = std::thread::spawn(move || -> Result<()> {
-        match args.format {
-            #[cfg(feature = "chd")]
-            OpticalConvertFmt::Chd => to_chd(&source, &dest, chd_options, progress_thread),
-            #[cfg(not(feature = "chd"))]
-            OpticalConvertFmt::Chd => bail!(no_chd_support("converting to CHD")),
-            OpticalConvertFmt::Iso => match src_ext.as_str() {
-                "cue" => bincue_to_iso(&source, &dest, progress_thread),
-                #[cfg(feature = "chd")]
-                "chd" => chd_to_iso(&source, &dest, progress_thread),
-                #[cfg(not(feature = "chd"))]
-                "chd" => bail!(no_chd_support("reading a CHD")),
-                _ => bail!(
-                    "don't know how to convert {} to ISO; source must be .cue or .chd",
-                    source.display()
-                ),
-            },
-            OpticalConvertFmt::Bincue => match src_ext.as_str() {
-                "iso" => {
-                    let bin = dest.with_extension("bin");
-                    iso_to_bincue(&source, &bin, &dest, progress_thread)
-                }
-                #[cfg(feature = "chd")]
-                "chd" => chd_to_bincue(&source, &dest, progress_thread),
-                #[cfg(not(feature = "chd"))]
-                "chd" => bail!(no_chd_support("reading a CHD")),
-                _ => bail!(
-                    "don't know how to convert {} to BIN/CUE; source must be .iso or .chd",
-                    source.display()
-                ),
-            },
-        }
+    let job = Job::spawn("convert", Arc::new(NoNotify), move |_| {
+        let _wake = crate::os::wakelock::acquire("Rusty Backup: optical convert");
+        crate::model::optical_ops::run_conversion(
+            &source,
+            &dest,
+            Some(source_format),
+            out_fmt,
+            chd_options,
+            p,
+        )
     });
-    let _status = crate::cli::status::watch({
-        let p = Arc::clone(&progress);
-        move || {
-            let g = crate::model::worker::lock_status(&p);
-            Some(crate::cli::status::Sample {
-                step: g.operation.clone(),
-                done: g.current_bytes,
-                total: g.total_bytes,
-                finished: g.finished,
-            })
-        }
-    });
-    drain_convert(progress, || worker.is_finished())?;
-    worker
-        .join()
-        .map_err(|_| anyhow::anyhow!("convert worker thread panicked"))?
-        .context("convert failed")
+    let _status = watch_convert(&progress);
+    drain_convert(progress, || !job.is_running())?;
+    finish(job, "convert")
 }
 
 fn drain_convert(
     progress: Arc<Mutex<ConvertProgress>>,
     worker_ended: impl Fn() -> bool,
 ) -> Result<()> {
-    drain("convert", worker_ended, || match progress.lock() {
+    let flag = Arc::clone(&progress);
+    let cancel = move || {
+        if let Ok(mut p) = flag.lock() {
+            p.cancel_requested = true;
+        }
+    };
+    drain("convert", worker_ended, cancel, || match progress.lock() {
         Ok(mut p) => Ok((
             p.log_messages.drain(..).collect(),
             p.operation.clone(),
@@ -649,7 +721,7 @@ pub enum HashAlgo {
 /// Mac/PC disc: an ISO 9660 volume plus an Apple HFS partition on one track).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum FilesystemSelect {
-    /// The primary filesystem opticaldiscs detects — ISO 9660 on a hybrid disc.
+    /// The primary filesystem opticaldiscs detects - ISO 9660 on a hybrid disc.
     #[default]
     Auto,
     /// The ISO 9660 / High Sierra volume (the PC side).
@@ -779,7 +851,7 @@ pub struct BrowseArgs {
     pub filesystem: FilesystemSelect,
 
     /// Which filesystem to open when a disc carries more than one of the same
-    /// kind — Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the
+    /// kind - Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the
     /// list `optical info` prints. Overrides `--filesystem`.
     #[arg(long = "filesystem-index", value_name = "N")]
     pub filesystem_index: Option<usize>,
@@ -919,7 +991,7 @@ fn fs_token(ft: opticaldiscs::FilesystemType) -> String {
     .to_string()
 }
 
-/// 1 MiB streaming-hash chunk — keeps a full-disc walk bounded regardless of
+/// 1 MiB streaming-hash chunk - keeps a full-disc walk bounded regardless of
 /// individual file size.
 const HASH_CHUNK: usize = 1 << 20;
 
@@ -1127,13 +1199,13 @@ pub struct OpticalDuArgs {
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
     /// Which filesystem to measure on a hybrid Mac/PC disc. `auto` (default)
-    /// opens the primary (ISO 9660); `hfs` opens the Apple HFS side — the one
+    /// opens the primary (ISO 9660); `hfs` opens the Apple HFS side - the one
     /// carrying resource forks. See `optical info` for what a disc holds.
     #[arg(long = "filesystem", value_enum, default_value_t = FilesystemSelect::Auto)]
     pub filesystem: FilesystemSelect,
 
     /// Which filesystem to open when a disc carries more than one of the same
-    /// kind — Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the
+    /// kind - Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the
     /// list `optical info` prints. Overrides `--filesystem`.
     #[arg(long = "filesystem-index", value_name = "N")]
     pub filesystem_index: Option<usize>,
@@ -1204,7 +1276,7 @@ struct HfsInfo {
     ddr_present: bool,
 }
 
-/// A filesystem co-resident with the primary on a hybrid Mac/PC disc — the
+/// A filesystem co-resident with the primary on a hybrid Mac/PC disc - the
 /// Apple_HFS side an ISO 9660 primary otherwise hides. Mirrors
 /// `opticaldiscs::detect::HybridFilesystem`.
 /// One boot area for `optical info`: its selector token, label and file names.
@@ -1240,7 +1312,7 @@ struct BootEntryInfo {
     load_rba: u32,
     boot_image_size_bytes: u64,
     /// The filesystem *inside* the boot image, detected by rusty-backup's own
-    /// engine — the crate hands over an opaque blob and we interpret it.
+    /// engine - the crate hands over an opaque blob and we interpret it.
     #[serde(skip_serializing_if = "Option::is_none")]
     boot_image_filesystem: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1485,13 +1557,29 @@ fn add_fs(list: &mut Vec<String>, token: &str) {
     }
 }
 
-/// Lowercase machine token for the container format (`iso`, `bincue`, `chd`, …).
+/// Lowercase machine token for the container format (`iso`, `bincue`, `chd`, ...).
 fn disc_format_token(f: opticaldiscs::DiscFormat) -> String {
-    format!("{f:?}").to_ascii_lowercase()
+    use opticaldiscs::DiscFormat as F;
+    // Chosen tokens, not Debug names, so a variant rename upstream can't change the JSON (LOP-016).
+    let t = match f {
+        F::Iso => "iso",
+        F::BinCue => "bincue",
+        F::Chd => "chd",
+        F::MdsMdf => "mdsmdf",
+        F::Gdi => "gdi",
+        F::Nintendo => "nintendo",
+        F::Cso => "cso",
+        F::Gz => "gz",
+        F::CloneCd => "clonecd",
+        F::Nrg => "nrg",
+        F::DiscJuggler => "discjuggler",
+        F::Mdx => "mdx",
+    };
+    t.to_string()
 }
 
 /// A raw sector reader for the raw-PVD / El Torito reads, for the containers we
-/// can address directly. `None` (with a warning) for the rest — the
+/// can address directly. `None` (with a warning) for the rest - the
 /// `DiscImageInfo`-derived fields still populate.
 fn open_sector_reader(
     info: &opticaldiscs::detect::DiscImageInfo,
@@ -1510,7 +1598,7 @@ fn open_sector_reader(
 /// Resolve the disc *data* size and the sidecar `.cue` size for `optical info`.
 ///
 /// A BIN/CUE image passed by its `.cue` would otherwise report the CUE's tiny
-/// text size as "the disc" — misleading for a multi-hundred-MB rip. Here
+/// text size as "the disc" - misleading for a multi-hundred-MB rip. Here
 /// `size_bytes` becomes the referenced BIN file(s) (summed, de-duplicated for
 /// multi-FILE cues) and the CUE is reported alongside. Every other container is
 /// a single file with no cue.
@@ -1628,7 +1716,7 @@ fn media_type_token(m: &opticaldiscs::BootMediaType) -> String {
 }
 
 /// Detect the filesystem *inside* a boot image, using rusty-backup's own disk
-/// engine — a floppy-emulation image is a FAT superfloppy; an HDD-emulation
+/// engine - a floppy-emulation image is a FAT superfloppy; an HDD-emulation
 /// image carries a partition table. Returns a short token / summary.
 fn detect_boot_image_fs(bytes: &[u8]) -> Option<String> {
     use crate::partition::PartitionTable;
@@ -1867,7 +1955,7 @@ pub struct ExtractArgs {
     pub recursive: bool,
 
     /// Apply the POSIX mode a disc records (Rock Ridge, HFS+, EFS) to the
-    /// extracted files. Unix hosts only — on Windows the bits have nowhere to
+    /// extracted files. Unix hosts only - on Windows the bits have nowhere to
     /// go, so use `--tar`, which carries them regardless of host.
     #[arg(long = "preserve-permissions")]
     pub preserve_permissions: bool,
@@ -1879,10 +1967,10 @@ pub struct ExtractArgs {
     pub resource_forks: Option<CliResourceForkMode>,
 
     /// What to do when two names on a **case-sensitive** disc (UFS, NeXT,
-    /// Rock Ridge, …) collide only by case on a **case-insensitive**
+    /// Rock Ridge, ...) collide only by case on a **case-insensitive**
     /// destination (e.g. macOS). Defaults to `rename`, or `[optical]
     /// on-collision` from the config. Ignored when the destination is
-    /// case-sensitive — everything extracts verbatim there.
+    /// case-sensitive - everything extracts verbatim there.
     #[arg(long = "on-collision", value_enum)]
     pub on_collision: Option<CliCaseCollisionMode>,
 
@@ -1900,7 +1988,7 @@ pub struct ExtractArgs {
     pub filesystem: FilesystemSelect,
 
     /// Which filesystem to open when a disc carries more than one of the same
-    /// kind — Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the
+    /// kind - Apple shipped CD-ROMs with two HFS volumes. 0-based, indexing the
     /// list `optical info` prints. Overrides `--filesystem`.
     #[arg(long = "filesystem-index", value_name = "N")]
     pub filesystem_index: Option<usize>,
@@ -2039,7 +2127,7 @@ fn run_extract_verb(args: ExtractArgs) -> Result<()> {
         Err(e) => {
             log_stderr(format!("warning: skipping {}: {e:#}", start.path));
             host.errors += 1;
-            0
+            host.wrote
         }
     };
 
@@ -2217,7 +2305,7 @@ fn parse_collision_mode(s: &str) -> Option<CaseCollisionMode> {
 fn dest_is_case_insensitive(dir: &Path) -> bool {
     let upper = dir.join(".rb_case_probe_Aa");
     if std::fs::File::create(&upper).is_err() {
-        return false; // can't tell — assume case-sensitive (extract verbatim)
+        return false; // can't tell - assume case-sensitive (extract verbatim)
     }
     let lower = dir.join(".rb_case_probe_aa");
     let insensitive = lower.exists();
@@ -2262,7 +2350,7 @@ fn resolve_disc_path(
 }
 
 /// Archive to `.tar` / `.tar.gz` / `.tar.zst`, carrying mode, uid, gid and
-/// symlinks — the metadata plain extraction drops on a host that cannot store
+/// symlinks - the metadata plain extraction drops on a host that cannot store
 /// it. Compression follows the extension.
 fn extract_to_tar(
     fs: &mut dyn opticaldiscs::browse::filesystem::Filesystem,
@@ -2492,7 +2580,7 @@ fn parse_resource_fork_mode(s: &str) -> Option<CliResourceForkMode> {
 mod tests {
     use super::*;
 
-    /// A minimal FAT12 boot-floppy image — a valid-enough FAT BPB at sector 0
+    /// A minimal FAT12 boot-floppy image - a valid-enough FAT BPB at sector 0
     /// in a 1.44 MB buffer, which is what an El Torito floppy-emulation boot
     /// image looks like once extracted.
     fn fat12_floppy() -> Vec<u8> {
@@ -2600,8 +2688,8 @@ mod tests {
         f
     }
 
-    /// End-to-end: `optical info`'s builder surfaces the crate-parsed entry and —
-    /// per the disc-layer / disk-image-layer boundary — detects the *nested* FAT
+    /// End-to-end: `optical info`'s builder surfaces the crate-parsed entry and -
+    /// per the disc-layer / disk-image-layer boundary - detects the *nested* FAT
     /// filesystem with rusty-backup's own engine.
     #[test]
     fn info_reports_el_torito_with_nested_fat_fs() {

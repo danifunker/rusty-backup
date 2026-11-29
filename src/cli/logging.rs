@@ -85,7 +85,7 @@ pub enum ColorMode {
 /// Global flags shared across every verb. Parsed via clap at the root.
 ///
 /// Most fields are `Option<T>` rather than carrying a clap default
-/// directly — this lets [`install`] fall back to the config file's
+/// directly - this lets [`install`] fall back to the config file's
 /// `[defaults]` section when the user didn't pass the flag. CLI > config
 /// > built-in default.
 #[derive(Debug, Clone, clap::Args, Default)]

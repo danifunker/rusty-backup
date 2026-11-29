@@ -160,7 +160,7 @@ fn optical_convert(
     opts: &Options,
     hooks: &Hooks<'_>,
 ) -> Result<()> {
-    use crate::model::optical_ops::{run_conversion, OutputFormat};
+    use crate::model::optical_ops::{output_refusal, run_conversion, source_files, OutputFormat};
     use opticaldiscs::formats::DiscFormat;
     use std::sync::{Arc, Mutex};
 
@@ -174,6 +174,10 @@ fn optical_convert(
     } else {
         OutputFormat::BinCue
     };
+    // A .bin output that is the source (an ISO named game.bin) is refused, not truncated.
+    if let Some(why) = output_refusal(dest, output, &source_files(path, Some(source))) {
+        bail!("{why}");
+    }
     let progress = Arc::new(Mutex::new(crate::optical::convert::ConvertProgress::new()));
     let watch = Arc::clone(&progress);
     let (input, dest_owned, chd) = (path.to_path_buf(), dest.to_path_buf(), opts.chd.cd.clone());

@@ -12,20 +12,9 @@
 //! `--expand-archives` unpacks tarballs fully, `--expand-gunzip` only strips the
 //! gzip layer (`x.tar.gz` -> `x.tar`). The disc is a data disc: no boot blocks.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Args;
 use std::path::PathBuf;
-
-use crate::cli::logging::log_stderr;
-use crate::cli::parse::parse_size;
-use crate::partition::next_cd_builder::{
-    plan_next_ufs_cd, write_next_ufs_cd, NextCdOptions, NEXT_CD_FRONT_PORCH, NEXT_CD_SECTOR,
-};
-
-/// Bytes a 700 MB CD-R holds; past this the image is for an emulator, not a burner.
-const CD_R_BYTES: u64 = 360_000 * 2048;
-/// `dl_label` is 24 bytes including its NUL.
-const LABEL_MAX: usize = 23;
 
 #[derive(Debug, Args)]
 pub struct NewNextCdromArgs {
@@ -98,71 +87,10 @@ pub struct NewNextCdromArgs {
 }
 
 pub fn run(args: NewNextCdromArgs) -> Result<()> {
-    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
-    if args.name.len() > LABEL_MAX {
-        log_stderr(format!(
-            "Warning: --name is {} bytes; the NeXT label keeps the first {LABEL_MAX}",
-            args.name.len()
-        ));
-    }
-    let mut opts = NextCdOptions::new(resolve_disc_size(&args)?, args.name.clone());
-    opts.bytes_per_inode = args.bytes_per_inode;
-    // Refuse an impossible size before the output file is created or truncated.
-    plan_next_ufs_cd(&opts)?;
-
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&args.image)
-        .with_context(|| format!("creating {}", args.image.display()))?;
-    let layout = write_next_ufs_cd(&mut file, &opts)
-        .with_context(|| format!("writing {}", args.image.display()))?;
-
-    let g = &layout.geometry;
-    log_stderr(format!(
-        "wrote {} ({} bytes, {} MiB) - NeXT disk label + 4.3BSD UFS CD-ROM",
-        args.image.display(),
-        layout.disk_bytes,
-        layout.disk_bytes / (1024 * 1024),
-    ));
-    log_stderr(format!(
-        "  label: {NEXT_CD_SECTOR}-byte sectors, {NEXT_CD_FRONT_PORCH}-sector front porch; \
-         partition a (4.3BSD) at byte {} ({} MiB)",
-        layout.fs_offset,
-        layout.fs_bytes / (1024 * 1024),
-    ));
-    log_stderr(format!(
-        "  UFS: bsize={} fsize={} {} cylinder group(s), {} inodes",
-        g.bsize,
-        g.fsize,
-        g.ncg,
-        g.ncg * g.ipg,
-    ));
-    if layout.disk_bytes > CD_R_BYTES {
-        log_stderr("  Info: larger than a 700 MB CD-R - fine for an emulator, too big to burn");
-    }
-    if let Some(dir) = &args.from_dir {
-        drop(file);
-        populate(&args, dir, layout.fs_offset)?;
-    } else {
-        log_stderr(format!(
-            "  populate it with: rb-cli import {} <dir>   (or put ...@1 host/file /file)",
-            args.image.display(),
-        ));
-    }
-    Ok(())
-}
-
-/// Resolve `--size`, including `auto` (`model::cd_build` measures `--from-dir`).
-fn resolve_disc_size(args: &NewNextCdromArgs) -> Result<u64> {
-    if !args.size.eq_ignore_ascii_case("auto") {
-        return parse_size(&args.size).context("parsing --size");
-    }
-    let size = crate::model::cd_build::resolve_size(&request(args))?;
-    log_stderr(format!("size auto: {} MiB disc", size / (1024 * 1024)));
-    Ok(size)
+    // The model's builder, shared with Build Disk: a refused size or a failed write leaves an
+    // existing output untouched, which the verb's own create-then-write did not (LWR-014).
+    let req = request(&args);
+    crate::cli::verbs::import::build_cd_verb(&args.image, req, &args.size, args.overwrite)
 }
 
 /// The shared disc request these flags describe.
@@ -185,17 +113,4 @@ fn request(args: &NewNextCdromArgs) -> crate::model::cd_build::CdRequest {
         bytes_per_inode: args.bytes_per_inode,
         ..CdRequest::new(CdLayout::NextUfs)
     }
-}
-
-/// Import `dir` into the freshly-formatted disc's UFS at `fs_offset`.
-fn populate(args: &NewNextCdromArgs, dir: &std::path::Path, fs_offset: u64) -> Result<()> {
-    let stats = crate::model::cd_build::fill(
-        &args.image,
-        &request(args),
-        fs_offset,
-        dir,
-        &super::import::progress_cb,
-    )?;
-    super::import::summarize(dir, "/", &stats, args.expand_archives);
-    Ok(())
 }

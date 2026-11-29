@@ -26,11 +26,11 @@ use crate::cli::tui::{
 };
 
 enum Kind {
-    /// "[ Use THIS folder ]" — pick the directory we're currently in.
+    /// "[ Use THIS folder ]" - pick the directory we're currently in.
     UseCurrent,
-    /// ".." — go to the parent.
+    /// ".." - go to the parent.
     Up,
-    /// A subfolder — Enter descends into it.
+    /// A subfolder - Enter descends into it.
     Child,
 }
 

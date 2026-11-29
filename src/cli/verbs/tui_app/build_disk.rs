@@ -625,7 +625,10 @@ impl App {
         if let Some(q) = &s.question {
             let choice = match code {
                 KeyCode::Esc => Some(q.dismiss),
-                KeyCode::Char(k) => q.choices.iter().position(|c| c.key == k),
+                KeyCode::Char(k) => q
+                    .choices
+                    .iter()
+                    .position(|c| c.key.eq_ignore_ascii_case(&k)),
                 _ => None,
             };
             if let Some(choice) = choice {

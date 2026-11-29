@@ -34,7 +34,7 @@ pub fn run(cmd: FloppyCommand) -> Result<()> {
 
 #[derive(Debug, Args)]
 pub struct ConvertArgs {
-    /// Source floppy image (.xdf, .hdm, .dim, .d88) — or a directory of
+    /// Source floppy image (.xdf, .hdm, .dim, .d88) - or a directory of
     /// floppy images when paired with `--to`.
     pub input: PathBuf,
     /// Destination path. For a file input the target format is taken from

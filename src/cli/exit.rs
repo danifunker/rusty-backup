@@ -1,6 +1,6 @@
 //! Exit-code table for `rb-cli`. The numbers are part of the public CLI
-//! contract — scripts may switch on them. Keep this list synchronized
-//! with `docs/cli-todo.md` § "Exit codes".
+//! contract - scripts may switch on them. This module is the reference; there is no other
+//! copy to keep in step (LCO-023).
 
 /// Operation completed successfully.
 pub const SUCCESS: i32 = 0;
@@ -15,7 +15,7 @@ pub const GENERIC_FAILURE: i32 = 1;
 /// usage-bad-input branches.
 pub const USAGE_ERROR: i32 = 2;
 
-/// Resource not found — image file missing, partition index out of
+/// Resource not found - image file missing, partition index out of
 /// range, path inside the filesystem doesn't exist, etc.
 pub const NOT_FOUND: i32 = 3;
 
@@ -34,7 +34,7 @@ pub const SIGINT: i32 = 130;
 ///
 /// Every handler error used to arrive at `main` as a bare `anyhow::Error` and
 /// leave as [`GENERIC_FAILURE`], so a message could say "usage error" while the
-/// process said 1 — which is what scripts actually switch on (R-004). Wrapping
+/// process said 1 - which is what scripts actually switch on (R-004). Wrapping
 /// the message in this type carries the code the whole way out.
 #[derive(Debug)]
 pub struct CodedError {

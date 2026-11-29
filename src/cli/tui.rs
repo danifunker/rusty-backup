@@ -34,8 +34,10 @@ pub struct TermGuard;
 impl TermGuard {
     pub fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
+        // Built before the screen switch, so a failed switch still restores the terminal (LCO-026).
+        let guard = TermGuard;
         execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
-        Ok(TermGuard)
+        Ok(guard)
     }
 }
 

@@ -9,9 +9,7 @@
 //! partition sizes, use `rb-cli restore` (which lays out a fresh
 //! disk from a backup with new sizes).
 //!
-//! Each per-FS resize is a no-op when the on-disk magic doesn't match,
-//! so we never need to know up front which filesystem we're growing or
-//! shrinking. The supported set follows `fs::resize_filesystem_for`:
+//! The filesystem is identified from the partition before resizing. The supported set follows `fs::resize_filesystem_for`:
 //! FAT, Human68k, NTFS, exFAT, HFS, HFS+, ext{2,3,4}, btrfs, SFS, PFS3,
 //! AFFS, EFS, QDOS, ProDOS — the same list the GUI's "Resize Partitions..."
 //! now uses, so the two surfaces cannot drift apart again.
@@ -120,7 +118,7 @@ pub fn run(args: ResizeArgs) -> Result<()> {
 /// The filesystem is the only thing that knows where its data ends, so ask it:
 /// `last_data_byte` is "bytes from the partition start needed to hold
 /// everything that is allocated". Shrinking below that leaves metadata
-/// describing blocks past the new end — for FAT that is a cluster chain
+/// describing blocks past the new end - for FAT that is a cluster chain
 /// running off the end of a rewritten FAT, and the file comes back truncated
 /// with `get` still exiting 0 (R-037).
 ///
@@ -160,7 +158,7 @@ fn refuse_unsafe_shrink<R: std::io::Read + std::io::Seek + Send + 'static>(
     if !confirmed {
         return Err(crate::cli::exit::usage(format!(
             "refusing to shrink {} from {} to {} without --confirm-shrink. The shrink is safe \
-             — data ends at {} — but truncating the image cannot be undone.",
+             - data ends at {} - but truncating the image cannot be undone.",
             probe.type_name,
             format_size(probe.size),
             format_size(new_size),
@@ -168,7 +166,7 @@ fn refuse_unsafe_shrink<R: std::io::Read + std::io::Seek + Send + 'static>(
         )));
     }
     log_stderr(format!(
-        "shrink: data ends at {}, target {} — safe",
+        "shrink: data ends at {}, target {} - safe",
         format_size(floor),
         format_size(new_size),
     ));
@@ -210,7 +208,7 @@ fn truncate_after_shrink(ctx: &crate::cli::resolve::PartitionContext, new_size: 
 /// - **The volume is the whole file** (a bare superfloppy in a plain image).
 ///   Nothing else lives there and there is no table to keep in step, so
 ///   appending zeros *is* what the caller asked for. Do it, then resize into it.
-/// - **Anything else** — a partition inside a larger disk, a decoded container.
+/// - **Anything else** - a partition inside a larger disk, a decoded container.
 ///   Its length is set by something we are not editing here, so overrunning it
 ///   is corruption. Refuse and name the verb that can move the boundary.
 fn grow_container_or_refuse(

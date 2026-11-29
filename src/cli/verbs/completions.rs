@@ -3,8 +3,7 @@
 //! the user-scoped canonical location for the detected (or specified)
 //! shell.
 //!
-//! See `docs/cli-todo.md` § "Shell-completion install flow" for the
-//! full per-shell path table and re-run semantics.
+//! The per-shell paths are in `canonical_completion_path`; re-running replaces the file.
 
 use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Subcommand, ValueEnum};
@@ -87,14 +86,10 @@ pub fn run_emit(args: EmitArgs) -> Result<()> {
     Ok(())
 }
 
-/// Basename of `argv[0]` (with the file extension stripped) — what the
-/// user actually typed to launch this process. Returns `None` for the
-/// pathological cases (`argv[0]` empty / the OS gave us garbage) so the
-/// caller can fall back to the static clap name.
 /// Extract the program name from an `argv[0]`-style string: strip the
 /// directory components and a trailing file extension.
 ///
-/// Splits on **both** `/` and `\` regardless of host OS — `std::path::Path`
+/// Splits on **both** `/` and `\` regardless of host OS - `std::path::Path`
 /// only treats `\` as a separator on Windows, so a Windows-style argv0
 /// (`C:\...\rb-cli.exe`) seen on a Unix build would otherwise keep its
 /// whole path. Shared with the unit test so the two can't drift.
@@ -108,6 +103,7 @@ fn bin_stem(arg0: &str) -> Option<String> {
     (!stem.is_empty()).then(|| stem.to_string())
 }
 
+/// Basename of `argv[0]` without its extension; `None` lets the caller use the clap name.
 fn detect_invoked_bin_name() -> Option<String> {
     std::env::args().next().and_then(|arg0| bin_stem(&arg0))
 }
@@ -149,7 +145,18 @@ fn install(shell: ShellKind, dest: &std::path::Path) -> Result<()> {
         "Installed {shell:?} completions to {}",
         dest.display()
     ));
-    log_stderr("Restart your shell (or `source` your rc file) to activate.");
+    // zsh and PowerShell don't read these locations by default (LCO-027).
+    match (shell, dest.parent()) {
+        (ShellKind::Zsh, Some(dir)) => log_stderr(format!(
+            "Add `fpath=({} $fpath)` before `compinit` in ~/.zshrc, then restart zsh.",
+            dir.display()
+        )),
+        (ShellKind::PowerShell, _) => log_stderr(format!(
+            "Add `. \"{}\"` to your $PROFILE, then restart PowerShell.",
+            dest.display()
+        )),
+        _ => log_stderr("Restart your shell (or `source` your rc file) to activate."),
+    }
     Ok(())
 }
 

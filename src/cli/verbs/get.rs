@@ -97,7 +97,7 @@ pub struct GetArgs {
     pub skip_existing: bool,
 
     /// Password for encrypted containers (WinImage IMZ, password-protected
-    /// `.zip` disks) or an encrypted filesystem (APFS FileVault — the volume
+    /// `.zip` disks) or an encrypted filesystem (APFS FileVault - the volume
     /// password or personal recovery key).
     #[arg(long)]
     pub password: Option<String>,
@@ -244,12 +244,13 @@ pub fn run(args: GetArgs) -> Result<()> {
     let host_target = decide_single_host_target(&args.dst, &entry);
     let mut stats = ExtractStats::default();
     extract_entry_to_host(&mut *fs, &entry, &host_target, opts, &mut stats)
-        .map(|_written| ())
-        .with_context(|| format!("extracting {} to {}", args.src, host_target.display()))
+        .with_context(|| format!("extracting {} to {}", args.src, host_target.display()))?;
+    fork_note(stats.forks_left);
+    Ok(())
 }
 
 /// Remote single-file extract over an `rb://` reference (Phase 0: one literal
-/// file — globs and recursive-directory pulls need server-side walking and are
+/// file - globs and recursive-directory pulls need server-side walking and are
 /// deferred to a later phase).
 #[cfg(feature = "remote")]
 fn remote_get(
@@ -420,6 +421,9 @@ fn extract_entry_to_host(
     match entry.entry_type {
         disk_core::entry::EntryType::File => {
             let wrote = extract_file_to_host(fs, entry, host_target, opts)?;
+            if wrote && entry.resource_fork_size.is_some_and(|n| n > 0) {
+                stats.forks_left += 1;
+            }
             if wrote {
                 stats.files += 1;
             } else {
@@ -610,6 +614,8 @@ fn join_relative(base: &Path, rel: &str) -> PathBuf {
 #[derive(Debug, Default)]
 struct ExtractStats {
     files: u64,
+    /// Files written whose resource fork `get` does not copy.
+    forks_left: u64,
     symlinks: u64,
     skipped_dirs: u64,
     skipped_existing: u64,
@@ -642,6 +648,17 @@ fn summarize(stats: &ExtractStats) {
         parts.push(format!("{} special skipped", stats.skipped_special));
     }
     out_stdout(format!("Extracted: {}", parts.join(", ")));
+    fork_note(stats.forks_left);
+}
+
+/// `get` writes data forks only; one that leaves a fork behind says so, not silently (LFI-013).
+fn fork_note(forks_left: u64) {
+    if forks_left > 0 {
+        log_stderr(format!(
+            "Note: {forks_left} file(s) have a resource fork that `get` does not copy; \
+             use `get-binhex` for one file, or the browse view's export, to keep it"
+        ));
+    }
 }
 
 #[cfg(test)]

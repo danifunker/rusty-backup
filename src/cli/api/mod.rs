@@ -1,6 +1,5 @@
 //! Legacy `api` namespace. Kept as a stable but deprecated grammar
-//! through the introduction of the flat verbs (Phase A of
-//! `docs/cli-todo.md`). Drop in a future release.
+//! now that the flat verbs exist. Drop in a future release.
 //!
 //! Inside `api`, grammar is allowed to churn — the flat verbs at the
 //! crate-root level are the stable surface. Scripts that already call

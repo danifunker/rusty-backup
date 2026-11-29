@@ -168,6 +168,37 @@ pub fn run_conversion(
     chd_options: Option<ChdOptions>,
     progress: Arc<Mutex<ConvertProgress>>,
 ) -> anyhow::Result<()> {
+    // A cut-short conversion leaves no half-written output, as a cut-short rip doesn't (OPT-016).
+    let from_chd = source_format == Some(DiscFormat::Chd);
+    let outputs = written_files(output_path, output_format, from_chd);
+    let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let before: Vec<_> = outputs.iter().map(|p| stamp(p)).collect();
+    let result = convert_once(
+        input_path,
+        output_path,
+        source_format,
+        output_format,
+        chd_options,
+        progress,
+    );
+    if result.is_err() {
+        for (p, was) in outputs.iter().zip(&before) {
+            if stamp(p).is_some() && stamp(p) != *was {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    result
+}
+
+fn convert_once(
+    input_path: &Path,
+    output_path: &Path,
+    source_format: Option<DiscFormat>,
+    output_format: OutputFormat,
+    chd_options: Option<ChdOptions>,
+    progress: Arc<Mutex<ConvertProgress>>,
+) -> anyhow::Result<()> {
     use crate::optical::convert;
 
     match (source_format, output_format) {
@@ -193,6 +224,14 @@ pub fn run_conversion(
         #[cfg(feature = "chd")]
         (Some(DiscFormat::Chd), OutputFormat::Iso) => {
             convert::chd_to_iso(input_path, output_path, progress)
+        }
+        _ if !cfg!(feature = "chd")
+            && (output_format == OutputFormat::Chd || source_format == Some(DiscFormat::Chd)) =>
+        {
+            let _ = chd_options;
+            anyhow::bail!(
+                "CHD conversion needs CHD support; this build was made without the `chd` feature"
+            )
         }
         _ => {
             let _ = chd_options;

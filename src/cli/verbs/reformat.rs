@@ -14,7 +14,6 @@ use std::io::{Seek, SeekFrom, Write};
 
 use crate::cli::img_at::ImageRef;
 use crate::cli::logging::log_stderr;
-use crate::cli::parse::parse_size;
 
 /// The filesystems `reformat` can write in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -70,7 +69,7 @@ pub fn run(args: ReformatArgs) -> Result<()> {
 
     if ctx.size < 1024 {
         bail!(
-            "reformat: partition is only {} bytes — too small for an HFS volume",
+            "reformat: partition is only {} bytes - too small for an HFS volume",
             ctx.size
         );
     }
@@ -86,20 +85,12 @@ pub fn run(args: ReformatArgs) -> Result<()> {
     };
 
     let (default_cat, default_ext) = fs_mac::hfs::default_btree_sizes(ctx.size, block_size);
-    let catalog_bytes = args
-        .catalog_size
-        .as_deref()
-        .map(|s| parse_size(s).context("parsing --catalog-size"))
-        .transpose()?
-        .map(|v| v.min(u32::MAX as u64) as u32)
-        .unwrap_or(default_cat);
-    let extents_bytes = args
-        .extents_size
-        .as_deref()
-        .map(|s| parse_size(s).context("parsing --extents-size"))
-        .transpose()?
-        .map(|v| v.min(u32::MAX as u64) as u32)
-        .unwrap_or(default_ext);
+    let catalog_bytes =
+        crate::cli::verbs::new::parse_opt_size(args.catalog_size.as_deref(), "--catalog-size")?
+            .unwrap_or(default_cat);
+    let extents_bytes =
+        crate::cli::verbs::new::parse_opt_size(args.extents_size.as_deref(), "--extents-size")?
+            .unwrap_or(default_ext);
 
     // A dry run first, so a bad name fails before anything on the partition is zeroed.
     let len = fs_mac::hfs::write_blank_hfs_sized_into(

@@ -152,7 +152,7 @@ fn normalize_dst(dst: &str) -> Result<String> {
     // Strip trailing slash, keep root as "/" itself.
     let trimmed = dst.trim_end_matches('/');
     if trimmed.is_empty() {
-        Ok(String::new()) // root → empty prefix; child becomes "/name"
+        Ok(String::new()) // root -> empty prefix; child becomes "/name"
     } else {
         Ok(trimmed.to_string())
     }

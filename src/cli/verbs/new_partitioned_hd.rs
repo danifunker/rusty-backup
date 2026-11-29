@@ -40,7 +40,7 @@ pub enum PartitionedHdCommand {
     Mbr(PartitionedHdArgs),
     /// GPT (UEFI, modern macOS and Linux).
     Gpt(PartitionedHdArgs),
-    /// APM (Apple Partition Map) — classic Mac OS and PowerPC.
+    /// APM (Apple Partition Map) - classic Mac OS and PowerPC.
     Apm(PartitionedHdArgs),
     /// SGI volume header (IRIX). Partitions are cylinder-aligned.
     Sgi(CylinderHdArgs),
@@ -374,7 +374,7 @@ mod tests {
         );
     }
 
-    /// A Windows source path keeps its drive letter — `split_once`, not `split`.
+    /// A Windows source path keeps its drive letter - `split_once`, not `split`.
     #[test]
     fn fills_split_on_the_first_equals_only() {
         let err = parse_fills(&[r"1=C:\images\dos.img".to_string()], 1)

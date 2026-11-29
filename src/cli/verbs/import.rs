@@ -18,7 +18,7 @@
 
 #[cfg(feature = "rust173-polyfill")]
 use crate::rust173_compat::IntIsMultipleOf as _;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
 use std::path::PathBuf;
 
@@ -35,7 +35,7 @@ pub struct ImportArgs {
     pub image: ImageRef,
 
     /// Host directory whose contents are copied in. The directory itself is
-    /// not created inside the image — its *contents* land under DEST.
+    /// not created inside the image - its *contents* land under DEST.
     pub dir: PathBuf,
 
     /// Destination directory inside the filesystem. Defaults to the root.
@@ -65,7 +65,7 @@ pub struct ImportArgs {
     /// held it rather than into a subdirectory named after it, so every
     /// archive shares one root.
     ///
-    /// This is the shape an IRIX `inst` distribution wants — `.tardist` files
+    /// This is the shape an IRIX `inst` distribution wants - `.tardist` files
     /// carry flat product images and `inst` is pointed at a single directory
     /// holding all of them. Because archives are then expected to overlap
     /// (SGI freeware tardists all ship the same `fw_common*` product), this
@@ -121,8 +121,8 @@ pub(crate) fn parse_line_endings(s: &str) -> Result<LineEndings, String> {
 ///
 /// `flatten` shifts the default conflict policy from Error to Skip. Merging
 /// several archives into one root makes overlap the norm rather than a
-/// mistake — the four SGI freeware tardists in a typical set all carry the
-/// same `fw_common*` product — so erroring out would make the flag unusable
+/// mistake - the four SGI freeware tardists in a typical set all carry the
+/// same `fw_common*` product - so erroring out would make the flag unusable
 /// on exactly the trees it exists for. An explicit `--force` still wins, and
 /// the summary reports how many entries were skipped.
 pub(crate) fn shared_options(
@@ -208,7 +208,7 @@ pub fn run(args: ImportArgs) -> Result<()> {
 }
 
 /// Report what landed. Also nudges toward `--expand-archives` when the tree
-/// held archives and the flag was off — the choice is a real one, and finding
+/// held archives and the flag was off - the choice is a real one, and finding
 /// out after burning a disc is the wrong time to learn the option exists.
 pub(crate) fn summarize(dir: &std::path::Path, dest: &str, stats: &ImportStats, expanded: bool) {
     log_stderr(format!(
@@ -219,6 +219,17 @@ pub(crate) fn summarize(dir: &std::path::Path, dest: &str, stats: &ImportStats, 
         stats.symlinks,
         stats.total_bytes
     ));
+    if stats.symlinks_skipped > 0 {
+        log_stderr(format!(
+            "  {} symlink(s) skipped (this filesystem can't store symlinks)",
+            stats.symlinks_skipped
+        ));
+    }
+    summarize_notes(dir, stats, expanded);
+}
+
+/// The import's notes past the counts: what was unpacked, joined, skipped or replaced.
+pub(crate) fn summarize_notes(dir: &std::path::Path, stats: &ImportStats, expanded: bool) {
     if stats.hardlinks_copied > 0 {
         log_stderr(format!(
             "  {} tar hard link(s) written as copies of their target",
@@ -256,12 +267,6 @@ pub(crate) fn summarize(dir: &std::path::Path, dest: &str, stats: &ImportStats, 
                  Pass --expand-archives to unpack them into the image instead."
             ));
         }
-    }
-    if stats.symlinks_skipped > 0 {
-        log_stderr(format!(
-            "  {} symlink(s) skipped (this filesystem can't store symlinks)",
-            stats.symlinks_skipped
-        ));
     }
     if stats.appledouble_skipped > 0 {
         log_stderr(format!(
@@ -313,4 +318,32 @@ fn count_archives(dir: &std::path::Path) -> usize {
                 || crate::fs::mac_archive_import::looks_like_mac_archive(&d.path())
         })
         .count()
+}
+
+/// `optical new <layout>`: refuse an existing output, size the disc (`auto` measures the folder),
+/// then master it through `model::cd_build::build_cd`, as Build Disk does.
+pub(crate) fn build_cd_verb(
+    image: &std::path::Path,
+    mut req: crate::model::cd_build::CdRequest,
+    size_text: &str,
+    overwrite: bool,
+) -> Result<()> {
+    crate::cli::outputs::check_new_output(image, overwrite)?;
+    req.size = match size_text.eq_ignore_ascii_case("auto") {
+        true => None,
+        false => Some(crate::cli::parse::parse_size(size_text).context("parsing --size")?),
+    };
+    let mut log = |line: &str| log_stderr(format!("  {line}"));
+    let written = crate::model::cd_build::build_cd(image, &req, &mut log, &progress_cb, &|| false)?;
+    // The model logs the counts; the skips, joins and unpacks are the verb's to report.
+    if let (Some(dir), Some(stats)) = (&req.from_dir, &written.import) {
+        summarize_notes(dir, stats, req.import.expand_archives);
+    }
+    if req.from_dir.is_none() {
+        log_stderr(format!(
+            "  populate it with: rb-cli import {} <dir>   (or put ...@1 host/file /file)",
+            image.display()
+        ));
+    }
+    Ok(())
 }

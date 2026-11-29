@@ -1,8 +1,7 @@
 //! Simple INI-shaped config file for `rb-cli`.
 //!
 //! Loaded once at startup; supplies *defaults* for flags. Explicit
-//! CLI flags always win. See `docs/cli-todo.md` § "Config file" for
-//! the rationale.
+//! CLI flags always win; `rb-cli config init` writes the commented template.
 //!
 //! ## Format
 //!
@@ -77,7 +76,7 @@ impl Config {
     }
 
     /// Load the config from `path` if it exists, otherwise return an
-    /// empty config. Path-not-found is never an error here — the user
+    /// empty config. Path-not-found is never an error here - the user
     /// just hasn't created it yet.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {

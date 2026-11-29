@@ -15,13 +15,11 @@
 //! streamed to the file so a full CD never materializes in RAM. Without
 //! `--from-dir` the disc comes out blank and `rb-cli import` / `put` fill it.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Args;
 use std::path::PathBuf;
 
-use crate::cli::logging::log_stderr;
-use crate::cli::parse::parse_size;
-use crate::partition::mac_cd_builder::{write_mac_hfs_cd, MacCdFs, MacCdOptions};
+use crate::partition::mac_cd_builder::MacCdFs;
 
 #[derive(Debug, Args)]
 pub struct NewMacCdromArgs {
@@ -48,7 +46,7 @@ pub struct NewMacCdromArgs {
     /// With `--from-dir`: unpack archives found in the tree into a directory
     /// named after each, instead of copying them in verbatim. Classic Mac
     /// archives (`.sit`, `.sea`, `.cpt`, `.hqx`, `.mar`, Mac `.zip`) land with both forks
-    /// and their Finder type/creator intact — a disc the target Mac can run
+    /// and their Finder type/creator intact - a disc the target Mac can run
     /// straight off, rather than one it has to unstuff first. Tar archives are
     /// unpacked too. `--size auto` measures what they unpack to.
     #[arg(long = "expand-archives", requires = "from_dir")]
@@ -96,58 +94,11 @@ pub struct NewMacCdromArgs {
 }
 
 pub fn run(fs: MacCdFs, args: NewMacCdromArgs) -> Result<()> {
-    crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
-    let size_bytes = resolve_disc_size(&args, fs)?;
-    let mut opts = MacCdOptions::new(size_bytes, args.name.clone(), fs);
-    opts.block_size = args.block_size;
-
-    // Stream straight to the file: only the partition map and the volume's
-    // metadata regions are written, so the free space stays a sparse hole and a
-    // full CD never materializes in RAM.
-    let mut file = std::fs::File::create(&args.image)
-        .with_context(|| format!("creating {}", args.image.display()))?;
-    let layout = write_mac_hfs_cd(&mut file, &opts)
-        .with_context(|| format!("writing {}", args.image.display()))?;
-    file.set_len(layout.disk_bytes)
-        .with_context(|| format!("sizing {}", args.image.display()))?;
-
-    log_stderr(format!(
-        "wrote {} ({} bytes, {} MiB) - Apple Partition Map + {} CD-ROM",
-        args.image.display(),
-        layout.disk_bytes,
-        layout.disk_bytes / (1024 * 1024),
-        fs.label(),
-    ));
-    log_stderr("  block 0 DDR + blocks 1..3 partition map (512-byte blocks)");
-    log_stderr(format!(
-        "  Apple_HFS partition: sectors {}..{} ({} MiB, {}-byte allocation blocks)",
-        layout.hfs_first_sector,
-        layout.hfs_first_sector + layout.hfs_sectors,
-        layout.hfs_bytes() / (1024 * 1024),
-        layout.block_size,
-    ));
-    if let Some(dir) = &args.from_dir {
-        // Drop the handle before reopening the image through the normal
-        // partition-resolution path.
-        drop(file);
-        populate(&args, fs, dir, layout.hfs_first_sector * 512)?;
-    } else {
-        log_stderr(format!(
-            "  populate it with: rb-cli import {} <dir>   (or put ...@1 host/file /file)",
-            args.image.display(),
-        ));
-    }
-    Ok(())
-}
-
-/// Resolve `--size`, including `auto` (`model::cd_build` measures `--from-dir`).
-fn resolve_disc_size(args: &NewMacCdromArgs, fs: MacCdFs) -> Result<u64> {
-    if !args.size.eq_ignore_ascii_case("auto") {
-        return parse_size(&args.size).context("parsing --size");
-    }
-    let size = crate::model::cd_build::resolve_size(&request(args, fs))?;
-    log_stderr(format!("size auto: {} MiB disc", size / (1024 * 1024)));
-    Ok(size)
+    // The model's builder, shared with Build Disk: a refused size or a failed write leaves an
+    // existing output untouched, which the verb's own create-then-write did not (LWR-014).
+    let mut req = request(&args, fs);
+    req.mac_block_size = args.block_size;
+    crate::cli::verbs::import::build_cd_verb(&args.image, req, &args.size, args.overwrite)
 }
 
 /// The shared disc request these flags describe; HFS keeps no Unix permissions.
@@ -173,22 +124,4 @@ fn request(args: &NewMacCdromArgs, fs: MacCdFs) -> crate::model::cd_build::CdReq
         mac_block_size: args.block_size,
         ..CdRequest::new(layout)
     }
-}
-
-/// Import `dir` into the freshly-formatted disc's Mac volume at `fs_offset`.
-fn populate(
-    args: &NewMacCdromArgs,
-    fs: MacCdFs,
-    dir: &std::path::Path,
-    fs_offset: u64,
-) -> Result<()> {
-    let stats = crate::model::cd_build::fill(
-        &args.image,
-        &request(args, fs),
-        fs_offset,
-        dir,
-        &super::import::progress_cb,
-    )?;
-    super::import::summarize(dir, "/", &stats, args.expand_archives);
-    Ok(())
 }

@@ -107,7 +107,7 @@ pub struct CpArgs {
     pub attrs: AttrPolicyArg,
 
     /// Collapse a source tree into the destination directory when the
-    /// destination filesystem has no subdirectories (CP/M, DFS, CBM, …).
+    /// destination filesystem has no subdirectories (CP/M, DFS, CBM, ...).
     #[arg(long)]
     pub flatten: bool,
 
@@ -116,7 +116,7 @@ pub struct CpArgs {
     pub parents: bool,
 
     /// Password for an encrypted source container (WinImage IMZ) or an
-    /// encrypted source filesystem (APFS FileVault — the volume password or
+    /// encrypted source filesystem (APFS FileVault - the volume password or
     /// personal recovery key).
     #[arg(long)]
     pub password: Option<String>,
@@ -154,7 +154,7 @@ pub fn run(args: CpArgs) -> Result<()> {
     }
 
     // --- Guards -----------------------------------------------------------
-    if same_file(&args.src_image.path, &args.dst_image.path) {
+    if crate::model::same_file(&args.src_image.path, &args.dst_image.path) {
         bail!(
             "source and destination are the same image ({}); same-image partition-to-partition \
              copy isn't supported yet - copy to a different file",
@@ -253,7 +253,7 @@ pub fn run(args: CpArgs) -> Result<()> {
     Ok(())
 }
 
-/// On-device remote→remote copy: read SRC from one image on the daemon and
+/// On-device remote->remote copy: read SRC from one image on the daemon and
 /// write it into another image on the **same** daemon, with no desktop data
 /// round-trip. Phase 2: a single literal file (globs / `-r` deferred).
 #[cfg(feature = "remote")]
@@ -569,15 +569,6 @@ fn preflight_free_space(dst: &mut dyn EditableFilesystem, need: u64, args: &CpAr
 /// Engine log sink: route warnings / per-entry notes to stderr.
 fn logger(msg: &str) {
     log_stderr(msg);
-}
-
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        // If either can't be canonicalized (e.g. doesn't exist), fall back
-        // to a literal comparison.
-        _ => a == b,
-    }
 }
 
 fn summarize(stats: &CopyStats) {

@@ -161,6 +161,8 @@ pub(super) struct RestoreState {
     device_pick: Option<DeviceFor>,
     device_sel: usize,
     pub(super) ask: Option<Ask<Who>>,
+    /// The Start row's "why not yet", worked out at most twice a second.
+    start_why: super::Throttled,
     /// Questions that came while one was up; each opens when the one before is answered (LTS-009).
     asks_waiting: std::collections::VecDeque<Ask<Who>>,
     /// The typed image targets (the controller holds the expanded path).
@@ -198,6 +200,7 @@ impl RestoreState {
             device_pick: None,
             device_sel: 0,
             ask: None,
+            start_why: super::Throttled::default(),
             asks_waiting: std::collections::VecDeque::new(),
             full_target: String::new(),
             nd_target: String::new(),
@@ -1502,7 +1505,7 @@ impl App {
                     } else {
                         pal.accent()
                     };
-                    let why = c.validate().err().unwrap_or_default();
+                    let why = r.start_why.get(|| c.validate().err().unwrap_or_default());
                     lines.push(Line::from(vec![
                         Span::styled(format!("{m}[ {} ]", labels::START), style),
                         Span::styled(format!("  {why}"), pal.dim()),

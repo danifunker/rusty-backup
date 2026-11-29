@@ -1,7 +1,7 @@
 //! Build self-bootable Sharp X68000 HDD images (SASI / SCSI) with an
 //! optional donor-floppy clone.
 //!
-//! Used by both [`rb-cli new-x68k-hdd`](crate::cli) and the
+//! Used by both [`rb-cli new hd x68k`](crate::cli) and the
 //! `examples/build_x68k_hdd` development scaffold. The builder produces a
 //! disk that the Sharp IPL ROM recognises and chains into:
 //!

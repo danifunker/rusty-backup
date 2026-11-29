@@ -54,7 +54,7 @@ pub struct EditArgs {
     /// Write the file with these line endings instead of the ones it has.
     ///
     /// One of `lf` (`unix`), `crlf` (`dos`) or `cr` (`mac`). Without this the
-    /// file keeps whatever it was found with — endings are read from the
+    /// file keeps whatever it was found with - endings are read from the
     /// content, never assumed from the filesystem, because a DOS-formatted
     /// volume holds LF-only files all the time.
     ///
@@ -70,7 +70,7 @@ pub struct EditArgs {
     pub no_edit: bool,
 
     /// Edit the file as text even if it looks binary. Almost never what you
-    /// want — a round trip through an editor will not preserve arbitrary bytes.
+    /// want - a round trip through an editor will not preserve arbitrary bytes.
     #[arg(long)]
     pub force_binary: bool,
 
@@ -322,7 +322,7 @@ fn launch_editor(explicit: Option<&str>, path: &std::path::Path) -> Result<()> {
 ///
 /// So the two platforms get the rule that matches their own shell. Unix keeps
 /// POSIX splitting. Windows splits on whitespace, honours double quotes for a
-/// path that contains spaces, and leaves every backslash alone — which is what
+/// path that contains spaces, and leaves every backslash alone - which is what
 /// `cmd.exe` itself does.
 ///
 /// On Windows an unquoted string that names an existing file is taken whole,
@@ -377,7 +377,7 @@ fn split_editor_command(chosen: &str) -> Result<Vec<String>> {
 mod tests {
     use super::split_editor_command;
 
-    /// An editor with arguments has to keep working on both platforms — this is
+    /// An editor with arguments has to keep working on both platforms - this is
     /// the `EDITOR="code --wait"` shape, which is common enough that breaking it
     /// reads as a bug.
     #[test]

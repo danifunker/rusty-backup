@@ -65,7 +65,7 @@ pub struct GetBinHexArgs {
     pub dst: PathBuf,
 
     /// Password for encrypted containers (WinImage IMZ) or an encrypted
-    /// filesystem (APFS FileVault — the volume password or recovery key).
+    /// filesystem (APFS FileVault - the volume password or recovery key).
     #[arg(long)]
     pub password: Option<String>,
 

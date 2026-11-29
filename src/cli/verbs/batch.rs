@@ -8,8 +8,7 @@
 //! Phase D scope: single-target scripts (one image per file), all the
 //! per-file verbs (`mkdir`, `put`, `rm`, `bless`, set-type/creator),
 //! single-fs / single-partition only. The whole-volume `format` op +
-//! multi-partition `disk` block (see docs/cli-todo.md § "Whole-volume
-//! creation via `format` op") layers on once the FAT/EFS/AFFS blank
+//! multi-partition `disk` block layers on once the FAT/EFS/AFFS blank
 //! creators land. The pre-flight is intentionally simple — it walks
 //! the op list and validates paths against the target's current
 //! state. Free-space projection is approximate (sum of host file
@@ -587,7 +586,7 @@ fn format_request(
 
 /// MBR partition type byte for the FAT `create_blank_fat` actually produces at
 /// this size. Derived from the real layout (not a size heuristic) so the wrapper
-/// byte always matches the on-disk FAT type — the formatter picks FAT12/16 by
+/// byte always matches the on-disk FAT type - the formatter picks FAT12/16 by
 /// cluster count, so a size-only guess can disagree with it.
 fn fat_type_byte_for(size_bytes: u64) -> u8 {
     use fs_pc::fat::FatType;
@@ -655,7 +654,7 @@ fn apply_disk_block(path: &std::path::Path, disk: &DiskBlock) -> Result<()> {
             let (kind, opts) = format_request(p.fs.as_str(), name, p.block_size, p.affs_variant)?;
             let type_byte = match p.fs.as_str() {
                 "fat" => fat_type_byte_for(size),
-                "efs" => 0x83, // Linux native; close enough — IRIX uses its own SGI table normally
+                "efs" => 0x83, // Linux native; close enough - IRIX uses its own SGI table normally
                 "xfs" => 0x83, // what Linux itself uses for XFS on an MBR disk
                 "affs" => 0x83,
                 "hfs" => 0xAF,                                    // Apple HFS

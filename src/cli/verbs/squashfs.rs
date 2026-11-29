@@ -27,7 +27,7 @@ use fs_squashfs::squashfs_edit::{plan_size, SizeBudget};
 #[derive(Debug, Subcommand)]
 pub enum SquashfsCommand {
     /// Report what the image occupies, what it may grow into, and how well it
-    /// compressed — the numbers a size budget is chosen from. Writes nothing.
+    /// compressed - the numbers a size budget is chosen from. Writes nothing.
     Plan(SquashfsPlanArgs),
     /// Copy a host file into the image, rebuilding it within a size budget.
     Put(Box<SquashfsPutArgs>),
@@ -36,7 +36,7 @@ pub enum SquashfsCommand {
     /// Build a new SquashFS image from a host directory, as `mksquashfs` does.
     Create(SquashfsCreateArgs),
     /// Structurally verify an image: walk every inode, dirent and data block,
-    /// decompressing everything. Not an fsck — SquashFS has no checksums, so
+    /// decompressing everything. Not an fsck - SquashFS has no checksums, so
     /// this finds broken structure, not altered content.
     Verify(SquashfsVerifyArgs),
 }
@@ -107,7 +107,7 @@ pub struct SquashfsCreateArgs {
     pub block_size: String,
 }
 
-/// The compressors the writer can emit (a subset of what the reader accepts —
+/// The compressors the writer can emit (a subset of what the reader accepts -
 /// LZMA / LZ4 / LZO have no mature pure-Rust encoder; see decision D5).
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum CreateCompressor {
@@ -141,7 +141,9 @@ fn run_create(args: SquashfsCreateArgs) -> Result<()> {
     if !args.dir.is_dir() {
         bail!("{} is not a directory", args.dir.display());
     }
-    let block_size = parse_size(&args.block_size)? as u32;
+    let block_size =
+        crate::cli::verbs::new::parse_opt_size(Some(&args.block_size), "--block-size")?
+            .unwrap_or_default();
     let compressor = match args.compressor {
         CreateCompressor::Gzip => Compressor::Gzip,
         CreateCompressor::Xz => Compressor::Xz,
@@ -213,7 +215,7 @@ fn run_verify(args: SquashfsVerifyArgs) -> Result<()> {
         fs_squashfs::squashfs_verify::verify_squashfs(&mut fs).map_err(|e| anyhow!("{e}"))?;
 
     out_stdout(format!(
-        "OK: {} file(s), {} dir(s), {} symlink(s), {} special; {} of data, {} xattr(s) — every block decompressed and cross-referenced",
+        "OK: {} file(s), {} dir(s), {} symlink(s), {} special; {} of data, {} xattr(s) - every block decompressed and cross-referenced",
         report.files,
         report.directories,
         report.symlinks,

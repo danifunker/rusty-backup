@@ -26,7 +26,7 @@ use crate::rbformats::BoxReadSeek;
 pub enum PartmapCommand {
     /// Add a new partition entry.
     Add(AddArgs),
-    /// Resize an existing partition entry (changes size only — data
+    /// Resize an existing partition entry (changes size only - data
     /// is not moved).
     Resize(ResizeArgs),
     /// Move a partition entry to a new start LBA (does not move data).
@@ -344,7 +344,7 @@ fn listed_pos(idx: u32) -> Result<usize> {
 ///
 /// The two coincide only while a table's entries are dense. They diverge on an
 /// MBR holding just partitions 1 and 3, or an SGI volume header whose slot 1 is
-/// RAW — `partitions()` hides the gaps, so the third listed partition can be
+/// RAW - `partitions()` hides the gaps, so the third listed partition can be
 /// entry 5. Doing this once, here, is what keeps `partmap`'s argument meaning
 /// the same thing as the `idx` column and the `IMG@N` selector.
 fn remap_listed_indices(
@@ -466,7 +466,7 @@ fn json_edit_to_edit(j: JsonEdit) -> Result<PartitionTableEdit> {
 /// Read-only whole-disk probe, peeling a CHD / container as needed.
 ///
 /// `partmap` edits the disk's table, so it opens the *disk*, not a partition
-/// within it — going through `resolve_partition_streaming` made every verb
+/// within it - going through `resolve_partition_streaming` made every verb
 /// here refuse a multi-partition image with "select one by appending `@N`",
 /// which is both wrong and the exact shape of disk these verbs are for.
 fn open_disk(image: &std::path::Path) -> Result<BoxReadSeek> {
@@ -569,7 +569,7 @@ mod tests {
     use part_tables::mbr::{build_minimal_mbr, Mbr};
 
     /// An MBR with entries 0 and 2 populated and entry 1 zeroed. `partitions()`
-    /// lists two, but their `index`es are 0 and 2 — the gap the remap exists for.
+    /// lists two, but their `index`es are 0 and 2 - the gap the remap exists for.
     fn sparse_mbr() -> PartitionTable {
         let mut raw = build_minimal_mbr(
             0x1234_5678,
@@ -605,7 +605,7 @@ mod tests {
     }
 
     /// Typing `2` means the second partition `inspect` listed, which lives in
-    /// entry 2 — not entry 1, which is the hole.
+    /// entry 2 - not entry 1, which is the hole.
     #[test]
     fn a_listed_position_maps_across_the_gap() {
         let table = sparse_mbr();

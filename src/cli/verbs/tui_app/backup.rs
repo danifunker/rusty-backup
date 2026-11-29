@@ -129,6 +129,8 @@ pub(super) const HINTS_BACKUP_RUN: &[KeyHint] = &[hint(
 )];
 
 pub(super) struct BackupState {
+    /// The Start row's "why not yet", worked out at most twice a second.
+    start_why: super::Throttled,
     pub(super) step: BackupStep,
     /// The app's recent-files store; a successful open is recorded through it.
     recent: RecentHandle,
@@ -178,6 +180,7 @@ impl BackupState {
             op: String::new(),
             log: Vec::new(),
             cancel_note: false,
+            start_why: super::Throttled::default(),
             #[cfg(feature = "chd")]
             chd: {
                 let mut c = ChdOptionsControl::new(ChdProfile::Hd);
@@ -1254,7 +1257,9 @@ impl App {
                     if sel {
                         focus_line = lines.len();
                     }
-                    let why = b.ctl.validate().err().unwrap_or_default();
+                    let why = b
+                        .start_why
+                        .get(|| b.ctl.validate().err().unwrap_or_default());
                     lines.push(Line::from(vec![
                         Span::styled(format!("{m}[ {} ]", labels::START), style),
                         Span::styled(format!("  {why}"), self.palette.dim()),

@@ -17,7 +17,7 @@
 <dt><code>--root</code></dt>
 <dd>Root directory images are served from. Every `rb://` path a client opens is sandboxed under this directory</dd>
 <dt><code>--staging-dir</code></dt>
-<dd>Directory for per-session upload staging blobs (write path). Defaults to the system temp dir. On a MiSTer point this at a roomy writable mount, never tmpfs — large uploads would fill RAM</dd>
+<dd>Directory for per-session upload staging blobs (write path). Defaults to the system temp dir. On a MiSTer point this at a roomy writable mount, never tmpfs - large uploads would fill RAM</dd>
 <dt><code>--read-only</code></dt>
 <dd>Serve reads only: clients can browse and copy *out* of the daemon, but every write (image edit, restore-to-target, host upload / mkdir) is refused. Without this the daemon is writable under its serve root</dd>
 </dl>

@@ -170,6 +170,4 @@ pub fn run_with_budget(
     Ok(())
 }
 
-fn has_glob_chars(s: &str) -> bool {
-    s.chars().any(|c| matches!(c, '*' | '?' | '[' | '{'))
-}
+use crate::cli::copy_paths::has_glob_chars;
