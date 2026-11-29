@@ -261,8 +261,14 @@ impl BackupTab {
         if self.ctl.can_scan_device() {
             let (label, hint) = self.ctl.scan_button();
             ui.add_space(4.0);
+            // Locked with the rest, and once per scan (GUB-007).
+            let scan_ok = controls_enabled && self.ctl.scanning().is_none();
             ui.horizontal(|ui| {
-                if ui.button(label).on_hover_text(hint).clicked() {
+                if ui
+                    .add_enabled(scan_ok, egui::Button::new(label))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
                     actions.push(BackupAction::ScanPartitions);
                 }
             });

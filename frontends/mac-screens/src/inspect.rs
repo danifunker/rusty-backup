@@ -499,7 +499,7 @@ impl InspectScreen {
     /// Resize Partitions: a dialog with its own controller, on the table read here.
     fn open_resize(&self) {
         let busy = self.resize.borrow().as_ref().is_some_and(|d| d.is_open());
-        let plan = self.ctrl.borrow().resize_plan();
+        let plan = self.ctrl.borrow_mut().begin_resize();
         if let (false, Some(plan)) = (busy, plan) {
             let d = ResizeWindow::open(
                 self.ui.clone(),

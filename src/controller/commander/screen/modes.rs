@@ -374,6 +374,12 @@ impl CommanderController {
             M::Apply => self.start_apply(FollowUp::Recompress),
             M::Unsaved(choice) => self.unsaved(choice),
             M::RequestClose => {
+                // Not while a write runs: Discard would delete the copy it is writing (GUA-001).
+                if self.writing() {
+                    return vec![Effect::Message(
+                        "A write is still running; wait for it to finish before closing.".into(),
+                    )];
+                }
                 if self.has_unsaved_edits() {
                     self.modes.pending_close = true;
                     self.modes.unsaved = true;
@@ -460,7 +466,8 @@ impl CommanderController {
     }
 
     fn toggle_edit_mode(&mut self) -> Vec<Effect> {
-        if !self.modes.edit_supported || self.mode_busy() {
+        // A pane's apply counts too, not only the modes' own jobs (GUA-002).
+        if !self.modes.edit_supported || self.writing() {
             return Vec::new();
         }
         let editing = self.modes.edit_mode;

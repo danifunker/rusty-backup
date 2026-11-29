@@ -256,7 +256,10 @@ impl OpticalTab {
                 if !self.ctl.is_running() {
                     let label = self.ctl.start_label();
                     if ui
-                        .add_enabled(self.ctl.can_start(), egui::Button::new(label))
+                        .add_enabled(
+                            self.ctl.can_start() && busy_elsewhere.is_none(),
+                            egui::Button::new(label),
+                        )
                         .clicked()
                     {
                         actions.push(OpticalAction::Start(self.chd_choice()));

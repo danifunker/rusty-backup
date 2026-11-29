@@ -850,6 +850,15 @@ impl InspectController {
         }
     }
 
+    /// Resize Partitions' plan, past the same gate the other in-place tools have: not over staged
+    /// browse edits, and the browse view closed (GUA-004). `None` says why in the error.
+    pub fn begin_resize(&mut self) -> Option<ResizePlan> {
+        if !self.ready_to_write() {
+            return None;
+        }
+        self.resize_plan()
+    }
+
     pub fn resize_plan(&self) -> Option<ResizePlan> {
         let table = self.found.table.clone()?;
         let path = self.disk_path()?;

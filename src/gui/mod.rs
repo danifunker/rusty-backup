@@ -194,6 +194,10 @@ pub struct RustyBackupApp {
     /// Full-page Commander Mode overlay. `Some` while it is open; it then
     /// takes over the whole frame and the tab strip is not drawn.
     commander: Option<commander::CommanderMode>,
+    /// Why a close was held, while its question is up (GUB-001).
+    quit_held_for: Option<String>,
+    /// The user chose Quit Anyway: the next close goes through.
+    quit_anyway: bool,
 }
 
 impl Default for RustyBackupApp {
@@ -223,6 +227,8 @@ impl Default for RustyBackupApp {
             shield_texture: None,
             pending_initial_image: None,
             commander: None,
+            quit_held_for: None,
+            quit_anyway: false,
         }
     }
 }
@@ -337,6 +343,74 @@ impl RustyBackupApp {
 
 impl RustyBackupApp {
     /// Another tab (not `tab`) with a disk job in flight; one job at a time
+    /// Any tab's running disk job, for a close and for Commander Mode.
+    fn running_job(&self) -> Option<&'static str> {
+        // Archives is not in the job list, so this asks for every tab's job.
+        self.busy_elsewhere(AppTab::Archives)
+    }
+
+    /// Tick every tab but `shown` (which ticks as it draws); `None` while Commander covers them.
+    fn poll_hidden(&mut self, shown: Option<AppTab>) {
+        let hidden = |t: AppTab| shown != Some(t);
+        {
+            let (devices, log) = self.app.devices_and_log();
+            let mut ctx = context::TabContext::new(devices, log);
+            if hidden(AppTab::Backup) {
+                self.backup_tab
+                    .poll_background(&mut ctx, &mut self.progress);
+            }
+            if hidden(AppTab::Restore) {
+                self.restore_tab
+                    .poll_background(&mut ctx, &mut self.progress);
+            }
+            if hidden(AppTab::Build) {
+                self.build_disk_tab
+                    .poll_background(&mut ctx, &mut self.progress);
+            }
+        }
+        if hidden(AppTab::Optical) {
+            self.optical_tab
+                .poll_background(&mut self.app.log, &mut self.progress);
+        }
+        if hidden(AppTab::Inspect) {
+            let (devices, log) = self.app.devices_and_log();
+            let mut ctx = context::TabContext::new(devices, log);
+            self.inspect_tab.poll_background(&mut ctx);
+        }
+    }
+
+    /// The question a close held for a running job asks: keep it running, or quit anyway.
+    fn quit_question(&mut self, ctx: &egui::Context) {
+        let Some(why) = self.quit_held_for.clone() else {
+            return;
+        };
+        let mut answer = None;
+        egui::Window::new("Quit Rusty Backup?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(why);
+                ui.horizontal(|ui| {
+                    if ui.button("Keep Running").clicked() {
+                        answer = Some(false);
+                    }
+                    if ui.button("Quit Anyway").clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+        match answer {
+            Some(true) => {
+                self.quit_held_for = None;
+                self.quit_anyway = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(false) => self.quit_held_for = None,
+            None => {}
+        }
+    }
+
     /// keeps two drives from being hammered and the shared progress bar honest.
     fn busy_elsewhere(&self, tab: AppTab) -> Option<&'static str> {
         let on = |running: bool, name: &'static str| running.then_some(name);
@@ -384,10 +458,25 @@ impl eframe::App for RustyBackupApp {
 
         // Closing the window with staged Commander edits asks first; a yes closes it again.
         if ctx.input(|i| i.viewport().close_requested()) {
-            if let Some(cmd) = self.commander.as_mut() {
-                if cmd.hold_quit(ctx) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                }
+            let held = self
+                .commander
+                .as_mut()
+                .is_some_and(|cmd| cmd.hold_quit(ctx));
+            // A running job would die part way, so that is asked too (GUB-001).
+            let why = match self.running_job() {
+                Some(job) => Some(format!(
+                    "{job} is still running. Quitting now stops it part way."
+                )),
+                None if self.inspect_tab.holds_quit() => Some(
+                    "Inspect has edits that are not written yet. Quitting now loses them.".into(),
+                ),
+                None => None,
+            };
+            if held {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else if let (Some(why), false) = (why, self.quit_anyway) {
+                self.quit_held_for = Some(why);
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
 
@@ -447,9 +536,11 @@ impl eframe::App for RustyBackupApp {
     }
 
     fn ui(&mut self, ctx: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.quit_question(ctx.ctx());
         // Full-page Commander Mode overlay: when open it takes over the whole
-        // frame and the normal tab UI is not drawn.
+        // frame and the normal tab UI is not drawn. The tabs' jobs still tick (GUB-002).
         if self.commander.is_some() {
+            self.poll_hidden(None);
             let close = self.commander.as_mut().unwrap().show(ctx);
             if close {
                 self.commander = None;
@@ -472,7 +563,14 @@ impl eframe::App for RustyBackupApp {
                     self.app.apply(AppAction::SelectTab(tab));
                 }
                 ui.separator();
-                if ui.button("Commander Mode").clicked() {
+                // Not over a running disk job: Commander could edit what it writes (GUB-003).
+                let busy = self.running_job();
+                let open = ui.add_enabled(busy.is_none(), egui::Button::new("Commander Mode"));
+                let open = match busy {
+                    Some(job) => open.on_disabled_hover_text(format!("{job} is running")),
+                    None => open,
+                };
+                if open.clicked() {
                     self.commander = Some(commander::CommanderMode::new(self.app.jobs().clone()));
                 }
 
@@ -606,31 +704,7 @@ impl eframe::App for RustyBackupApp {
         // Poll the tabs that are not showing: a job keeps reporting on the
         // shared progress bar and its completion is not missed after a switch.
         let active = self.app.active_tab();
-        {
-            let (devices, log) = self.app.devices_and_log();
-            let mut ctx = context::TabContext::new(devices, log);
-            if active != AppTab::Backup {
-                self.backup_tab
-                    .poll_background(&mut ctx, &mut self.progress);
-            }
-            if active != AppTab::Restore {
-                self.restore_tab
-                    .poll_background(&mut ctx, &mut self.progress);
-            }
-            if active != AppTab::Build {
-                self.build_disk_tab
-                    .poll_background(&mut ctx, &mut self.progress);
-            }
-        }
-        if active != AppTab::Optical {
-            self.optical_tab
-                .poll_background(&mut self.app.log, &mut self.progress);
-        }
-        if active != AppTab::Inspect {
-            let (devices, log) = self.app.devices_and_log();
-            let mut ctx = context::TabContext::new(devices, log);
-            self.inspect_tab.poll_background(&mut ctx);
-        }
+        self.poll_hidden(Some(active));
 
         // Central panel: active tab content
         egui::CentralPanel::default().show(ctx, |ui| match active {
@@ -677,8 +751,10 @@ impl eframe::App for RustyBackupApp {
                     ShareStep::Nothing => {}
                 }
 
+                // Inspect's writes (Physical Disk Export) wait for another tab's job (GUB-004).
+                let busy = self.busy_elsewhere(AppTab::Inspect);
                 let (devices, log) = self.app.devices_and_log();
-                let mut ctx = context::TabContext::new(devices, log);
+                let mut ctx = context::TabContext::new(devices, log).busy_elsewhere(busy);
                 self.inspect_tab.show(ui, &mut ctx);
             }
             AppTab::Build => {

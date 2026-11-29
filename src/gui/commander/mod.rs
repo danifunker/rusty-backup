@@ -122,7 +122,8 @@ impl CommanderMode {
 
     /// The window is closing: `true` holds it while the controller asks about staged edits.
     pub fn hold_quit(&mut self, ctx: &egui::Context) -> bool {
-        if !self.ctl.has_staged_edits() {
+        // A write or an unsaved Edit Mode copy holds it too, as on AppKit (GUA-003).
+        if !self.ctl.quit_needs_asking() {
             return false;
         }
         if !self.effects.modal_open() {

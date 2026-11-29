@@ -20,16 +20,6 @@ pub trait MetadataSink {
     fn stage(&mut self, edit: MetadataEdit) -> Option<String>;
 }
 
-impl MetadataSink for EditQueue {
-    fn queue(&self) -> &EditQueue {
-        self
-    }
-
-    fn stage(&mut self, edit: MetadataEdit) -> Option<String> {
-        Some(self.stage_metadata(edit))
-    }
-}
-
 /// Inline editor state for an HFS/HFS+ file's type and creator codes.
 #[derive(Debug, Clone)]
 pub struct HfsTypeEditorState {

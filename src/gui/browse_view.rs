@@ -227,6 +227,11 @@ impl BrowseView {
         self.pending_fx.extend(fx);
     }
 
+    /// Whether a quit would lose staged edits or an unsaved Edit Mode copy, or cut off a write.
+    pub fn holds_quit(&self) -> bool {
+        self.active && self.ctl.quit_needs_asking()
+    }
+
     /// The label of a running extract, source-level job, export, apply or volume tool, if any.
     pub fn running_job(&self) -> Option<&'static str> {
         let pane = self.ctl.pane(Side::Left);
@@ -459,7 +464,8 @@ impl BrowseView {
                     );
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.button("Unlock").clicked() || enter {
-                        let secret = self.password_input.clone();
+                        // Taken, not copied: the secret leaves the field once sent (GUA-008).
+                        let secret = std::mem::take(&mut self.password_input);
                         self.error = None;
                         let act = CommanderAction::Mode(ModeAction::Password(secret));
                         self.dispatch(&ctx, act);

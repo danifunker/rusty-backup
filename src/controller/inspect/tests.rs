@@ -592,3 +592,19 @@ fn switching_partitions_with_unsaved_edits_asks_first() {
     assert_eq!(browse_offset(ctl.take_requests()), Some(3 * 1024 * 1024));
     assert_eq!(ctl.browsing(), Some(choices[1].0));
 }
+
+/// GUA-004: Resize Partitions waits for staged browse edits, as the other in-place tools do.
+#[test]
+fn resize_partitions_is_refused_over_staged_browse_edits() {
+    let (_dir, mut ctl) = opened_two_fat();
+    assert!(ctl.resize_plan().is_some(), "a table to resize");
+    ctl.set_browse_dirty(true);
+    assert!(ctl.begin_resize().is_none());
+    let log = ctl.take_log();
+    assert!(
+        log.iter().any(|(_, m)| m.contains("staged edits")),
+        "{log:?}"
+    );
+    ctl.set_browse_dirty(false);
+    assert!(ctl.begin_resize().is_some());
+}

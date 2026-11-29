@@ -21,6 +21,8 @@ pub struct PhysicalDiskExport {
     ctl: DiskWriteController,
     effects: EffectHost,
     pending_fx: Vec<Effect>,
+    /// Another tab's running disk job, which Write waits for (GUB-006).
+    busy: Option<&'static str>,
 }
 
 impl Default for PhysicalDiskExport {
@@ -32,6 +34,7 @@ impl Default for PhysicalDiskExport {
             }),
             effects: EffectHost::default(),
             pending_fx: Vec::new(),
+            busy: None,
         }
     }
 }
@@ -67,6 +70,7 @@ impl PhysicalDiskExport {
     }
 
     pub fn show(&mut self, egui_ctx: &egui::Context, tab_ctx: &mut TabContext) {
+        self.busy = tab_ctx.busy_elsewhere;
         self.poll(tab_ctx);
         if !self.ctl.is_open() {
             return;
@@ -158,7 +162,7 @@ impl PhysicalDiskExport {
     fn render_device_picker(
         &mut self,
         ui: &mut egui::Ui,
-        devices: &[rusty_backup::device::DiskDevice],
+        devices: &[rusty_backup::controller::app::DiskDevice],
     ) {
         let selected = self.ctl.target_row();
         let mut picked = None;
@@ -290,9 +294,14 @@ impl PhysicalDiskExport {
             ui.label(egui::RichText::new(format!("Writes to: {target}")).strong());
         }
         ui.horizontal(|ui| {
-            let write = ui
-                .add_enabled(self.ctl.can_write(), egui::Button::new("Write to disk..."))
-                .on_hover_text(hint);
+            let write = match self.busy {
+                Some(job) => ui
+                    .add_enabled(false, egui::Button::new("Write to disk..."))
+                    .on_disabled_hover_text(super::context::busy_elsewhere_notice(job)),
+                None => ui
+                    .add_enabled(self.ctl.can_write(), egui::Button::new("Write to disk..."))
+                    .on_hover_text(hint),
+            };
             if write.clicked() {
                 self.act(DiskWriteAction::Write);
             }

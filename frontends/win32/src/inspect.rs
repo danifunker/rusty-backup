@@ -684,7 +684,7 @@ impl InspectScreen {
 
     fn open_resize(&self) {
         let busy = self.resize.borrow().as_ref().is_some_and(|d| d.is_open());
-        let plan = self.ctrl.borrow().resize_plan();
+        let plan = self.ctrl.borrow_mut().begin_resize();
         if let (false, Some(plan)) = (busy, plan) {
             let d = ResizeWindow::open(self.owner, self.notify.clone(), self.host.clone(), plan);
             d.set_devices(&self.devices.borrow());

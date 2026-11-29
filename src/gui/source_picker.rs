@@ -5,9 +5,9 @@
 //! entries — physical devices, "Open File…" (a disk image / container),
 //! "Open Folder…" (a host directory), and "Open Backup Folder…" (a
 //! rusty-backup backup) — and emits a [`SourceEvent`] describing the user's
-//! choice. The widget owns the rfd file/folder dialogs and the disk-image
-//! filter set + materialization, so the Inspect tab and each Commander pane
-//! select sources through the same code rather than two divergent copies.
+//! choice. It emits `PickImage` / `PickHostFolder` / `PickBackupFolder`; the
+//! caller's controller runs the picker, so the Inspect tab and each Commander
+//! pane select sources through the same code rather than two divergent copies.
 //!
 //! Callers translate the emitted event into their own state (Inspect updates
 //! its `selected_device_idx` / `image_file_path` / `backup_folder_path`;
@@ -16,7 +16,7 @@
 
 use std::path::PathBuf;
 
-use rusty_backup::device::DiskDevice;
+use rusty_backup::controller::app::DiskDevice;
 
 /// The user's source choice, emitted by [`show`]. Each variant corresponds to a
 /// selectable entry the caller enabled via [`PickerConfig`].
