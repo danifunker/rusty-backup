@@ -264,7 +264,16 @@ pub fn install(flags: &GlobalFlags) -> Result<&'static EffectiveLogging> {
         true => log::LevelFilter::Trace,
         false => inner.filter(),
     };
-    if log::set_boxed_logger(Box::new(TeeLogger { inner, file })).is_ok() {
+    if let Some(path) = &file {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = LOG_FILE.set(std::sync::Mutex::new(f));
+        }
+    }
+    if log::set_boxed_logger(Box::new(TeeLogger { inner })).is_ok() {
         log::set_max_level(max);
     }
 
@@ -353,10 +362,8 @@ pub fn log_stderr(msg: impl AsRef<str>) {
         }
     };
     // The file keeps everything, `--quiet` or not (LCO-015).
-    if let Some(path) = &eff.log_file {
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
-            let _ = writeln!(f, "{}", msg.as_ref());
-        }
+    if eff.log_file.is_some() {
+        to_log_file(msg.as_ref());
     }
     if eff.quiet {
         return;
@@ -365,31 +372,37 @@ pub fn log_stderr(msg: impl AsRef<str>) {
     let _ = writeln!(stderr, "{}", msg.as_ref());
 }
 
+/// `--log-file`, opened once; each line is one write, so threads cannot interleave inside it.
+static LOG_FILE: OnceLock<std::sync::Mutex<std::fs::File>> = OnceLock::new();
+
+fn to_log_file(line: &str) {
+    if let Some(f) = LOG_FILE.get() {
+        let mut f = f.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
 /// `env_logger` for stderr at its level, plus every record to `--log-file`.
 struct TeeLogger {
     inner: env_logger::Logger,
-    file: Option<std::path::PathBuf>,
 }
 
 impl log::Log for TeeLogger {
     fn enabled(&self, meta: &log::Metadata) -> bool {
-        self.file.is_some() || self.inner.enabled(meta)
+        LOG_FILE.get().is_some() || self.inner.enabled(meta)
     }
 
     fn log(&self, record: &log::Record) {
         if self.inner.matches(record) {
             self.inner.log(record);
         }
-        if let Some(path) = &self.file {
-            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
-                let _ = writeln!(
-                    f,
-                    "[{} {}] {}",
-                    record.level(),
-                    record.target(),
-                    record.args()
-                );
-            }
+        if LOG_FILE.get().is_some() {
+            to_log_file(&format!(
+                "[{} {}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            ));
         }
     }
 
@@ -404,11 +417,7 @@ pub fn status_stderr(msg: impl AsRef<str>) {
         let mut stderr = std::io::stderr().lock();
         let _ = writeln!(stderr, "{}", msg.as_ref());
     }
-    if let Some(path) = effective().and_then(|e| e.log_file.as_ref()) {
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
-            let _ = writeln!(f, "{}", msg.as_ref());
-        }
-    }
+    to_log_file(msg.as_ref());
 }
 
 #[cfg(test)]

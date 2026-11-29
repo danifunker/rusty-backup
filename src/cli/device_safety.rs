@@ -150,9 +150,13 @@ pub fn preflight(device_path: &Path, allow_system_disk: bool) -> Result<Prefligh
         );
     }
 
+    // macOS lists `/dev/diskN`; the raw `/dev/rdiskN` users type is the same disk, and missing it
+    // skipped the system-disk and mounted refusals below.
+    let key = |p: &Path| p.to_string_lossy().replacen("/dev/rdisk", "/dev/disk", 1);
+    let wanted = key(device_path);
     let device = enumerate_devices()
         .into_iter()
-        .find(|d| d.path == device_path);
+        .find(|d| key(&d.path) == wanted);
 
     if let Some(d) = &device {
         if d.is_system && !allow_system_disk {

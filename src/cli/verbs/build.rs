@@ -187,10 +187,8 @@ pub struct BuildArgs {
     #[arg(long = "filesystem", value_name = "DOSTYPE=PATH")]
     pub filesystems: Vec<String>,
 
-    /// The Mac driver on an APM disk: `bundled` (the default: a donor's own
-    /// driver if it has one, otherwise Apple SCSI 7.3.5), `none`, or the path
-    /// of an Apple-formatted disk to take the driver from. The driver serves
-    /// SCSI; a Mac with the disk on IDE won't mount it.
+    /// The Mac driver on an APM disk: `bundled` (the default, Apple SCSI 7.3.5), `none`, or an
+    /// Apple-formatted disk to take it from; a `--from` donor keeps its own. SCSI only, not IDE.
     #[arg(long = "mac-driver", value_name = "bundled|none|DISK")]
     pub mac_driver: Option<String>,
 
@@ -619,7 +617,7 @@ fn set_rows(c: &mut BuildDiskController, args: &BuildArgs) -> Result<()> {
     }
     if let Some(spec) = &args.mac_driver {
         if !c.takes_mac_driver() {
-            bail!("--mac-driver is an APM feature; give --table apm or an APM donor");
+            bail!("--mac-driver is an APM feature; give --table apm (a --from donor keeps its own driver)");
         }
         let (driver, path) = match spec.as_str() {
             "bundled" => (MacDriver::Bundled, None),

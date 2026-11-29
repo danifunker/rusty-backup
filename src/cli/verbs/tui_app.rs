@@ -1862,7 +1862,11 @@ impl App {
             self.refreshing_devices = false;
             let n = self.shell.devices().len();
             self.selection = self.selection.min(n.saturating_sub(1));
-            self.status = Some(format!("Refreshed: {n} device(s) found"));
+            self.status = Some(match (crate::os::PHYSICAL_DEVICES_ENABLED, n) {
+                (false, _) => "This build opens image files only.".to_string(),
+                (true, 0) => "No disk devices found; you can still open image files.".to_string(),
+                (true, n) => format!("Refreshed: {n} device(s) found"),
+            });
         }
     }
 
@@ -1878,6 +1882,7 @@ impl App {
             .apply(crate::controller::app::AppAction::RefreshDevices);
         self.devices_loaded = true;
         self.refreshing_devices = true;
+        self.status = Some("Looking for devices...".to_string());
     }
 
     /// Tests: show `devices` as the device list.
@@ -5838,8 +5843,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let status = app.status.clone().unwrap_or_default();
-        assert!(status.starts_with("Refreshed: "), "{status}");
-        assert!(status.ends_with("device(s) found"), "{status}");
+        let counted = status.starts_with("Refreshed: ") && status.ends_with("device(s) found");
+        let none = status.starts_with("No disk devices") || status.contains("image files only");
+        assert!(counted || none, "{status}");
     }
 
     #[test]

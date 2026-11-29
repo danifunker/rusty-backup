@@ -456,7 +456,7 @@ Usage: build [OPTIONS] <TARGET>
 - `--folder` — Copy a host folder into partition N once it is formatted: `N=DIR`. Needs `--format N=FS`. No mounting, so no root or sudo
 - `--bootable` — Mark partition N bootable: the MBR active flag (one partition) or the RDB bootable flag. Repeatable on RDB
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH` (repeatable). PATH is the handler's AmigaDOS load file (`L:PFS3`, `L:SmartFilesystem`); without one, a DosType the ROM lacks cannot mount unaided
-- `--mac-driver` — The Mac driver on an APM disk: `bundled` (the default: a donor's own driver if it has one, otherwise Apple SCSI 7.3.5), `none`, or the path of an Apple-formatted disk to take the driver from. The driver serves SCSI; a Mac with the disk on IDE won't mount it
+- `--mac-driver` — The Mac driver on an APM disk: `bundled` (the default, Apple SCSI 7.3.5), `none`, or an Apple-formatted disk to take it from; a `--from` donor keeps its own. SCSI only, not IDE
 - `--align` — Partition-start alignment, e.g. `1M` or `63s`. Blank picks by era: APM packs after the map, a FAT-only MBR disk up to 8 GiB takes a 63-sector track, others 1 MiB (or a cylinder)
 - `--heads` — Heads for the cylinder-aligned tables (SGI, RDB, Sun, NeXT, Solaris x86)
 - `--sectors` — Sectors per track for the cylinder-aligned tables
