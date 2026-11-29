@@ -226,6 +226,20 @@ pub fn existing_outputs(
     mode: ResourceForkMode,
     forks: bool,
 ) -> Vec<PathBuf> {
+    output_paths(entry, dest, name, mode, forks)
+        .into_iter()
+        .filter(|p| p.symlink_metadata().is_ok())
+        .collect()
+}
+
+/// Every host path `entry`'s own output (named `name` in `dest`) writes, existing or not.
+fn output_paths(
+    entry: &FileEntry,
+    dest: &Path,
+    name: &str,
+    mode: ResourceForkMode,
+    forks: bool,
+) -> Vec<PathBuf> {
     let has_rsrc = forks && entry.is_file() && entry.resource_fork_size.is_some_and(|s| s > 0);
     let coded = |c: Option<[u8; 4]>| c.is_some_and(|c| c != [0; 4]);
     let has_finfo = entry.is_file() && (coded(entry.type_code) || coded(entry.creator_code));
@@ -247,15 +261,19 @@ pub fn existing_outputs(
             }
         }
     }
-    out.into_iter()
-        .filter(|p| p.symlink_metadata().is_ok())
-        .collect()
+    out
 }
 
 /// Whether `dir` (or its nearest existing ancestor) folds case, by a mixed-case probe file;
-/// `false` when it can't tell. Set [`Options::case_collision`] from it (FEX-002).
+/// `false` when it can't tell. Set [`Options::case_folds`] from it (FEX-002).
 pub fn folds_case(dir: &Path) -> bool {
-    let Some(dir) = dir.ancestors().find(|d| d.is_dir()) else {
+    // A bare relative name's last ancestor is "", which means the current folder.
+    let here = Path::new(".");
+    let Some(dir) = dir
+        .ancestors()
+        .map(|d| if d.as_os_str().is_empty() { here } else { d })
+        .find(|d| d.is_dir())
+    else {
         return false;
     };
     let upper = dir.join(format!(".rb_case_probe_{}_Aa", std::process::id()));
@@ -543,7 +561,8 @@ impl Walker<'_> {
         if !self.settle_existing(target.as_path())? {
             return Ok(());
         }
-        for path in output_paths(dest, name) {
+        // Only what this mode writes, so an unrelated `name.bin` link is left alone.
+        for path in output_paths(entry, dest, name, mode, true) {
             self.clear_symlink(path.as_path())?;
         }
         self.host.started(entry);
@@ -629,17 +648,6 @@ fn host_symlink(_target: &str, _link: &Path) -> std::io::Result<()> {
         std::io::ErrorKind::Unsupported,
         "no symlinks on this host",
     ))
-}
-
-/// Every host path a file export can write for `name`: the file and each fork form's output.
-fn output_paths(dest: &Path, name: &str) -> [PathBuf; 5] {
-    [
-        dest.join(name),
-        dest.join(format!("._{name}")),
-        dest.join(format!("{name}.rsrc")),
-        dest.join(format!("{name}.bin")),
-        dest.join(format!("{name}.hqx")),
-    ]
 }
 
 #[cfg(unix)]

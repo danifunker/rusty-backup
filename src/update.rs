@@ -120,6 +120,7 @@ pub enum RecentMode {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(default)]
 pub struct UpdateCheckConfig {
     pub enabled: bool,
     pub repository_url: String,
@@ -147,9 +148,13 @@ impl UpdateCheckConfig {
         "https://github.com/danifunker/rusty-backup"
     }
 
-    /// Get the releases page URL
+    /// Get the releases page URL, on GitHub as `api_url` is.
     pub fn releases_url(&self) -> String {
-        format!("{}/releases", self.repository_url.trim_end_matches('/'))
+        let repo = match self.repository_url.starts_with("https://github.com/") {
+            true => self.repository_url.as_str(),
+            false => Self::default_repository(),
+        };
+        format!("{}/releases", repo.trim_end_matches('/'))
     }
 }
 
@@ -249,13 +254,9 @@ impl UpdateConfig {
             fs::create_dir_all(&config_dir)?;
 
             let config_path = config_dir.join("config.json");
-            // A file that is there but doesn't parse is the user's; keep it rather than overwrite (RT-003).
+            // A file that is there but doesn't parse is kept beside it, not lost (RT-003).
             if config_path.exists() && Self::load_from_path(&config_path).is_err() {
-                return Err(format!(
-                    "{} does not parse; not overwriting it",
-                    config_path.display()
-                )
-                .into());
+                let _ = fs::rename(&config_path, config_dir.join("config.json.bad"));
             }
             let json = serde_json::to_string_pretty(self)?;
             // Written beside it and renamed over it, so a cut-short write leaves the old file.
@@ -478,11 +479,16 @@ const MAX_ASSET_BYTES: u64 = 1 << 30;
 /// An HTTPS URL on github.com or GitHub's asset download hosts.
 #[cfg(any(feature = "gui", feature = "tui-update"))]
 fn trusted_download_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
+    // Parsed as reqwest will connect, so a backslash, userinfo or port can't hide another host.
+    let Ok(u) = reqwest::Url::parse(url) else {
         return false;
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    host == "github.com" || host == "api.github.com" || host.ends_with(".githubusercontent.com")
+    let host = u.host_str().unwrap_or("");
+    u.scheme() == "https"
+        && u.port().is_none()
+        && (host == "github.com"
+            || host == "api.github.com"
+            || host.ends_with(".githubusercontent.com"))
 }
 
 /// Download a release asset into memory, reporting progress as
@@ -702,11 +708,12 @@ fn extract_cli_binary(
         let reader = std::io::Cursor::new(bytes);
         let mut zip = zip::ZipArchive::new(reader)?;
         for i in 0..zip.len() {
-            let mut entry = zip.by_index(i)?;
+            let entry = zip.by_index(i)?;
             if entry.is_file() && matches_name(&entry.entry_name()) {
                 use std::io::Read;
                 let mut out = Vec::new();
-                entry.read_to_end(&mut out)?;
+                // No bigger than the asset cap, whatever the archive claims (RT-002).
+                entry.take(MAX_ASSET_BYTES).read_to_end(&mut out)?;
                 return Ok(out);
             }
         }
@@ -715,12 +722,13 @@ fn extract_cli_binary(
         let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
         let mut tar = tar::Archive::new(gz);
         for entry in tar.entries()? {
-            let mut entry = entry?;
+            let entry = entry?;
             let path = entry.path()?.to_string_lossy().into_owned();
             if matches_name(&path) {
                 use std::io::Read;
                 let mut out = Vec::new();
-                entry.read_to_end(&mut out)?;
+                // No bigger than the asset cap, whatever the archive claims (RT-002).
+                entry.take(MAX_ASSET_BYTES).read_to_end(&mut out)?;
                 return Ok(out);
             }
         }
@@ -1118,6 +1126,43 @@ mod cli_update_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RT-001: only GitHub hosts over HTTPS, however the URL is spelled.
+    #[cfg(any(feature = "gui", feature = "tui-update"))]
+    #[test]
+    fn downloads_trust_only_github_hosts() {
+        assert!(trusted_download_url(
+            "https://github.com/o/r/releases/download/v1/a.zip"
+        ));
+        assert!(trusted_download_url(
+            "https://objects.githubusercontent.com/x"
+        ));
+        for bad in [
+            "http://github.com/o/r",
+            "https://github.com@evil.com/x",
+            "https://evil.com\\@x.githubusercontent.com/",
+            "https://github.com:8443/x",
+            "https://githubusercontent.com.evil.com/x",
+            "https://evilgithub.com/x",
+        ] {
+            assert!(!trusted_download_url(bad), "{bad}");
+        }
+    }
+
+    /// RT-003: a hand-edited `update_check` with one field keeps the other's default, not every setting's.
+    #[test]
+    fn a_partial_update_check_keeps_its_own_fields() {
+        let cfg: UpdateConfig = serde_json::from_str(
+            r#"{"update_check": {"enabled": false}, "file_associations_enabled": true}"#,
+        )
+        .unwrap();
+        assert!(!cfg.update_check.enabled);
+        assert!(cfg.file_associations_enabled);
+        assert_eq!(
+            cfg.update_check.repository_url,
+            UpdateCheckConfig::default_repository()
+        );
+    }
 
     #[test]
     fn release_is_newer_orders_tags_and_spares_dev_builds() {

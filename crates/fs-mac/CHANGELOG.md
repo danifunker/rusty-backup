@@ -11,6 +11,10 @@ All notable changes to this crate are documented here. This project follows
   state, so a large fork never sits in RAM. `build_binhex` is built on it and
   its output is unchanged.
 
+### Fixed
+- HFS+ reads a hardlinked file's resource fork from the link's target inode,
+  as it already did the data fork; it read the empty stub and lost the fork.
+
 ## 0.2.2
 
 ### Fixed

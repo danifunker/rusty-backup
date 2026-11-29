@@ -227,49 +227,38 @@ pub fn run_get(args: GetBinHexArgs) -> Result<()> {
     let creator_code = entry.creator_code.unwrap_or(*b"????");
     // Finder flags verbatim (hasBundle, hasCustomIcon, ...); see docs/bug_binhex_finder_flags.md.
     let flags = entry.finder_flags.unwrap_or(0);
-    // The header needs the resource fork's length first; a driver that doesn't say reads it in.
-    let rsrc_held = match entry.resource_fork_size {
-        Some(_) => None,
-        None => {
-            let mut v = Vec::new();
-            fs.write_resource_fork_to(&entry, &mut v)
-                .map_err(|e| anyhow!("read resource fork: {e}"))?;
-            Some(v)
-        }
-    };
-    let rsrc_len = rsrc_held
-        .as_ref()
-        .map_or(entry.resource_fork_size.unwrap_or(0), |v| v.len() as u64);
+    // Read both forks before the header, which needs their lengths: a listing size can be an
+    // estimate. The data fork spools to a temp file, so a large one never sits in RAM (LFI-017).
+    let mut rsrc = Vec::new();
+    fs.write_resource_fork_to(&entry, &mut rsrc)
+        .map_err(|e| anyhow!("read resource fork: {e}"))?;
+    let mut spool = tempfile::tempfile().context("creating a temporary file")?;
+    let data_len = fs
+        .write_file_to(&entry, &mut spool)
+        .map_err(|e| anyhow!("read data fork: {e}"))?;
+    let rsrc_len = rsrc.len() as u64;
 
     crate::cli::outputs::check_new_output(&args.dst, args.overwrite)?;
-    // Both forks stream through the encoder, so a large file never sits in RAM (LFI-017).
     super::get::write_host_file(&args.dst, |out| {
+        use std::io::{Seek, Write};
         let mut w = fs_mac::binhex::BinHexWriter::new(
             std::io::BufWriter::new(out),
             &entry.name,
             type_code,
             creator_code,
             flags,
-            entry.size,
+            data_len,
             rsrc_len,
         )?;
-        fs.write_file_to(&entry, &mut w)
-            .map_err(|e| anyhow!("read data fork: {e}"))?;
+        spool.seek(std::io::SeekFrom::Start(0))?;
+        std::io::copy(&mut spool, &mut w)?;
         w.end_fork()?;
-        match &rsrc_held {
-            Some(v) => std::io::Write::write_all(&mut w, v)?,
-            None => {
-                fs.write_resource_fork_to(&entry, &mut w)
-                    .map_err(|e| anyhow!("read resource fork: {e}"))?;
-            }
-        }
+        w.write_all(&rsrc)?;
         w.end_fork()?;
-        let mut buf = w.finish()?;
-        std::io::Write::flush(&mut buf)?;
+        w.finish()?.flush()?;
         Ok(())
     })
     .with_context(|| format!("writing {}", args.dst.display()))?;
-    let data_len = entry.size;
 
     log_stderr(format!(
         "get-binhex: {} ({} data, {} rsrc, type={} creator={}) -> {}",
