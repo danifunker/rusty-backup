@@ -4641,7 +4641,8 @@ mod tests {
         loop {
             app.tick();
             let w = &app.inspect.as_ref().unwrap().wizard;
-            if !(w.probing() || w.checking() || w.planning() || w.is_running()) {
+            // `sizing` too: Next on the Size page waits for it, and CI is slow enough to show it.
+            if !(w.probing() || w.sizing() || w.checking() || w.planning() || w.is_running()) {
                 app.tick();
                 return;
             }
@@ -4673,6 +4674,8 @@ mod tests {
         }
         ikeys(&mut app, "96M");
         assert_eq!(app.inspect.as_ref().unwrap().wizard.disk_text(), "96M");
+        // The new size is measured first; Next waits for that.
+        wizard_settle(&mut app);
         ikey(&mut app, KeyCode::Char('n'));
         wizard_settle(&mut app);
         assert_eq!(app.inspect.as_ref().unwrap().wizard.page(), Page::Check);

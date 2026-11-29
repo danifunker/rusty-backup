@@ -391,6 +391,11 @@ impl ResizeImageController {
         self.probe_job.is_some()
     }
 
+    /// The disk-size measure is running; Next waits for it on the Size page.
+    pub fn sizing(&self) -> bool {
+        self.size_job.is_some()
+    }
+
     pub fn planning(&self) -> bool {
         self.plan_job.is_some()
     }
