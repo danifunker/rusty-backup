@@ -3,6 +3,27 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.1
+
+### Fixed
+- An extraction no longer writes through a symlink: one the same extraction
+  made (an image's `._x -> ~/.zshrc` beside a file `x` with Finder info), or a
+  case-folded `X` link beside a folder `x`. Under `Existing::Overwrite` the
+  link is replaced; otherwise the entry fails.
+- Folder modes are applied after the folder's contents, so a read-only
+  (Rock Ridge 0555) folder no longer refuses its children.
+- File modes go on the file actually written (`name.bin`, `name.hqx`), never
+  follow a symlink, and drop setuid / setgid.
+- `count` and the walk refuse folders nested deeper than `MAX_DEPTH`, and sum
+  sizes with saturation.
+- A case-collision rename goes before the extension (`Read Me~1.txt`).
+
+### Added
+- `folds_case(dir)`: whether a host folder folds case, for `case_collision`.
+- `Options::case_folds` (default `true`, the old behaviour): `false` compares
+  names exactly, so on a case-sensitive host only names that sanitize to the
+  same host name collide.
+
 ## 0.2.0
 
 ### Changed

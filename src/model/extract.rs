@@ -177,6 +177,10 @@ impl Plan<'_> {
         if self.on_conflict == OnConflict::Skip {
             opts.existing = rb_fsexporter::Existing::Skip;
         }
+        // Two entries that land on one host name (`a:b` and `a_b`, or `a` and `A` on a case-folding
+        // host such as macOS's) keep both: the second is renamed, not written over the first.
+        opts.case_collision = Some(rb_fsexporter::CaseCollision::Rename);
+        opts.case_folds = rb_fsexporter::folds_case(&self.dest);
         let label = fs.volume_label().map(str::to_string);
         let conflicts = extraction_conflicts(
             entry,

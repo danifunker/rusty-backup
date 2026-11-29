@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "fs-mac"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "rb-fsexporter"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "disk-core",

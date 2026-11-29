@@ -99,6 +99,8 @@ pub struct Options {
     pub existing: Existing,
     /// `None` writes names verbatim (a case-sensitive host, or the caller doesn't care).
     pub case_collision: Option<CaseCollision>,
+    /// Names that differ only in case collide (a case-folding host); `false` compares them exactly.
+    pub case_folds: bool,
     /// Enter folders below the starting point.
     pub recursive: bool,
     /// Apply each entry's POSIX permission bits (Unix hosts only).
@@ -119,6 +121,7 @@ impl Options {
             on_error: OnError::SkipEntry,
             existing: Existing::Overwrite,
             case_collision: None,
+            case_folds: true,
             recursive: true,
             posix_modes: false,
             volume_folder: true,
@@ -249,17 +252,53 @@ pub fn existing_outputs(
         .collect()
 }
 
+/// Whether `dir` (or its nearest existing ancestor) folds case, by a mixed-case probe file;
+/// `false` when it can't tell. Set [`Options::case_collision`] from it (FEX-002).
+pub fn folds_case(dir: &Path) -> bool {
+    let Some(dir) = dir.ancestors().find(|d| d.is_dir()) else {
+        return false;
+    };
+    let upper = dir.join(format!(".rb_case_probe_{}_Aa", std::process::id()));
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&upper)
+        .is_err()
+    {
+        return false;
+    }
+    let lower = dir.join(format!(".rb_case_probe_{}_aa", std::process::id()));
+    let folds = lower.symlink_metadata().is_ok();
+    let _ = std::fs::remove_file(&upper);
+    folds
+}
+
+/// Folders deeper than this are refused: a directory that lists an ancestor would recurse forever.
+pub const MAX_DEPTH: usize = 1024;
+
 /// Files (symlinks included) and bytes (both forks) below and including `entry`.
 pub fn count(fs: &mut dyn Filesystem, entry: &FileEntry) -> Result<(usize, u64)> {
+    count_at(fs, entry, 0)
+}
+
+fn count_at(fs: &mut dyn Filesystem, entry: &FileEntry, depth: usize) -> Result<(usize, u64)> {
     Ok(match entry.entry_type {
-        EntryType::File => (1, entry.size + entry.resource_fork_size.unwrap_or(0)),
+        EntryType::File => (
+            1,
+            entry
+                .size
+                .saturating_add(entry.resource_fork_size.unwrap_or(0)),
+        ),
         EntryType::Symlink => (1, 0),
         EntryType::Special => (0, 0),
         EntryType::Directory => {
-            let mut total = (0, 0);
+            if depth >= MAX_DEPTH {
+                bail!("{}: folders nest deeper than {MAX_DEPTH}", entry.path);
+            }
+            let mut total = (0usize, 0u64);
             for child in fs.list_directory(entry)? {
-                let (f, b) = count(fs, &child)?;
-                total = (total.0 + f, total.1 + b);
+                let (f, b) = count_at(fs, &child, depth + 1)?;
+                total = (total.0.saturating_add(f), total.1.saturating_add(b));
             }
             total
         }
@@ -282,6 +321,7 @@ pub fn extract(
         summary: Summary::default(),
         skip_all: false,
         stopped: false,
+        depth: 0,
     };
     if is_volume_root(entry) {
         if !opts.volume_folder {
@@ -313,6 +353,7 @@ pub fn extract_contents(
         summary: Summary::default(),
         skip_all: false,
         stopped: false,
+        depth: 0,
     };
     w.children(dir, dest)?;
     Ok(w.summary)
@@ -327,6 +368,8 @@ struct Walker<'a> {
     skip_all: bool,
     /// A failure stopped the run: its error passes up through every folder unasked.
     stopped: bool,
+    /// Folders entered, against [`MAX_DEPTH`].
+    depth: usize,
 }
 
 impl Walker<'_> {
@@ -338,15 +381,24 @@ impl Walker<'_> {
     }
 
     fn children(&mut self, dir: &FileEntry, host_dir: &Path) -> Result<()> {
+        if self.depth >= MAX_DEPTH {
+            bail!("{}: folders nest deeper than {MAX_DEPTH}", dir.path);
+        }
         let kids = self.fs.list_directory(dir)?;
         // Each folder is its own case-collision namespace.
         let mut used = HashSet::new();
+        self.depth += 1;
+        let mut result = Ok(());
         for child in &kids {
             if let Err(e) = self.entry(child, host_dir, &mut used, false) {
-                self.settle_error(child, e)?;
+                if let Err(e) = self.settle_error(child, e) {
+                    result = Err(e);
+                    break;
+                }
             }
         }
-        Ok(())
+        self.depth -= 1;
+        result
     }
 
     /// `Ok` when the failed `entry` is skipped, its error when the run stops.
@@ -407,8 +459,11 @@ impl Walker<'_> {
         let Some(policy) = self.opts.case_collision else {
             return Some(name);
         };
-        let key = name.to_lowercase();
-        if used.insert(key) {
+        let fold = |n: &str| match self.opts.case_folds {
+            true => n.to_lowercase(),
+            false => n.to_string(),
+        };
+        if used.insert(fold(&name)) {
             return Some(name);
         }
         match policy {
@@ -421,9 +476,14 @@ impl Walker<'_> {
                 None
             }
             CaseCollision::Rename => {
+                // Before the extension, so the host still knows the type (FEX-010).
+                let (stem, ext) = match name.rfind('.') {
+                    Some(i) if i > 0 => (&name[..i], &name[i..]),
+                    _ => (name.as_str(), ""),
+                };
                 for n in 1..10_000u32 {
-                    let candidate = format!("{name}~{n}");
-                    if used.insert(candidate.to_lowercase()) {
+                    let candidate = format!("{stem}~{n}{ext}");
+                    if used.insert(fold(&candidate)) {
                         self.host
                             .collision(name.as_str(), Collision::Renamed(candidate.as_str()));
                         return Some(candidate);
@@ -437,11 +497,30 @@ impl Walker<'_> {
 
     fn dir(&mut self, entry: &FileEntry, dest: &Path, name: &str) -> Result<()> {
         let path = dest.join(name);
+        // Never descend through a link: an image's own symlink would carry the subtree out (FEX-001).
+        self.clear_symlink(path.as_path())?;
         std::fs::create_dir_all(&path).with_context(|| format!("creating {}", path.display()))?;
+        self.children(entry, path.as_path())?;
+        // After the contents, as `tar` does: a read-only folder mode would refuse them (FEX-003).
         if self.opts.posix_modes {
-            apply_mode(path.as_path(), entry);
+            apply_mode(path.as_path(), entry, true);
         }
-        self.children(entry, path.as_path())
+        Ok(())
+    }
+
+    /// A symlink at an output path is removed under `Overwrite` and refused otherwise, so no
+    /// write follows it out of the destination (FEX-001).
+    fn clear_symlink(&mut self, path: &Path) -> Result<()> {
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Ok(());
+        }
+        if self.opts.existing != Existing::Overwrite {
+            bail!("{} is a symlink; not writing through it", path.display());
+        }
+        std::fs::remove_file(path).with_context(|| format!("replacing {}", path.display()))
     }
 
     /// Whether to write over `path`; `false` leaves it.
@@ -464,18 +543,25 @@ impl Walker<'_> {
         if !self.settle_existing(target.as_path())? {
             return Ok(());
         }
+        for path in output_paths(dest, name) {
+            self.clear_symlink(path.as_path())?;
+        }
         self.host.started(entry);
-        let bytes = match self.host.write_file(&mut *self.fs, entry, dest, name) {
-            Some(r) => r?,
+        let (bytes, wrote) = match self.host.write_file(&mut *self.fs, entry, dest, name) {
+            Some(r) => (r?, None),
             None => {
                 let fork = ForkExportOptions {
                     finder_info_sidecar: self.opts.finder_info_sidecar,
                 };
-                fork_export::export_file_with_fork_opts(self.fs, entry, dest, name, mode, fork)?
+                let n = fork_export::export_file_with_fork_opts(
+                    self.fs, entry, dest, name, mode, fork,
+                )?;
+                (n, Some(target))
             }
         };
-        if self.opts.posix_modes {
-            apply_mode(dest.join(name).as_path(), entry);
+        // The file the writer made (`name.bin`, `name.hqx`), not whatever `dest/name` is (FEX-005).
+        if let (true, Some(path)) = (self.opts.posix_modes, wrote) {
+            apply_mode(path.as_path(), entry, false);
         }
         self.done(entry, bytes);
         Ok(())
@@ -545,17 +631,35 @@ fn host_symlink(_target: &str, _link: &Path) -> std::io::Result<()> {
     ))
 }
 
+/// Every host path a file export can write for `name`: the file and each fork form's output.
+fn output_paths(dest: &Path, name: &str) -> [PathBuf; 5] {
+    [
+        dest.join(name),
+        dest.join(format!("._{name}")),
+        dest.join(format!("{name}.rsrc")),
+        dest.join(format!("{name}.bin")),
+        dest.join(format!("{name}.hqx")),
+    ]
+}
+
 #[cfg(unix)]
-fn apply_mode(path: &Path, entry: &FileEntry) {
+fn apply_mode(path: &Path, entry: &FileEntry, dir: bool) {
     use std::os::unix::fs::PermissionsExt;
-    if let Some(mode) = entry.mode {
-        // Best effort, as `cp -p`: a host that refuses the bits keeps its own.
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777));
+    // No setuid / setgid from an image, which `sudo` would make root's (FEX-006); folders keep sticky.
+    let keep = if dir { 0o1777 } else { 0o777 };
+    let Some(mode) = entry.mode else { return };
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return;
     }
+    // Best effort, as `cp -p`: a host that refuses the bits keeps its own.
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & keep));
 }
 
 #[cfg(not(unix))]
-fn apply_mode(_path: &Path, _entry: &FileEntry) {}
+fn apply_mode(_path: &Path, _entry: &FileEntry, _dir: bool) {}
 
 #[cfg(test)]
 mod tests;

@@ -1339,6 +1339,9 @@ impl App {
             self.handle_events()?;
             if let Some(cmd) = self.pending_palette.take() {
                 self.run_palette(terminal, &cmd)?;
+                if let Some(ex) = self.explorer.as_mut() {
+                    ex.after_palette();
+                }
             }
         }
         Ok(())

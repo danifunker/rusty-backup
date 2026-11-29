@@ -505,15 +505,25 @@ fn extract_file_to_host(
             return Ok(true);
         }
     }
-    // A regular file is written beside the target and moved over it, so a read error leaves no
-    // truncated file and keeps the one it replaced (LFI-015); a pipe or device is written directly.
+    write_host_file(host_target, |out| {
+        fs.write_file_to(entry, out)
+            .map(|_| ())
+            .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))
+    })?;
+    Ok(true)
+}
+
+/// Write a host file through `fill`. A regular file is written beside the target and moved over it,
+/// so an error leaves no truncated file and keeps the one it replaced (LFI-015); a pipe is direct.
+pub(crate) fn write_host_file(
+    host_target: &Path,
+    fill: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
+) -> Result<()> {
     let regular = std::fs::symlink_metadata(host_target).map_or(true, |m| m.is_file());
     if !regular {
         let mut out = std::fs::File::create(host_target)
             .with_context(|| format!("opening {}", host_target.display()))?;
-        fs.write_file_to(entry, &mut out)
-            .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
-        return Ok(true);
+        return fill(&mut out);
     }
     let dir = host_target
         .parent()
@@ -528,8 +538,7 @@ fn extract_file_to_host(
     let mut part = builder
         .tempfile_in(dir)
         .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
-    fs.write_file_to(entry, part.as_file_mut())
-        .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))?;
+    fill(part.as_file_mut())?;
     part.persist(host_target).map_err(|e| {
         anyhow!(
             "moving it into place at {}: {}",
@@ -540,7 +549,7 @@ fn extract_file_to_host(
     if let Some(mode) = kept {
         let _ = std::fs::set_permissions(host_target, mode);
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Write raw bytes to the host with conflict-handling. Used for

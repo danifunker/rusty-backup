@@ -416,7 +416,7 @@ fn case_collisions_are_renamed_skipped_or_refused() {
     fs.file("/READ.ME", b"2");
     let root = fs.entry("/");
     for (policy, want) in [
-        (CaseCollision::Rename, vec!["f READ.ME~1 2", "f Read.me 1"]),
+        (CaseCollision::Rename, vec!["f READ~1.ME 2", "f Read.me 1"]),
         (CaseCollision::Skip, vec!["f Read.me 1"]),
         (CaseCollision::Fail, vec!["f Read.me 1"]),
     ] {
@@ -537,4 +537,74 @@ fn posix_modes_apply_when_asked() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o755);
+}
+
+/// FEX-001: a symlink the image made is never written through, for a file or a folder.
+#[cfg(unix)]
+#[test]
+fn an_extraction_never_writes_through_its_own_symlinks() {
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    std::fs::write(&victim, b"keep").unwrap();
+    let vdir = outside.path().join("vdir");
+    std::fs::create_dir(&vdir).unwrap();
+
+    let mut fs = Mem::new(None);
+    // `._y` points out; file `y` has Finder info, so its AppleDouble sidecar is `._y`.
+    let v = victim.display().to_string();
+    fs.add(
+        FileEntry::new_symlink("._y".into(), "/._y".into(), 0, 0, v),
+        b"",
+        b"",
+    );
+    let mut y = FileEntry::new_file("y".into(), "/y".into(), 4, 0);
+    y.type_code = Some(*b"TEXT");
+    fs.add(y, b"evil", b"");
+    // `SUB` points out; folder `sub` lands on it on a case-insensitive host (macOS's default).
+    let d = vdir.display().to_string();
+    fs.add(
+        FileEntry::new_symlink("SUB".into(), "/SUB".into(), 0, 0, d),
+        b"",
+        b"",
+    );
+    fs.dir("/sub");
+    fs.file("/sub/f", b"evil");
+    let root = fs.entry("/");
+    for existing in [Existing::Overwrite, Existing::Skip] {
+        let dest = tempfile::tempdir().unwrap();
+        let mut opts = Options::new(ResourceForkMode::AppleDouble);
+        opts.existing = existing;
+        opts.on_error = OnError::SkipEntry;
+        let _ = extract_contents(&mut fs, &root, dest.path(), &opts, &mut NoHost);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep", "{existing:?}");
+        assert!(
+            std::fs::read_dir(&vdir).unwrap().next().is_none(),
+            "{existing:?}"
+        );
+    }
+}
+
+/// FEX-003 / FEX-006: a read-only folder still takes its children, and setuid is dropped.
+#[cfg(unix)]
+#[test]
+fn folder_modes_come_after_the_contents_and_setuid_is_dropped() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fs = Mem::new(None);
+    let mut d = FileEntry::new_directory("ro".into(), "/ro".into(), 0);
+    d.mode = Some(0o040555);
+    fs.add(d, b"", b"");
+    let mut f = FileEntry::new_file("suid".into(), "/ro/suid".into(), 1, 0);
+    f.mode = Some(0o104755);
+    fs.add(f, b"x", b"");
+    let dest = tempfile::tempdir().unwrap();
+    let mut opts = Options::new(ResourceForkMode::AppleDouble);
+    opts.posix_modes = true;
+    let ro = fs.entry("/ro");
+    extract(&mut fs, &ro, dest.path(), &opts, &mut NoHost).unwrap();
+    let dir = dest.path().join("ro");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode();
+    assert_eq!(mode(&dir.join("suid")) & 0o7777, 0o755);
+    assert_eq!(mode(&dir) & 0o777, 0o555);
+    // Let the tempdir clean up.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
