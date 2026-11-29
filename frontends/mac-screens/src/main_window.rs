@@ -458,10 +458,16 @@ impl MainWindow {
     }
 
     /// The window asked to close: Commander's staged edits would be lost, so its controller asks.
+    /// Whether quitting now has a question to ask first; Quit goes straight on otherwise.
+    pub fn quit_held(&self) -> bool {
+        let commander = self.commander.borrow().clone();
+        commander.is_some_and(|c| c.holds_quit()) || self.running_job().is_some()
+    }
+
     /// The close button and Quit both land here (APK-003).
     pub fn close_asked(&self) {
         let held = self.commander.borrow().clone();
-        if let Some(c) = held.filter(|c| c.has_staged_edits()) {
+        if let Some(c) = held.filter(|c| c.holds_quit()) {
             c.hold_quit();
             return;
         }

@@ -358,6 +358,8 @@ pub fn progress(mtm: MainThreadMarker) -> Retained<NSProgressIndicator> {
     p.setStyle(NSProgressIndicatorStyle::Bar);
     p.setMinValue(0.0);
     p.setMaxValue(100.0);
+    // Starts determinate, so a first sweep is a change and starts its animation (APK-015).
+    p.setIndeterminate(false);
     p
 }
 

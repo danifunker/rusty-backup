@@ -140,11 +140,9 @@ pub(crate) fn confirm(mtm: MainThreadMarker, spec: &ConfirmSpec) -> bool {
     a.addButtonWithTitle(&ns("Cancel"));
     if spec.destructive {
         a.setAlertStyle(NSAlertStyle::Critical);
-        // Return is Cancel: only a deliberate click overwrites a disk (APK-007).
-        let buttons = a.buttons();
-        if let (Some(go), Some(cancel)) = (buttons.iter().next(), buttons.iter().nth(1)) {
+        // No Return default: only a deliberate click overwrites a disk; Esc still cancels (APK-007).
+        if let Some(go) = a.buttons().iter().next() {
             go.setKeyEquivalent(&ns(""));
-            cancel.setKeyEquivalent(&ns("\r"));
         }
     }
     a.runModal() == NSAlertFirstButtonReturn

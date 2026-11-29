@@ -23,6 +23,8 @@ thread_local! {
     static PENDING: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
     /// The window agreed to quit, so the next `terminate:` goes through.
     static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A held quit's question is queued, so a second Cmd+Q doesn't ask twice.
+    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Quit for real: the close and Quit paths have both been through `close_asked` by now.
@@ -70,12 +72,16 @@ define_class!(
             if QUITTING.with(|q| q.get()) {
                 return Reply::TerminateNow;
             }
-            match app() {
-                Some(app) => {
-                    // It calls `quit_now` itself when nothing holds the quit.
-                    later(Box::new(move || app.close_asked()));
+            // Idle, a quit (or a logout) goes straight on; only a held one is asked about.
+            match app().filter(|a| a.quit_held()) {
+                Some(app) if !ASKING.with(|q| q.replace(true)) => {
+                    later(Box::new(move || {
+                        app.close_asked();
+                        ASKING.with(|q| q.set(false));
+                    }));
                     Reply::TerminateCancel
                 }
+                Some(_) => Reply::TerminateCancel,
                 None => Reply::TerminateNow,
             }
         }

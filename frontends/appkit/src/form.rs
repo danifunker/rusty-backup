@@ -648,6 +648,7 @@ impl Host for AppKitHost {
             // SAFETY: appending to and styling the view's own text storage.
             unsafe {
                 if let Some(store) = v.textStorage() {
+                    store.beginEditing();
                     let start = store.length();
                     let attributed = objc2_foundation::NSAttributedString::from_nsstring(&ns(text));
                     store.appendAttributedString(&attributed);
@@ -663,6 +664,7 @@ impl Host for AppKitHost {
                         colour,
                         range,
                     );
+                    store.endEditing();
                 }
             }
             if follow {
