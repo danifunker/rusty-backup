@@ -4,6 +4,8 @@
 //! row cursor and a text buffer, turns keys into `BuildDiskAction`s and answers the controller's
 //! pickers with the shared `FilePicker` and the device list. See docs/build_disk_plan.md § 7.
 
+use super::backup::unanswered;
+use super::cycle;
 use std::sync::Arc;
 
 use crossterm::event::KeyCode;
@@ -141,15 +143,6 @@ fn contents(can_copy: bool) -> Vec<Content> {
     v
 }
 
-fn cycle<T: PartialEq + Copy>(all: &[T], cur: T, forward: bool) -> T {
-    let n = all.len();
-    match all.iter().position(|x| *x == cur) {
-        Some(i) if forward => all[(i + 1) % n],
-        Some(i) => all[(i + n - 1) % n],
-        None => all[0],
-    }
-}
-
 impl BuildDiskState {
     pub(super) fn act(&mut self, action: BuildDiskAction) {
         let fx = self.ctl.apply(action);
@@ -172,10 +165,11 @@ impl BuildDiskState {
                     self.picker = Some((spec.purpose, FilePicker::new(PickKind::Dir, spec.title)));
                 }
                 Effect::Choose(spec) => self.question = Some(spec),
-                Effect::Confirm(_)
-                | Effect::AskPassword(_)
-                | Effect::AskText(_)
-                | Effect::OpenUrl(_)
+                // No window for these yet: said aloud rather than dropped (LTU-015).
+                Effect::Confirm(spec) => self.status = Some(unanswered(&spec.title)),
+                Effect::AskPassword(spec) => self.status = Some(unanswered(&spec.prompt)),
+                Effect::AskText(spec) => self.status = Some(unanswered(&spec.title)),
+                Effect::OpenUrl(_)
                 | Effect::CopyToClipboard(_)
                 | Effect::CloseScreen
                 | Effect::Quit => {}

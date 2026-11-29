@@ -13,6 +13,7 @@
 //! Partitions (`resize.rs`), and Resize Alto Disk, Expand HFS Volume and Convert Floppy Container
 //! (`dialogs.rs`). See docs/phase2_commander_plan.md § "Slice 26" and § "Slice 27".
 
+use super::cycle;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -640,14 +641,6 @@ impl InspectState {
 
     /// Left / Right / Space on a choice row; `false` when the row has none.
     fn echange(&mut self, row: ERow, forward: bool) -> bool {
-        fn next<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
-            let n = list.len();
-            match list.iter().position(|x| *x == cur) {
-                Some(i) if forward => list[(i + 1) % n],
-                Some(i) => list[(i + n - 1) % n],
-                None => list[0],
-            }
-        }
         let formats: Vec<_> = self
             .ctl
             .export_formats()
@@ -661,12 +654,12 @@ impl InspectState {
                 let whole = s.whole_disk;
                 s.set_whole_disk(!whole);
             }
-            ERow::Format => s.format = next(formats.as_slice(), s.format, forward),
+            ERow::Format => s.format = cycle(formats.as_slice(), s.format, forward),
             ERow::Size(i) => {
                 let Some(cfg) = s.configs.get_mut(i) else {
                     return false;
                 };
-                let mode = next(cfg.mode_choices().as_slice(), cfg.choice, forward);
+                let mode = cycle(cfg.mode_choices().as_slice(), cfg.choice, forward);
                 cfg.set_choice(mode);
             }
             ERow::ChdMode | ERow::ChdHunk | ERow::ChdCodec(_) => {
@@ -679,26 +672,18 @@ impl InspectState {
 
     #[cfg(feature = "chd")]
     fn change_chd(&mut self, row: ERow, forward: bool) -> bool {
-        fn next<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
-            let n = list.len();
-            match list.iter().position(|x| *x == cur) {
-                Some(i) if forward => list[(i + 1) % n],
-                Some(i) => list[(i + n - 1) % n],
-                None => list[0],
-            }
-        }
         match row {
             ERow::ChdMode => {
-                self.chd.mode = next(modes_for(ChdProfile::Hd).as_slice(), self.chd.mode, forward)
+                self.chd.mode = cycle(modes_for(ChdProfile::Hd).as_slice(), self.chd.mode, forward)
             }
             ERow::ChdHunk => {
                 let cur = self.chd.custom.hunk_size;
-                self.chd.custom.hunk_size = next(hunk_presets(ChdProfile::Hd), cur, forward);
+                self.chd.custom.hunk_size = cycle(hunk_presets(ChdProfile::Hd), cur, forward);
             }
             ERow::ChdCodec(slot) => {
                 let cur = self.chd.custom.codecs[slot];
                 let choices = codec_choices(ChdProfile::Hd);
-                self.chd.custom.codecs[slot] = next(choices.as_slice(), cur, forward);
+                self.chd.custom.codecs[slot] = cycle(choices.as_slice(), cur, forward);
             }
             _ => return false,
         }

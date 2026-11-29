@@ -12,13 +12,16 @@ use clap::Args;
 
 use crate::cli::img_at::ImageRef;
 use crate::cli::logging::log_stderr;
-use crate::cli::resolve::resolve_partition_rw;
 use disk_core::unix_common::inode::unix_mode_string;
 
 #[derive(Debug, Args)]
 pub struct ChmodArgs {
     /// Image reference (`path` or `path@N` for the 1-based partition index).
     pub image: ImageRef,
+
+    /// `--fs-type`, for a volume with no signature (CP/M), as `put` takes it (LFI-029).
+    #[command(flatten)]
+    pub fs_override: crate::cli::resolve::FsDispatchOverride,
     /// Absolute path of the entry inside the filesystem.
     pub path: String,
     /// New permission bits in octal, with or without a leading `0`
@@ -30,6 +33,10 @@ pub struct ChmodArgs {
 pub struct ChownArgs {
     /// Image reference (`path` or `path@N` for the 1-based partition index).
     pub image: ImageRef,
+
+    /// `--fs-type`, for a volume with no signature (CP/M), as `put` takes it (LFI-029).
+    #[command(flatten)]
+    pub fs_override: crate::cli::resolve::FsDispatchOverride,
     /// Absolute path of the entry inside the filesystem.
     pub path: String,
     /// New owner as `UID`, `UID:GID`, or `:GID` to change the group alone.
@@ -84,7 +91,12 @@ fn parse_owner(text: &str, cur_uid: u32, cur_gid: u32) -> Result<(u32, u32)> {
 
 pub fn run_chmod(args: ChmodArgs) -> Result<()> {
     let mode = parse_mode(&args.mode)?;
-    let (file, ctx, commit) = resolve_partition_rw(&args.image.path, args.image.partition)?;
+    let (file, mut ctx, commit) = crate::cli::resolve::resolve_partition_rw_forced(
+        &args.image.path,
+        args.image.partition,
+        args.fs_override.fs_type.as_deref(),
+    )?;
+    args.fs_override.apply(&mut ctx);
     log_stderr(&ctx.label);
     let mut fs = ctx
         .open_editable(file)
@@ -115,7 +127,12 @@ pub fn run_chmod(args: ChmodArgs) -> Result<()> {
 }
 
 pub fn run_chown(args: ChownArgs) -> Result<()> {
-    let (file, ctx, commit) = resolve_partition_rw(&args.image.path, args.image.partition)?;
+    let (file, mut ctx, commit) = crate::cli::resolve::resolve_partition_rw_forced(
+        &args.image.path,
+        args.image.partition,
+        args.fs_override.fs_type.as_deref(),
+    )?;
+    args.fs_override.apply(&mut ctx);
     log_stderr(&ctx.label);
     let mut fs = ctx
         .open_editable(file)

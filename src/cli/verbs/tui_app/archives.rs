@@ -5,6 +5,7 @@
 //! controller asks for the folder), and hand a single-entry disk-image payload to the Inspect
 //! screen (Mount in Inspect). See docs/phase2_commander_plan.md § "Slice 29".
 
+use super::backup::unanswered;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -99,7 +100,7 @@ impl ArchiveState {
         self.take_requests();
     }
 
-    /// The controller's pickers become the screen's; it asks nothing else.
+    /// The controller's pickers become the screen's; a question it has no window for is said aloud.
     fn absorb(&mut self, fx: Vec<Effect>) {
         for e in fx {
             match e {
@@ -109,11 +110,12 @@ impl ArchiveState {
                     self.picker = Some((PickFor::Folder(spec.purpose), p));
                 }
                 Effect::Message(msg) => self.status = Some(msg),
-                Effect::Confirm(_)
-                | Effect::AskPassword(_)
-                | Effect::AskText(_)
-                | Effect::Choose(_)
-                | Effect::OpenUrl(_)
+                // No window for these yet: said aloud rather than dropped (LTU-015).
+                Effect::Confirm(spec) => self.status = Some(unanswered(&spec.title)),
+                Effect::AskPassword(spec) => self.status = Some(unanswered(&spec.prompt)),
+                Effect::AskText(spec) => self.status = Some(unanswered(&spec.title)),
+                Effect::Choose(spec) => self.status = Some(unanswered(&spec.title)),
+                Effect::OpenUrl(_)
                 | Effect::CopyToClipboard(_)
                 | Effect::CloseScreen
                 | Effect::Quit => {}

@@ -5,6 +5,8 @@
 //! the file list and Convert. The row under the cursor shows its help. The controller scans,
 //! asks Skip / Overwrite / Back when outputs exist, and converts in a job.
 
+use super::backup::unanswered;
+use super::cycle;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -109,16 +111,6 @@ impl Default for ConvertState {
     }
 }
 
-fn step<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
-    let n = list.len();
-    match list.iter().position(|x| *x == cur) {
-        Some(i) if forward => list[(i + 1) % n],
-        Some(i) => list[(i + n - 1) % n],
-        // An empty list (a slim build with no usable format) keeps the value (LTU-007).
-        None => list.first().copied().unwrap_or(cur),
-    }
-}
-
 impl ConvertState {
     pub(super) fn act(&mut self, action: ConvertAction) {
         let fx = self.ctl.apply(action);
@@ -138,10 +130,11 @@ impl ConvertState {
                     self.picker = Some((FilePicker::new(kind, spec.title), spec.purpose));
                 }
                 Effect::Message(m) => self.result = Some(m),
-                Effect::Confirm(_)
-                | Effect::AskPassword(_)
-                | Effect::AskText(_)
-                | Effect::OpenUrl(_)
+                // No window for these yet: said aloud rather than dropped (LTU-015).
+                Effect::Confirm(spec) => self.result = Some(unanswered(&spec.title)),
+                Effect::AskPassword(spec) => self.result = Some(unanswered(&spec.prompt)),
+                Effect::AskText(spec) => self.result = Some(unanswered(&spec.title)),
+                Effect::OpenUrl(_)
                 | Effect::CopyToClipboard(_)
                 | Effect::CloseScreen
                 | Effect::Quit => {}
@@ -278,20 +271,20 @@ impl ConvertState {
                     .copied()
                     .filter(|f| f.unavailable().is_none())
                     .collect();
-                let next = step(usable.as_slice(), self.ctl.format(k), forward);
+                let next = cycle(usable.as_slice(), self.ctl.format(k), forward);
                 self.act(ConvertAction::SetFormat(k, next));
             }
             CRow::Sizing => {
-                let next = step(&SizeChoice::ALL, self.ctl.size_choice(), forward);
+                let next = cycle(&SizeChoice::ALL, self.ctl.size_choice(), forward);
                 self.act(ConvertAction::SetSizing(next));
             }
             CRow::ExtraUnit => {
-                let next = step(&ExtraUnit::ALL, self.ctl.extra_unit(), forward);
+                let next = cycle(&ExtraUnit::ALL, self.ctl.extra_unit(), forward);
                 self.act(ConvertAction::SetExtraUnit(next));
             }
             CRow::FloppySize => {
                 let all = floppy_size_choices();
-                let next = step(all.as_slice(), self.ctl.floppy_size(), forward);
+                let next = cycle(all.as_slice(), self.ctl.floppy_size(), forward);
                 self.act(ConvertAction::SetFloppySize(next));
             }
             CRow::Recursive | CRow::MultiBin | CRow::MeasureSlow | CRow::Verify => self.flip(row),
@@ -312,13 +305,13 @@ impl ConvertState {
         };
         let c = &mut self.chd[Self::chd_index(profile)];
         match row {
-            CRow::ChdMode(_) => c.mode = step(modes_for(profile).as_slice(), c.mode, forward),
+            CRow::ChdMode(_) => c.mode = cycle(modes_for(profile).as_slice(), c.mode, forward),
             CRow::ChdHunk(_) => {
-                c.custom.hunk_size = step(hunk_presets(profile), c.custom.hunk_size, forward)
+                c.custom.hunk_size = cycle(hunk_presets(profile), c.custom.hunk_size, forward)
             }
             CRow::ChdCodec(_, slot) => {
                 let choices = codec_choices(profile);
-                c.custom.codecs[slot] = step(choices.as_slice(), c.custom.codecs[slot], forward);
+                c.custom.codecs[slot] = cycle(choices.as_slice(), c.custom.codecs[slot], forward);
             }
             _ => {}
         }

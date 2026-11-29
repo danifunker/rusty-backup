@@ -9,6 +9,7 @@
 //! are a list of [`ORow`]s; keys act on the focused one. The CD-DA player stays in the GUI. See
 //! docs/phase2_commander_plan.md § "Slice 28".
 
+use super::cycle;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -351,7 +352,7 @@ impl OpticalState {
                     .map(|(f, _)| f)
                     .collect();
                 if !offered.is_empty() {
-                    let next = step(offered.as_slice(), self.ctl.output_format(), forward);
+                    let next = cycle(offered.as_slice(), self.ctl.output_format(), forward);
                     self.act(OpticalAction::SetOutputFormat(next));
                     // The controller renames an output that carried the old format's extension.
                     if let Some(path) = self.ctl.output() {
@@ -376,16 +377,16 @@ impl OpticalState {
         match row {
             ORow::ChdMode => {
                 let modes = modes_for(ChdProfile::Cd);
-                self.chd.mode = step(modes.as_slice(), self.chd.mode, forward);
+                self.chd.mode = cycle(modes.as_slice(), self.chd.mode, forward);
             }
             ORow::ChdHunk => {
                 let cur = self.chd.custom.hunk_size;
-                self.chd.custom.hunk_size = step(hunk_presets(ChdProfile::Cd), cur, forward);
+                self.chd.custom.hunk_size = cycle(hunk_presets(ChdProfile::Cd), cur, forward);
             }
             ORow::ChdCodec(slot) => {
                 let cur = self.chd.custom.codecs[slot];
                 let choices = codec_choices(ChdProfile::Cd);
-                self.chd.custom.codecs[slot] = step(choices.as_slice(), cur, forward);
+                self.chd.custom.codecs[slot] = cycle(choices.as_slice(), cur, forward);
             }
             _ => return false,
         }
@@ -611,16 +612,6 @@ impl OpticalState {
             _ => return false,
         }
         true
-    }
-}
-
-/// The next (or previous) entry of `list` after `cur`, wrapping; the first when `cur` is absent.
-fn step<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
-    let n = list.len();
-    match list.iter().position(|x| *x == cur) {
-        Some(i) if forward => list[(i + 1) % n],
-        Some(i) => list[(i + n - 1) % n],
-        None => list[0],
     }
 }
 

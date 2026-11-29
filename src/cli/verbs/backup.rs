@@ -284,57 +284,21 @@ fn resolve_partition_filter(source: &std::path::Path, list: &str) -> Result<Vec<
         .collect()
 }
 
-/// Background thread that prints progress + log messages to stderr.
-/// Runs until the worker sets `finished = true`. Drains
-/// `log_messages` so each line surfaces exactly once.
+/// The shared pump, reading this verb's status (LWR-025).
 fn spawn_progress_pump(progress: Arc<Mutex<BackupProgress>>) -> crate::cli::status::LogPump {
-    use std::time::Duration;
-    crate::cli::status::LogPump::spawn(move |stop| {
-        let mut last_op = String::new();
-        let mut last_pct: i32 = -1;
-        loop {
-            let stopping = stop.wait(Duration::from_millis(200));
-            let snapshot = match progress.lock() {
-                Ok(mut p) => {
-                    let drained: Vec<crate::backup::LogMessage> =
-                        p.log_messages.drain(..).collect();
-                    (
-                        p.operation.clone(),
-                        p.current_bytes,
-                        p.total_bytes,
-                        p.finished,
-                        drained,
-                    )
-                }
-                Err(_) => return,
-            };
-            let (op, cur, total, finished, logs) = snapshot;
-            for log in logs {
-                log_stderr(format!("[{:?}] {}", log.level, log.message));
-            }
-            if op != last_op {
-                last_op = op.clone();
-                last_pct = -1;
-                if !op.is_empty() {
-                    log_stderr(format!("status: {op}"));
-                }
-            }
-            if total > 0 {
-                let pct = ((cur as f64 / total as f64) * 100.0) as i32;
-                if pct / 5 != last_pct / 5 {
-                    log_stderr(format!(
-                        "  progress: {:>3}% ({}/{})",
-                        pct,
-                        disk_core::display::format_size(cur),
-                        disk_core::display::format_size(total),
-                    ));
-                    last_pct = pct;
-                }
-            }
-            if finished || stopping {
-                return;
-            }
-        }
+    crate::cli::status::spawn_progress_pump(move || {
+        let mut p = progress.lock().ok()?;
+        let logs = p.log_messages.drain(..);
+        let logs = logs
+            .map(|l| format!("[{:?}] {}", l.level, l.message))
+            .collect();
+        Some((
+            p.operation.clone(),
+            p.current_bytes,
+            p.total_bytes,
+            p.finished,
+            logs,
+        ))
     })
 }
 

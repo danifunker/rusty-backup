@@ -8,6 +8,7 @@
 //! (target, region, synthesized table, the typed device name). Building a fresh disk is the Build
 //! Disk screen's. See docs/phase2_commander_plan.md § "Slice 25".
 
+use super::cycle;
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::KeyCode;
@@ -468,19 +469,11 @@ impl RestoreState {
 
     /// Space / Left / Right on a choice or toggle row; `false` when the row has none.
     fn change(&mut self, field: Field, forward: bool) -> bool {
-        fn step<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
-            let n = list.len();
-            match list.iter().position(|x| *x == cur) {
-                Some(i) if forward => list[(i + 1) % n],
-                Some(i) => list[(i + n - 1) % n],
-                None => list[0],
-            }
-        }
         let slot = self.slot();
         match field {
             Field::Mode => {
                 let modes: Vec<RestoreMode> = MODES.iter().map(|m| m.0).collect();
-                let m = step(modes.as_slice(), self.ctl.mode(), forward);
+                let m = cycle(modes.as_slice(), self.ctl.mode(), forward);
                 self.act(RestoreAction::SetMode(m));
                 self.focus = Field::Mode;
             }
@@ -511,7 +504,7 @@ impl RestoreState {
                     AlignmentChoice::Modern1MB,
                     AlignmentChoice::Custom,
                 ];
-                let a = step(all.as_slice(), self.ctl.alignment().0, forward);
+                let a = cycle(all.as_slice(), self.ctl.alignment().0, forward);
                 self.act(RestoreAction::SetAlignment(a));
             }
             Field::Size(index) => {
@@ -523,7 +516,7 @@ impl RestoreState {
                 if modes.is_empty() {
                     return false;
                 }
-                let mode = step(modes.as_slice(), cur, forward);
+                let mode = cycle(modes.as_slice(), cur, forward);
                 self.act(RestoreAction::SetPartitionSize {
                     index,
                     mode,
@@ -540,7 +533,7 @@ impl RestoreState {
                 if parts.is_empty() {
                     return false;
                 }
-                let next = step(parts.as_slice(), self.ctl.source_partition(), forward);
+                let next = cycle(parts.as_slice(), self.ctl.source_partition(), forward);
                 self.act(RestoreAction::SetSourcePartition(next));
             }
             Field::TargetPartition(index) => self.act(RestoreAction::SetTargetPartition(index)),
@@ -549,7 +542,7 @@ impl RestoreState {
                 match field {
                     Field::NdTable => {
                         let all = [NewTableType::Mbr, NewTableType::Gpt, NewTableType::Apm];
-                        nd.table = step(all.as_slice(), nd.table, forward);
+                        nd.table = cycle(all.as_slice(), nd.table, forward);
                     }
                     Field::NdAlign => {
                         let all = [
@@ -557,7 +550,7 @@ impl RestoreState {
                             AlignmentChoice::Original,
                             AlignmentChoice::Custom,
                         ];
-                        nd.alignment = step(all.as_slice(), nd.alignment, forward);
+                        nd.alignment = cycle(all.as_slice(), nd.alignment, forward);
                     }
                     _ => nd.bootable = !nd.bootable,
                 }

@@ -81,15 +81,7 @@ impl Default for DialogWindow {
 
 /// The next item of `list` after `cur` (or before it), wrapping.
 fn cycle<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> Option<T> {
-    let n = list.len();
-    if n == 0 {
-        return None;
-    }
-    Some(match list.iter().position(|x| *x == cur) {
-        Some(i) if forward => list[(i + 1) % n],
-        Some(i) => list[(i + n - 1) % n],
-        None => list[0],
-    })
+    (!list.is_empty()).then(|| super::cycle(list, cur, forward))
 }
 
 impl DialogWindow {

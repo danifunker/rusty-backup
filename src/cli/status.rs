@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::cli::logging::log_stderr;
 use crate::model::job::{progress_line, Progress, Unit};
 use crate::model::rate_tracker::RateTracker;
 
@@ -144,6 +145,48 @@ impl LogPump {
         let _ = self.stop.send(());
         let _ = self.thread.join();
     }
+}
+
+/// One look at a backup or restore's shared status: (step, done, total, finished, log lines).
+pub type PumpTick = (String, u64, u64, bool, Vec<String>);
+
+/// Print a verb's log lines, step changes and every 5% until it finishes; `None` ends it.
+pub fn spawn_progress_pump(mut read: impl FnMut() -> Option<PumpTick> + Send + 'static) -> LogPump {
+    LogPump::spawn(move |stop| {
+        let mut last_op = String::new();
+        let mut last_pct: i32 = -1;
+        loop {
+            let stopping = stop.wait(Duration::from_millis(200));
+            let Some((op, cur, total, finished, logs)) = read() else {
+                return;
+            };
+            for log in logs {
+                log_stderr(log);
+            }
+            if op != last_op {
+                last_op = op.clone();
+                last_pct = -1;
+                if !op.is_empty() {
+                    log_stderr(format!("status: {op}"));
+                }
+            }
+            if total > 0 {
+                let pct = ((cur as f64 / total as f64) * 100.0) as i32;
+                if pct / 5 != last_pct / 5 {
+                    log_stderr(format!(
+                        "  progress: {:>3}% ({}/{})",
+                        pct,
+                        disk_core::display::format_size(cur),
+                        disk_core::display::format_size(total),
+                    ));
+                    last_pct = pct;
+                }
+            }
+            if finished || stopping {
+                return;
+            }
+        }
+    })
 }
 
 #[cfg(test)]

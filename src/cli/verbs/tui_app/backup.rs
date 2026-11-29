@@ -32,6 +32,7 @@ use crate::controller::backup::{
     SPLIT_MIB_MIN,
 };
 use crate::controller::Controller as _;
+use crate::controller::Effect;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum BackupStep {
@@ -197,9 +198,36 @@ impl BackupState {
     }
 
     pub(super) fn act(&mut self, action: BackupAction) {
-        // The controller's pickers are the TUI's own file picker, opened by key.
-        let _ = self.ctl.apply(action);
+        let fx = self.ctl.apply(action);
+        self.absorb(fx);
         self.after();
+    }
+
+    /// Every effect has an arm, so a new one is a compile error here, not a silent drop (LTS-016).
+    fn absorb(&mut self, fx: Vec<Effect>) {
+        for e in fx {
+            match e {
+                Effect::PickFile(spec) => {
+                    let recent = self.recent.list(RecentMode::Backup);
+                    self.picker =
+                        Some(FilePicker::new(PickKind::File, spec.title).with_recent(recent))
+                }
+                Effect::PickFolder(spec) => {
+                    let mut p = FilePicker::new(PickKind::Dir, spec.title);
+                    p.input = self.out_dir.clone();
+                    self.picker = Some(p);
+                }
+                Effect::Message(m) => self.note = Some(m),
+                Effect::Confirm(spec) => self.note = Some(unanswered(&spec.title)),
+                Effect::AskPassword(spec) => self.note = Some(unanswered(&spec.prompt)),
+                Effect::AskText(spec) => self.note = Some(unanswered(&spec.title)),
+                Effect::Choose(spec) => self.note = Some(unanswered(&spec.title)),
+                Effect::OpenUrl(_)
+                | Effect::CopyToClipboard(_)
+                | Effect::CloseScreen
+                | Effect::Quit => {}
+            }
+        }
     }
 
     /// Carry out the controller's requests and keep its latest log lines.
@@ -357,26 +385,20 @@ impl BackupState {
 
     #[cfg(feature = "chd")]
     fn change_chd(&mut self, field: Field, forward: bool) -> bool {
-        fn next<T: Copy + PartialEq>(list: &[T], cur: T, forward: bool) -> T {
-            let n = list.len();
-            match list.iter().position(|x| *x == cur) {
-                Some(i) if forward => list[(i + 1) % n],
-                Some(i) => list[(i + n - 1) % n],
-                None => list[0],
-            }
-        }
         match field {
             Field::ChdMode => {
-                self.chd.mode = next(modes_for(ChdProfile::Hd).as_slice(), self.chd.mode, forward)
+                self.chd.mode =
+                    super::cycle(modes_for(ChdProfile::Hd).as_slice(), self.chd.mode, forward)
             }
             Field::ChdHunk => {
                 let cur = self.chd.custom.hunk_size;
-                self.chd.custom.hunk_size = next(hunk_presets(ChdProfile::Hd), cur, forward);
+                self.chd.custom.hunk_size =
+                    super::cycle(hunk_presets(ChdProfile::Hd), cur, forward);
             }
             Field::ChdCodec(slot) => {
                 let cur = self.chd.custom.codecs[slot];
                 let choices = codec_choices(ChdProfile::Hd);
-                self.chd.custom.codecs[slot] = next(choices.as_slice(), cur, forward);
+                self.chd.custom.codecs[slot] = super::cycle(choices.as_slice(), cur, forward);
             }
             _ => return false,
         }
@@ -901,7 +923,8 @@ impl App {
         };
         // A device refresh (Inspect's `r`) may have moved or dropped the source disk.
         b.ctl.reconcile_devices(self.shell.devices());
-        let _ = b.ctl.tick();
+        let fx = b.ctl.tick();
+        b.absorb(fx);
         b.after();
         // A finished connect moves the focus to the drives it listed.
         if b.remote_connecting && !b.ctl.remote_busy() {
@@ -1536,4 +1559,9 @@ impl App {
             popup,
         );
     }
+}
+
+/// A question this screen has no window for; said aloud rather than dropped.
+pub(super) fn unanswered(what: &str) -> String {
+    format!("This screen can't answer \"{what}\" yet.")
 }
