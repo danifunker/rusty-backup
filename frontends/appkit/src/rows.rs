@@ -75,10 +75,12 @@ define_class!(
             let Some(table) = note.object().and_then(|o| o.downcast::<NSTableView>().ok()) else {
                 return;
             };
-            // The row a click or arrow key moved to, with the modifiers held.
-            let row = match table.clickedRow() {
-                r if r >= 0 => r,
-                _ => table.selectedRow(),
+            // The row a click moved to while it is a click; otherwise (arrow keys) the selection,
+            // since `clickedRow` outlives its click (APK-009).
+            let clicked = table.clickedRow();
+            let row = match clicked >= 0 && mouse_event(self.mtm()) {
+                true => clicked,
+                false => table.selectedRow(),
             };
             if self.ivars().borrow().quiet || row < 0 {
                 return;
@@ -435,4 +437,17 @@ impl Rows {
         f();
         self.source.ivars().borrow_mut().quiet = false;
     }
+}
+
+/// Whether the event being handled is a mouse click, the only time `clickedRow` is current.
+fn mouse_event(mtm: MainThreadMarker) -> bool {
+    use objc2_app_kit::NSEventType as T;
+    objc2_app_kit::NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .is_some_and(|e| {
+            matches!(
+                e.r#type(),
+                T::LeftMouseDown | T::LeftMouseUp | T::RightMouseDown | T::RightMouseUp
+            )
+        })
 }

@@ -463,7 +463,8 @@ impl BrowseView {
             if let Some(at) = at {
                 self.form.select(C::Partition, at);
             }
-            self.partitions.replace(choices.iter().map(|(i, _)| *i).collect());
+            self.partitions
+                .replace(choices.iter().map(|(i, _)| *i).collect());
         }
         if self.form.shown(C::Partition) != show {
             self.form.show(C::Partition, show);

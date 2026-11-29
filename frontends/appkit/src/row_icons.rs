@@ -14,7 +14,7 @@ macro_rules! png {
 
 /// The icon a listing row shows: whether it is a folder, can open, and is open.
 pub fn for_row(is_dir: bool, expandable: bool, expanded: bool) -> Option<Retained<NSImage>> {
-    let bytes: &[u8] = match (is_dir, expandable, expanded) {
+    let bytes: &'static [u8] = match (is_dir, expandable, expanded) {
         (true, true, false) => png!("folder-plus"),
         (true, true, true) => png!("folder-minus"),
         (true, false, _) => png!("folder"),
@@ -34,7 +34,27 @@ pub fn folder(open: bool) -> Option<Retained<NSImage>> {
     })
 }
 
-fn image(bytes: &[u8]) -> Option<Retained<NSImage>> {
+thread_local! {
+    /// Each icon decoded once, by its bytes' address: cells are built on every reload (APK-014).
+    static CACHE: std::cell::RefCell<Vec<(usize, Retained<NSImage>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn image(bytes: &'static [u8]) -> Option<Retained<NSImage>> {
+    let key = bytes.as_ptr() as usize;
+    if let Some(hit) = CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, i)| i.clone())
+    }) {
+        return Some(hit);
+    }
+    let made = decode(bytes)?;
+    CACHE.with(|c| c.borrow_mut().push((key, made.clone())));
+    Some(made)
+}
+
+fn decode(bytes: &[u8]) -> Option<Retained<NSImage>> {
     let data = NSData::with_bytes(bytes);
     let image = NSImage::initWithData(NSImage::alloc(), &data)?;
     image.setSize(NSSize::new(16.0, 16.0));
