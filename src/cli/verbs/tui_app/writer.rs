@@ -61,6 +61,8 @@ pub(super) enum WriterKey {
 pub(super) struct WriterWindow {
     pub(super) sel: WRow,
     pub(super) image: String,
+    /// The typed file has not been handed to the controller yet.
+    image_edited: bool,
 }
 
 impl Default for WriterWindow {
@@ -68,6 +70,7 @@ impl Default for WriterWindow {
         WriterWindow {
             sel: WRow::Device,
             image: String::new(),
+            image_edited: false,
         }
     }
 }
@@ -109,6 +112,15 @@ impl WriterWindow {
         if !Self::rows(w).contains(&self.sel) {
             self.sel = WRow::Device;
         }
+    }
+
+    /// Moving off the file row with a path typed hands it over, as Enter does.
+    fn leave_image(&mut self, edited: bool) -> Option<DiskWriteAction> {
+        if !edited {
+            return None;
+        }
+        self.image_edited = false;
+        self.image_target()
     }
 
     /// The typed image file as the controller's target, when one was typed.
@@ -204,20 +216,28 @@ impl WriterWindow {
     pub(super) fn key(&mut self, w: &DiskWriteController, code: KeyCode) -> WriterKey {
         let row = self.sel;
         let act = |a: Option<DiskWriteAction>| a.map_or(WriterKey::Done, WriterKey::Act);
+        // A file typed and left without Enter still becomes the target, or Write went to the
+        // device picked before (LTU-014).
+        let edited = row == WRow::Image && self.image_edited;
         match code {
             KeyCode::Esc => WriterKey::Close,
             KeyCode::Down => {
+                let typed = self.leave_image(edited);
                 self.step(w, 1);
-                WriterKey::Done
+                act(typed)
             }
             KeyCode::Up | KeyCode::BackTab => {
+                let typed = self.leave_image(edited);
                 self.step(w, -1);
-                WriterKey::Done
+                act(typed)
             }
             KeyCode::Tab if row == WRow::Image => WriterKey::BrowseImage,
             KeyCode::Enter => match row {
                 WRow::Device => WriterKey::PickDevice,
-                WRow::Image => act(self.image_target()),
+                WRow::Image => {
+                    self.image_edited = false;
+                    act(self.image_target())
+                }
                 WRow::Write => WriterKey::Write,
                 _ => {
                     self.step(w, 1);
@@ -228,11 +248,13 @@ impl WriterWindow {
             KeyCode::Left | KeyCode::Right => act(Self::change(w, row, code == KeyCode::Right)),
             KeyCode::Backspace if row == WRow::Image => {
                 self.image.pop();
+                self.image_edited = true;
                 WriterKey::Done
             }
             KeyCode::Backspace => act(Self::digit(w, row, None)),
             KeyCode::Char(c) if row == WRow::Image && !c.is_control() => {
                 self.image.push(c);
+                self.image_edited = true;
                 WriterKey::Done
             }
             KeyCode::Char('w') => WriterKey::Write,

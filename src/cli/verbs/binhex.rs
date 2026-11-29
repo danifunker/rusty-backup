@@ -107,8 +107,9 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
         bail!("destination is not a directory: {}", args.dst_dir);
     }
 
-    let type_str = String::from_utf8_lossy(&decoded.type_code).into_owned();
-    let creator_str = String::from_utf8_lossy(&decoded.creator_code).into_owned();
+    // Read as MacRoman, as the Finder shows them; lossy UTF-8 put a replacement glyph in the log.
+    let type_str = fs_mac::mac_roman::mac_roman_to_utf8(&decoded.type_code);
+    let creator_str = fs_mac::mac_roman::mac_roman_to_utf8(&decoded.creator_code);
 
     let resource_fork = if decoded.resource_fork.is_empty() {
         None
@@ -116,8 +117,11 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
         Some(ResourceForkSource::Data(decoded.resource_fork.clone()))
     };
     let options = CreateFileOptions {
-        type_code: Some(type_str.clone()),
-        creator_code: Some(creator_str.clone()),
+        // The raw OSType, so a high-bit code (`Po\xC4P`) is stored as it is; text only for others (LFI-019).
+        type_code: decoded.type_code.is_ascii().then(|| type_str.clone()),
+        creator_code: decoded.creator_code.is_ascii().then(|| creator_str.clone()),
+        os_type: Some(decoded.type_code),
+        os_creator: Some(decoded.creator_code),
         resource_fork,
         ..Default::default()
     };

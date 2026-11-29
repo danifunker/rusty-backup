@@ -48,7 +48,9 @@ fn on_error_skip_carries_on_and_lists_the_skipped_entries() {
     let disc = rock_ridge(dir.path());
     let out = dir.path().join("out");
     let (ok, err) = extract(&disc, &out, Some("skip"));
-    assert!(ok, "{err}");
+    // Skipping keeps going, but a run with failed entries still exits non-zero.
+    assert!(!ok, "{err}");
+    assert!(err.contains("extraction finished with"), "{err}");
     assert!(err.contains("warning: skipping /empty.dat:"), "{err}");
     // A case-insensitive destination renames the second `colon_name.txt` instead.
     if err.contains("info: case-collision: colon_name.txt -> colon_name.txt~1") {

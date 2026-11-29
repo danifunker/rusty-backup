@@ -141,7 +141,13 @@ impl ArchiveState {
     pub(super) fn poll(&mut self) {
         let fx = self.ctl.tick();
         self.absorb(fx);
-        let _ = self.ctl.take_log();
+        // An error the controller only logs (a failed Mount) becomes the status line (LTU-010).
+        for (level, msg) in self.ctl.take_log() {
+            if level == crate::controller::log::LogLevel::Error {
+                self.status = Some(msg);
+                self.is_error = true;
+            }
+        }
         self.take_requests();
         if self.awaiting_open.is_some() && !self.ctl.is_loading() {
             let path = self.awaiting_open.take().unwrap_or_default();

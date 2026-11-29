@@ -706,6 +706,11 @@ impl App {
             BackupStep::Source => self.backup_source_key(code),
             BackupStep::Config => self.backup_config_key(code),
             BackupStep::Run => {
+                // While the run is still going (a cancel pending shows a result too), Esc only asks
+                // it to stop; leaving then hid a backup that went on running (LTS-007).
+                if code == KeyCode::Esc && b.busy() && b.result().is_some() {
+                    return true;
+                }
                 if code == KeyCode::Esc {
                     if b.result().is_none() {
                         // Request cancel; the bar clears via cancel_progress.

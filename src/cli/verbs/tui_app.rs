@@ -3708,37 +3708,18 @@ fn run_palette_command(input: &str) -> anyhow::Result<()> {
 }
 
 /// Stderr pointed at the null device until dropped, so a worker's advisories cannot scribble on the screen.
+/// One count with the task bodies' mute, so two in flight cannot restore each other's saved copy.
 #[cfg(unix)]
-struct MutedStderr(libc::c_int);
+struct MutedStderr {
+    _guard: StderrMute,
+}
 
 #[cfg(unix)]
 impl MutedStderr {
     fn new() -> Option<Self> {
-        use std::os::unix::io::AsRawFd;
-        let devnull = std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/null")
-            .ok()?;
-        // SAFETY: plain descriptor duplication; the saved copy is restored and closed on drop.
-        unsafe {
-            let saved = libc::dup(libc::STDERR_FILENO);
-            if saved < 0 {
-                return None;
-            }
-            libc::dup2(devnull.as_raw_fd(), libc::STDERR_FILENO);
-            Some(MutedStderr(saved))
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for MutedStderr {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is the descriptor `new` saved and nothing else closes it.
-        unsafe {
-            libc::dup2(self.0, libc::STDERR_FILENO);
-            libc::close(self.0);
-        }
+        Some(MutedStderr {
+            _guard: StderrMute::enter(),
+        })
     }
 }
 
@@ -3755,24 +3736,55 @@ impl MutedStderr {
 /// For task bodies on a worker: silence stderr only, since stdout carries the TUI's own drawing.
 #[cfg(unix)]
 fn with_stderr_only_suppressed<T>(f: impl FnOnce() -> T) -> T {
-    use std::os::unix::io::AsRawFd;
-    unsafe {
-        let saved_err = libc::dup(libc::STDERR_FILENO);
-        if saved_err < 0 {
-            return f();
+    let _muted = StderrMute::enter();
+    f()
+}
+
+/// How many task bodies have stderr muted, and the real stderr saved by the first of them.
+#[cfg(unix)]
+static STDERR_MUTE: std::sync::Mutex<(usize, i32)> = std::sync::Mutex::new((0, -1));
+
+/// Mutes stderr while alive; the last one out restores it, on a panic too (LTU-009).
+#[cfg(unix)]
+struct StderrMute(bool);
+
+#[cfg(unix)]
+impl StderrMute {
+    fn enter() -> Self {
+        use std::os::unix::io::AsRawFd;
+        let mut state = STDERR_MUTE.lock().unwrap_or_else(|p| p.into_inner());
+        if state.0 == 0 {
+            let Ok(devnull) = std::fs::OpenOptions::new().write(true).open("/dev/null") else {
+                return StderrMute(false);
+            };
+            // SAFETY: plain descriptor calls on stderr and a file this function holds open.
+            let saved = unsafe { libc::dup(libc::STDERR_FILENO) };
+            if saved < 0 {
+                return StderrMute(false);
+            }
+            unsafe { libc::dup2(devnull.as_raw_fd(), libc::STDERR_FILENO) };
+            state.1 = saved;
         }
-        match std::fs::OpenOptions::new().write(true).open("/dev/null") {
-            Ok(devnull) => {
-                libc::dup2(devnull.as_raw_fd(), libc::STDERR_FILENO);
-                let out = f();
-                libc::dup2(saved_err, libc::STDERR_FILENO);
-                libc::close(saved_err);
-                out
+        state.0 += 1;
+        StderrMute(true)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StderrMute {
+    fn drop(&mut self) {
+        if !self.0 {
+            return;
+        }
+        let mut state = STDERR_MUTE.lock().unwrap_or_else(|p| p.into_inner());
+        state.0 -= 1;
+        if state.0 == 0 && state.1 >= 0 {
+            // SAFETY: `state.1` is the descriptor `enter` saved and nothing else closes.
+            unsafe {
+                libc::dup2(state.1, libc::STDERR_FILENO);
+                libc::close(state.1);
             }
-            Err(_) => {
-                libc::close(saved_err);
-                f()
-            }
+            state.1 = -1;
         }
     }
 }

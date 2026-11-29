@@ -233,6 +233,20 @@ fn run_boot_extract(args: BootExtractArgs) -> Result<()> {
 fn run_boot_replace(args: BootReplaceArgs) -> Result<()> {
     use opticaldiscs::el_torito_edit::ElToritoEditor;
 
+    // Boot images are floppy- or small-disk-sized; a whole ISO passed by mistake is refused before
+    // it is read into memory (LOP-012).
+    const BOOT_IMAGE_MAX: u64 = 64 << 20;
+    let len = std::fs::metadata(&args.from)
+        .with_context(|| format!("reading {}", args.from.display()))?
+        .len();
+    if len > BOOT_IMAGE_MAX {
+        bail!(
+            "{} is {}; a boot image is at most {} (is it the right file?)",
+            args.from.display(),
+            format_size(len),
+            format_size(BOOT_IMAGE_MAX)
+        );
+    }
     let bytes =
         std::fs::read(&args.from).with_context(|| format!("reading {}", args.from.display()))?;
     let mut editor = ElToritoEditor::open_path(&args.source)
@@ -1858,7 +1872,7 @@ pub struct ExtractArgs {
     #[arg(long = "preserve-permissions")]
     pub preserve_permissions: bool,
 
-    /// How to handle HFS resource forks. Ignored on non-HFS discs.
+    /// How to handle HFS resource forks. Ignored on non-HFS discs; `--tar` keeps data forks only.
     /// Defaults to `appledouble`, or `[optical] resource-forks` from
     /// the config file when set.
     #[arg(long = "resource-forks", value_enum)]
@@ -2047,10 +2061,11 @@ fn run_extract_verb(args: ExtractArgs) -> Result<()> {
         anyhow::bail!("extraction stopped at {at}");
     }
 
-    // Only a total failure (nothing extracted, at least one error) is fatal.
-    if count == 0 && host.errors > 0 {
+    // Every error is a failure the script must see, after what did extract is kept; that covers
+    // a refused name under `--on-collision fail`, which used to exit 0 (LOP-009).
+    if host.errors > 0 {
         anyhow::bail!(
-            "extraction failed: {} error(s), 0 files written",
+            "extraction finished with {} error(s); {count} entry/entries written",
             host.errors
         );
     }
@@ -2257,6 +2272,13 @@ fn extract_to_tar(
     out: &Path,
 ) -> Result<()> {
     let recursive = args.path.is_none() || args.recursive;
+    // A tar holds data forks only, so asking for forks there is refused, not ignored (LOP-011).
+    if args
+        .resource_forks
+        .is_some_and(|m| !matches!(m, CliResourceForkMode::DataOnly))
+    {
+        bail!("--tar keeps data forks only; extract with --to to keep resource forks");
+    }
     let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;
     // Only a tar this run created is removed on failure, never a file it could not open.
     let made = write_tar(fs, root, target, recursive, out, file);

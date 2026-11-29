@@ -766,9 +766,26 @@ impl CommanderView {
                     text: ed.text(),
                     shape: ed.shape,
                 };
-                ed.dirty = false;
-                ed.status = Some(format!("Saving {}...", ed.name));
+                let name = ed.name.clone();
+                // Clean only once the save was staged (an auto-apply pane keeps it queued while it
+                // writes); a refused one left the buffer looking saved, and Esc lost the edits (LTS-006).
+                let pane = self.ctl.pane(Side::Left);
+                let before = pane.queue.len();
                 self.send(CommanderAction::Pane(Side::Left, save));
+                let pane = self.ctl.pane(Side::Left);
+                let taken = pane.queue.len() > before;
+                if let Some(ed) = self.ex.as_mut().and_then(|e| e.editor.as_mut()) {
+                    match taken {
+                        true => {
+                            ed.dirty = false;
+                            ed.status = Some(format!("Saving {name}..."));
+                        }
+                        false => {
+                            let why = self.ctl.status().to_string();
+                            ed.status = Some(format!("Not saved: {why}"));
+                        }
+                    }
+                }
                 return true;
             }
             // Endings are read from the file; this is for when the file itself is wrong.

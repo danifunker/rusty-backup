@@ -869,6 +869,12 @@ impl App {
             self.restore_run_started();
             return true;
         }
+        // Esc on a filled-in form quit the whole app at once; it now stays and says how (LTS-013).
+        if code == KeyCode::Esc && self.restore.as_ref().is_some_and(|r| r.ctl.has_backup()) {
+            self.status =
+                Some("Esc keeps the restore form; switch tabs with Left/Right.".to_string());
+            return true;
+        }
         let consumed = self.restore_form_key(code);
         self.restore_run_started();
         consumed

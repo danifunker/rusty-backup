@@ -173,7 +173,12 @@ fn resolve_disc_size(args: &NewSgiCdromArgs) -> Result<u64> {
     if !args.size.eq_ignore_ascii_case("auto") {
         return parse_size(&args.size).context("parsing --size");
     }
-    let size = crate::model::cd_build::resolve_size(&request(args, None))?;
+    let mut size = crate::model::cd_build::resolve_size(&request(args, None))?;
+    // The measure counts data only; `--inodes N` asks for an inode table of its own size, which
+    // the disc must also hold (EFS inodes are 128 bytes) or the files no longer fit (LWR-022).
+    if let Some(n) = args.inodes {
+        size = size.saturating_add(n.saturating_mul(128).div_ceil(512).saturating_mul(512));
+    }
     log_stderr(format!("size auto: {} MiB disc", size / (1024 * 1024)));
     Ok(size)
 }

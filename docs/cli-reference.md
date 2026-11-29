@@ -181,7 +181,7 @@ Usage: put [OPTIONS] <IMAGE> <HOST_FILE> <MAC_PATH>
 
 ### `api hfs put-boot`
 
-Overwrite the 1024-byte boot block region at offset 0. The source must be at most 1024 bytes and is written verbatim — no padding, no HFS B-tree touch. Operates on the file's byte 0 regardless of any APM wrapping
+Write up to 1024 bytes verbatim over the HFS volume's boot blocks: byte 0 of a flat image, the HFS partition of an APM disk. A disk with more than one candidate volume is refused
 
 ```
 Usage: put-boot <IMAGE> <BB_FILE>
@@ -1615,7 +1615,7 @@ Usage: extract [OPTIONS] <SOURCE>
 - `--path` — Extract only this path from the disc instead of the whole tree. Disc-relative, e.g. `/DOCS/README.TXT` or `/DOCS`. A file extracts on its own; a directory extracts the files directly inside it, and its subdirectories too when `--recursive` is given
 - `-r` / `--recursive` — Include subdirectories when `--path` names a directory. Whole-disc extraction (no `--path`) always recurses and ignores this
 - `--preserve-permissions` — Apply the POSIX mode a disc records (Rock Ridge, HFS+, EFS) to the extracted files. Unix hosts only — on Windows the bits have nowhere to go, so use `--tar`, which carries them regardless of host
-- `--resource-forks` — How to handle HFS resource forks. Ignored on non-HFS discs. Defaults to `appledouble`, or `[optical] resource-forks` from the config file when set
+- `--resource-forks` — How to handle HFS resource forks. Ignored on non-HFS discs; `--tar` keeps data forks only. Defaults to `appledouble`, or `[optical] resource-forks` from the config file when set
 - `--on-collision` — What to do when two names on a **case-sensitive** disc (UFS, NeXT, Rock Ridge, …) collide only by case on a **case-insensitive** destination (e.g. macOS). Defaults to `rename`, or `[optical] on-collision` from the config. Ignored when the destination is case-sensitive — everything extracts verbatim there
 - `--on-error` — What to do when an entry can't be extracted (a read error, a file the destination refuses). `ask` prompts on the terminal: skip it, continue with all errors, or stop. Defaults to `ask` when stdin and stderr are a terminal, otherwise `stop`. Ignored with `--tar`
 - `--filesystem` — Which filesystem to extract from on a hybrid Mac/PC disc. `auto` (default) uses the primary (ISO 9660); `hfs` extracts the Apple HFS side; `iso` forces the ISO 9660 tree. See `optical info`

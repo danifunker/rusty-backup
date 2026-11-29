@@ -221,7 +221,8 @@ pub fn run(args: LsArgs) -> Result<()> {
         let matches = collect_matches(&mut *fs, &includes, &excludes)?;
         if args.format == OutputFormat::Text {
             for (_, entry, full) in matches {
-                print_entry(&entry, &full, args.owner.then_some(&id_names), args.time);
+                let shown = terminal_safe(&full);
+                print_entry(&entry, &shown, args.owner.then_some(&id_names), args.time);
             }
             return Ok(());
         }
@@ -243,7 +244,7 @@ pub fn run(args: LsArgs) -> Result<()> {
     if args.format == OutputFormat::Text {
         for c in children {
             // A NeXTSTEP / EUC name's raw bytes print as `\xNN` rather than as placeholder glyphs.
-            let shown = disk_core::raw_name::display(&c.name);
+            let shown = terminal_safe(&c.name);
             print_entry(&c, &shown, args.owner.then_some(&id_names), args.time);
         }
         return Ok(());
@@ -341,7 +342,8 @@ fn print_wire_entry(entry: &crate::remote::protocol::WireEntry) {
     let cr = cr.as_deref().unwrap_or("    ");
     out_stdout(format!(
         "{kind}  {:>10}  {t} {cr}  {}",
-        entry.size, entry.name
+        entry.size,
+        terminal_safe(&entry.name)
     ));
 }
 
@@ -354,7 +356,9 @@ fn print_entry(
     let kind = kind_of(entry);
     // A symlink's target follows its name, as `ls -l` shows it.
     let display_name = match (&entry.entry_type, &entry.symlink_target) {
-        (disk_core::entry::EntryType::Symlink, Some(t)) => format!("{display_name} -> {t}"),
+        (disk_core::entry::EntryType::Symlink, Some(t)) => {
+            format!("{display_name} -> {}", terminal_safe(t))
+        }
         _ => display_name.to_string(),
     };
     let date = if time {
@@ -411,6 +415,22 @@ fn has_glob_chars(s: &str) -> bool {
 /// for a slash inside a name).
 pub fn colon_mode(fs: &dyn Filesystem, path: &str) -> bool {
     fs.uses_colon_paths() && path.contains(':')
+}
+
+/// A name for the terminal: raw bytes as `\xNN`, and control characters too, so a hostile name
+/// carrying ESC cannot drive the terminal (LFI-022).
+fn terminal_safe(name: &str) -> String {
+    let shown = disk_core::raw_name::display(name);
+    if !shown.chars().any(char::is_control) {
+        return shown.into_owned();
+    }
+    shown
+        .chars()
+        .map(|c| match c.is_control() {
+            true => format!("\\x{:02X}", c as u32),
+            false => c.to_string(),
+        })
+        .collect()
 }
 
 /// Walk `path` inside a generic filesystem, one component at a time.
@@ -499,6 +519,12 @@ pub fn resolve_parent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_with_control_bytes_print_escaped() {
+        assert_eq!(terminal_safe("a\u{1b}[2Jb"), "a\\x1B[2Jb");
+        assert_eq!(terminal_safe("plain"), "plain");
+    }
     use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions, EditableFilesystem};
     use fs_mac::hfs::{create_blank_hfs, HfsFilesystem};
     use std::io::Cursor;

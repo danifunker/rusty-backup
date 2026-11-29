@@ -8,8 +8,7 @@
 use crate::fs::entry::FileEntryTypeDisplay as _;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Subcommand;
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use crate::cli::io::{open_image_ro, open_image_rw};
@@ -109,10 +108,8 @@ pub enum HfsCommand {
         #[arg(long)]
         partition: Option<u32>,
     },
-    /// Overwrite the 1024-byte boot block region at offset 0. The source
-    /// must be at most 1024 bytes and is written verbatim — no padding,
-    /// no HFS B-tree touch. Operates on the file's byte 0 regardless of
-    /// any APM wrapping.
+    /// Write up to 1024 bytes verbatim over the HFS volume's boot blocks: byte 0 of a flat image,
+    /// the HFS partition of an APM disk. A disk with more than one candidate volume is refused.
     PutBoot { image: PathBuf, bb_file: PathBuf },
     /// Run the lightweight HFS integrity check on the image.
     Validate {
@@ -481,15 +478,9 @@ pub(crate) fn cmd_put_boot(image: PathBuf, bb_file: PathBuf) -> Result<()> {
             bb.len()
         );
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .read(true)
-        .open(&image)
-        .with_context(|| format!("opening {} for write", image.display()))?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&bb)?;
-    file.flush()?;
-    Ok(())
+    // Through `put --boot`'s writer: it resolves the HFS volume (an APM disk's DDR at byte 0 is
+    // not it), refuses a non-HFS volume and applies the device rules (LCO-021).
+    crate::cli::verbs::put::write_boot_region(&image, None, &bb)
 }
 
 pub(crate) fn cmd_validate(image: PathBuf, partition: Option<u32>) -> Result<()> {

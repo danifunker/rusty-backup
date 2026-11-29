@@ -133,8 +133,22 @@ pub fn run(args: BsdAlphaHdArgs) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let specs: Vec<PartSpec> = parsed.iter().map(|(s, _)| s.clone()).collect();
     let placed = provision::place(&specs, kind, disk_size, align, Geometry::default())?;
+    // Checked before reading and before the build, so a wrong file neither fills memory nor
+    // leaves a built image behind (LWR-020).
+    const BOOTBLOCK_MAX: u64 = BOOT_SECTORS_MAX * 512;
     let boot = match &args.bootblock {
-        Some(p) => Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?),
+        Some(p) => {
+            let len = std::fs::metadata(p)
+                .with_context(|| format!("reading {}", p.display()))?
+                .len();
+            if len > BOOTBLOCK_MAX {
+                bail!(
+                    "{} is {len} bytes; an Alpha boot block is at most {BOOTBLOCK_MAX} ({BOOT_SECTORS_MAX} sectors)",
+                    p.display()
+                );
+            }
+            Some(std::fs::read(p).with_context(|| format!("reading {}", p.display()))?)
+        }
         None => None,
     };
     crate::cli::outputs::check_new_output(&args.image, args.overwrite)?;
