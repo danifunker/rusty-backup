@@ -695,7 +695,11 @@ fn da_claim_disk_on(
                 // about to drop.
                 disk.unclaim();
                 session.unschedule_from_run_loop(&main_run_loop, mode);
-                let _ = Box::from_raw(state);
+            }
+            // Leaked, not freed: on the main loop the callback can still run after we stop
+            // waiting and would write into freed memory (OSD-003). Two flags, on a timeout only.
+            if matches!(target, RunLoopTarget::Current) {
+                drop(unsafe { Box::from_raw(state) });
             }
             match target {
                 RunLoopTarget::Main => log::debug!(
@@ -870,14 +874,30 @@ impl std::io::Seek for SharedDevice {
 
 /// A cached descriptor for `path` that covers the requested access, if any.
 fn reuse_elevated_device(path: &str, needs_write: bool) -> Option<SharedDevice> {
-    let cache = ELEVATED_DEVICES.lock().ok()?;
-    for (cached_path, writable, fd) in cache.iter() {
-        if cached_path == path && (*writable || !needs_write) {
-            log::info!("reusing the elevated descriptor for {path} (no new prompt)");
-            return Some(SharedDevice::new(Arc::clone(fd)));
+    use std::os::fd::AsRawFd;
+    let fd = {
+        let cache = ELEVATED_DEVICES.lock().ok()?;
+        let hit = cache
+            .iter()
+            .find(|(cached, writable, _)| cached == path && (*writable || !needs_write))?;
+        Arc::clone(&hit.2)
+    };
+    // A card swapped into the same diskN revokes the old descriptor (OSD-006). A block-count
+    // ioctl tells without touching the media, outside the lock; a bad LBA 0 doesn't evict.
+    let mut blocks: u64 = 0;
+    // SAFETY: the ioctl writes one u64 into a local, on a descriptor the cache keeps open.
+    let failed = unsafe { libc::ioctl(fd.as_raw_fd(), DKIOCGETBLOCKCOUNT, &mut blocks) } != 0;
+    let errno = std::io::Error::last_os_error().raw_os_error();
+    // Only the media being gone evicts; another error (not a disk, say) keeps it.
+    if failed && matches!(errno, Some(libc::ENXIO) | Some(libc::ENODEV)) {
+        log::info!("the elevated descriptor for {path} no longer answers; asking again");
+        if let Ok(mut cache) = ELEVATED_DEVICES.lock() {
+            cache.retain(|(cached, _, held)| cached != path || !Arc::ptr_eq(held, &fd));
         }
+        return None;
     }
-    None
+    log::info!("reusing the elevated descriptor for {path} (no new prompt)");
+    Some(SharedDevice::new(fd))
 }
 
 /// Escalate `path`, reusing a descriptor from an earlier prompt when one

@@ -65,6 +65,11 @@ impl ArchiveFilesystem {
         // Track which directory path strings already have a child list so we
         // synthesize each intermediate dir exactly once.
         for (idx, e) in archive.entries.iter().enumerate() {
+            // A nameless entry would be `/` itself, and the root would list itself (FSX-013).
+            if e.path.last().filter(|name| !name.is_empty()).is_none() {
+                log::warn!("archive entry {idx} has no name; it is left out");
+                continue;
+            }
             // Ensure every ancestor directory exists as a navigable node.
             for depth in 1..e.path.len() {
                 let dir_parts = &e.path[..depth];
@@ -289,6 +294,21 @@ mod tests {
         ];
         let bytes = build_archive_tree(&tree, WriteMethod::Store).expect("build archive");
         ArchiveFilesystem::open_bytes(bytes, Some("sample.sit".into())).expect("open as fs")
+    }
+
+    /// FSX-013: an entry with no name is not listed as a child of the root it would stand for.
+    #[test]
+    fn a_nameless_entry_does_not_list_the_root_in_itself() {
+        let tree = vec![
+            file_node("", b"x", b"", *b"TEXT", *b"ttxt"),
+            file_node("ok", b"y", b"", *b"TEXT", *b"ttxt"),
+        ];
+        let bytes = build_archive_tree(&tree, WriteMethod::Store).expect("build archive");
+        let mut fs = ArchiveFilesystem::open_bytes(bytes, None).expect("open");
+        let root = fs.root().unwrap();
+        let kids = fs.list_directory(&root).unwrap();
+        assert!(kids.iter().all(|k| k.path != "/"), "{kids:?}");
+        assert!(kids.iter().any(|k| k.name == "ok"));
     }
 
     #[test]
