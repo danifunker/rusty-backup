@@ -276,12 +276,15 @@ where
     }
     let needed_blocks = driver.size_blocks();
 
-    // Locate or create the driver partition.
-    let (driver_block, created) = match apm
+    // Locate or create the driver partition: a SCSI slot only, the driver's own type first. An
+    // ATA, ATAPI, Patches or FireWire slot is another driver the disk still needs (FSX-011).
+    let scsi = |t: &str| matches!(t, "Apple_Driver" | "Apple_Driver43" | "Apple_Driver43_CD");
+    let slot = apm
         .entries
         .iter()
-        .position(|e| is_driver_type(&e.partition_type))
-    {
+        .position(|e| e.partition_type == driver.partition_type)
+        .or_else(|| apm.entries.iter().position(|e| scsi(&e.partition_type)));
+    let (driver_block, created) = match slot {
         Some(idx) => {
             let e = &apm.entries[idx];
             if e.block_count < needed_blocks {
@@ -327,13 +330,17 @@ where
         e.status |= DRIVER_STATUS;
     }
 
-    // One DDR driver descriptor pointing at the driver.
-    apm.ddr.driver_count = 1;
-    apm.ddr.driver_info = vec![DriverInfo {
-        block: driver_block,
-        size: needed_blocks as u16,
-        kind: driver.dd_type,
-    }];
+    // This driver's descriptor added or replaced; the disk's other drivers keep theirs.
+    apm.ddr.driver_info.retain(|d| d.block != driver_block);
+    apm.ddr.driver_info.insert(
+        0,
+        DriverInfo {
+            block: driver_block,
+            size: needed_blocks as u16,
+            kind: driver.dd_type,
+        },
+    );
+    apm.ddr.driver_count = apm.ddr.driver_info.len() as u16;
 
     // Guard: the rewritten DDR + partition map must not collide with the
     // driver or any partition data (it never should, given placement above).
@@ -560,6 +567,60 @@ mod tests {
                 .filter(|e| e.partition_type == "Apple_Driver43")
                 .count(),
             1
+        );
+    }
+
+    /// FSX-011: an ATA-era disk keeps its ATA driver and Patches; the SCSI driver goes in a
+    /// slot of its own, and the DDR lists it beside the ATA one.
+    #[test]
+    fn bless_leaves_an_ata_driver_and_patches_alone() {
+        let total = 800u32;
+        let apm = build_minimal_apm(
+            &[
+                ("Apple_Driver_ATA".to_string(), 64, 64),
+                ("Apple_Patches".to_string(), 128, 64),
+                ("Apple_HFS".to_string(), 300, 400),
+            ],
+            512,
+            total,
+        );
+        let blocks = apm.build_apm_blocks(Some(total));
+        let mut disk = vec![0u8; total as usize * 512];
+        disk[..blocks.len()].copy_from_slice(&blocks);
+        disk[64 * 512..64 * 512 + 4].copy_from_slice(b"ATA!");
+        let mut cur = Cursor::new(disk);
+        // An existing DDR entry for the ATA driver, as a real ATA-era disk has.
+        let mut parsed = Apm::parse(&mut cur).unwrap();
+        parsed.ddr.driver_count = 1;
+        parsed.ddr.driver_info = vec![DriverInfo {
+            block: 64,
+            size: 64,
+            kind: 0x0701,
+        }];
+        let blocks = parsed.build_apm_blocks(Some(total));
+        cur.get_mut()[..blocks.len()].copy_from_slice(&blocks);
+
+        let report = bless_apm_disk(
+            &mut cur,
+            total as u64 * 512,
+            &MacScsiDriver::builtin(),
+            &BlessOptions::default(),
+        )
+        .unwrap();
+        assert!(report.created_partition);
+        assert!(report.driver_block != 64 && report.driver_block != 128);
+        let disk = cur.into_inner();
+        assert_eq!(
+            &disk[64 * 512..64 * 512 + 4],
+            b"ATA!",
+            "the ATA driver is untouched"
+        );
+        let apm = Apm::parse(&mut Cursor::new(disk)).unwrap();
+        let blocks: Vec<u32> = apm.ddr.driver_info.iter().map(|d| d.block).collect();
+        assert_eq!(apm.ddr.driver_count, 2);
+        assert!(
+            blocks.contains(&64) && blocks.contains(&report.driver_block),
+            "{blocks:?}"
         );
     }
 

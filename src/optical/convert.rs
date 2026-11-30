@@ -183,6 +183,39 @@ pub fn iso_to_bincue(
 ///
 /// Reads cooked 2048-byte sectors from the first data track and writes them
 /// sequentially to a plain .iso file.
+/// Raw sectors at the end of a synced 2352-byte data track that carry no sync, at most 300.
+fn trailing_unsynced(track: &opticaldiscs::bincue::BinTrack, sectors: u64) -> Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    const SYNC: [u8; 12] = [
+        0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0,
+    ];
+    let mut bin = File::open(&track.bin_path)
+        .with_context(|| format!("opening {}", track.bin_path.display()))?;
+    let mut head = [0u8; 12];
+    // A BIN stored without sync (some rippers zero it) says nothing by its absence.
+    let synced = [16u64, 0].iter().any(|&lba| {
+        lba < sectors
+            && bin
+                .seek(SeekFrom::Start(track.file_byte_offset + lba * 2352))
+                .is_ok()
+            && bin.read_exact(&mut head).is_ok()
+            && head == SYNC
+    });
+    if !synced {
+        return Ok(0);
+    }
+    let mut trimmed = 0;
+    while trimmed < sectors.min(300) {
+        let at = track.file_byte_offset + (sectors - trimmed - 1) * 2352;
+        bin.seek(SeekFrom::Start(at))?;
+        if bin.read_exact(&mut head).is_err() || head == SYNC {
+            break;
+        }
+        trimmed += 1;
+    }
+    Ok(trimmed)
+}
+
 pub fn bincue_to_iso(
     cue_path: &Path,
     iso_path: &Path,
@@ -212,6 +245,13 @@ pub fn bincue_to_iso(
             .checked_sub(data_track.file_byte_offset)
             .context("the CUE's data track starts past the end of its BIN")?
             / sector_size
+    };
+
+    // A next track's pregap the CUE doesn't mark (no INDEX 00) sits in this track's range: its
+    // sectors are audio, with no data sync, so they end the data (OPT-006).
+    let sector_count = match data_track.sector_size() {
+        2352 => sector_count - trailing_unsynced(data_track, sector_count)?,
+        _ => sector_count,
     };
 
     let total_bytes = sector_count * 2048;
@@ -765,6 +805,40 @@ crate::model::worker::finished_with_error!(ConvertProgress);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// OPT-006: an unmarked audio pregap (no sync) at a synced data track's end is cut; a BIN
+    /// stored without sync anywhere keeps every sector.
+    #[test]
+    fn an_audio_pregap_without_sync_ends_the_data_track() {
+        const SYNC: [u8; 12] = [
+            0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let track = |name: &str, synced: usize, noise: usize| {
+            let mut bin = Vec::new();
+            for _ in 0..synced {
+                let mut s = vec![0u8; 2352];
+                s[..12].copy_from_slice(&SYNC);
+                bin.extend_from_slice(&s);
+            }
+            bin.extend((0..noise * 2352).map(|i| (i % 7 + 1) as u8));
+            let path = dir.path().join(name);
+            std::fs::write(&path, bin).unwrap();
+            opticaldiscs::bincue::BinTrack {
+                track_no: 1,
+                track_type: opticaldiscs::bincue::TrackType::Mode1Raw,
+                bin_path: path,
+                file_byte_offset: 0,
+                frame_count: (synced + noise) as u64,
+            }
+        };
+        assert_eq!(
+            trailing_unsynced(&track("a.bin", 20, 150), 170).unwrap(),
+            150
+        );
+        assert_eq!(trailing_unsynced(&track("b.bin", 20, 0), 20).unwrap(), 0);
+        assert_eq!(trailing_unsynced(&track("c.bin", 0, 40), 40).unwrap(), 0);
+    }
 
     #[test]
     fn test_to_bcd() {
