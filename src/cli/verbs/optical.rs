@@ -2034,7 +2034,7 @@ pub enum CliCaseCollisionMode {
 fn run_extract_verb(args: ExtractArgs) -> Result<()> {
     let info = crate::optical::open_disc_image(&args.source)
         .with_context(|| format!("opening {}", args.source.display()))?;
-    let (mut fs, _opened_fs) =
+    let (mut fs, opened_fs) =
         open_selected_filesystem(&info, args.filesystem, args.filesystem_index)?;
     let root = fs
         .root()
@@ -2101,9 +2101,10 @@ fn run_extract_verb(args: ExtractArgs) -> Result<()> {
     opts.posix_modes = args.preserve_permissions;
     opts.volume_folder = false;
 
-    let mut rfs = crate::fs::optical_fs::OpticalFilesystem::from_inner(fs, String::new(), None)
-        .map_err(|e| anyhow::anyhow!("reading root: {e}"))?
-        .with_extract_metadata();
+    let mut rfs =
+        crate::fs::optical_fs::OpticalFilesystem::from_inner(fs, opened_fs.to_string(), None)
+            .map_err(|e| anyhow::anyhow!("reading root: {e}"))?
+            .with_extract_metadata();
     let start = match &target {
         Some(t) => t.path.clone(),
         None => root.path.clone(),

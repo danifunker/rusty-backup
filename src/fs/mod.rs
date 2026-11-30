@@ -411,9 +411,11 @@ pub fn grow_exfat_past_its_fat(
     let written = match write_used_exfat(&mut handle, file, partition_offset) {
         Ok(n) => n,
         Err(e) => {
-            original.seek(SeekFrom::Start(0))?;
-            file.seek(SeekFrom::Start(partition_offset))?;
-            let back = std::io::copy(&mut Read::take(&mut original, volume), file);
+            // The write's own error is kept whatever the write-back does.
+            let back = original
+                .seek(SeekFrom::Start(0))
+                .and_then(|_| file.seek(SeekFrom::Start(partition_offset)))
+                .and_then(|_| std::io::copy(&mut Read::take(&mut original, volume), file));
             return Err(match back {
                 Ok(_) => e.context("exFAT: writing the rebuilt volume failed; the old one is back"),
                 Err(b) => e.context(format!(

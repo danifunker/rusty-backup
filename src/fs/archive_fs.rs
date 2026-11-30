@@ -67,6 +67,7 @@ impl ArchiveFilesystem {
         for (idx, e) in archive.entries.iter().enumerate() {
             // A nameless entry would be `/` itself, and the root would list itself (FSX-013).
             if e.path.last().filter(|name| !name.is_empty()).is_none() {
+                log::warn!("archive entry {idx} has no name; it is left out");
                 continue;
             }
             // Ensure every ancestor directory exists as a navigable node.
