@@ -215,6 +215,8 @@ impl App {
         crate::theme::install_css();
 
         let stack = adw::ViewStack::new();
+        // Each page as tall as itself, not as the tallest page, so only a tall one scrolls.
+        stack.set_vhomogeneous(false);
 
         let switcher = adw::ViewSwitcher::builder()
             .stack(&stack)
