@@ -906,8 +906,8 @@ fs glue, optical, remote. Four read-only reviewers: `src/fs/mod.rs` (FSG), the r
 | FSX-014 | S2 | confirmed | [mac_archive_import.rs:44](../../src/fs/mac_archive_import.rs#L44) | `looks_like_mac_archive` reads the whole file to sniff it. | fixed: files over 256 MiB are not sniffed (BinHex detection needs the whole file) |
 | FSX-015 | S3 | confirmed | [dir_import.rs:49](../../src/fs/dir_import.rs#L49) | `is_maczip` reads zips up to 256 MiB into RAM. | deferred: a streaming MacZip probe |
 | FSX-016 | S3 | confirmed | [tree.rs:58](../../src/fs/tree.rs#L58) | Control characters shown as U+2400 glyphs. | fixed: control characters show as `?` |
-| FSX-017 | S3 | confirmed | [make_bootable.rs:253](../../src/fs/make_bootable.rs#L253) | The donor is validated after the driver and DDR are written. | deferred: validate the donor before the first write |
-| FSX-018 | S3 | confirmed | [export_selection.rs:367](../../src/fs/export_selection.rs#L367) | Tar/zip exports leave a truncated archive on error or cancel. | deferred: remove the archive on error or cancel |
+| FSX-017 | S3 | confirmed | [make_bootable.rs:253](../../src/fs/make_bootable.rs#L253) | The donor is validated after the driver and DDR are written. | fixed: the boot-block donor is read before the driver or DDR is written |
+| FSX-018 | S3 | confirmed | [export_selection.rs:367](../../src/fs/export_selection.rs#L367) | Tar/zip exports leave a truncated archive on error or cancel. | fixed: a failed or cancelled single-file export (tar, zip, StuffIt) removes its archive |
 | FSX-019 | S3 | confirmed | [tree.rs:87](../../src/fs/tree.rs#L87) | Unchecked size arithmetic from disk. | fixed: saturating |
 | FSX-020 | S4 | confirmed | [hfs_clone.rs:1](../../src/fs/hfs_clone.rs#L1) | Module docs claim re-exports that don't exist. | deferred (refactor pass) |
 | FSX-021 | S4 | confirmed | [hfs_clone.rs:61](../../src/fs/hfs_clone.rs#L61) | `emit_apm_disk_with_hfs` is an in-RAM API used only by a test. | deferred (refactor pass) |

@@ -320,7 +320,7 @@ pub fn export_to_file(
     progress: &Progress,
     cancelled: &Cancelled,
 ) -> Result<ExportSummary> {
-    match format {
+    let result = match format {
         ExportFormat::Tar | ExportFormat::TarGz | ExportFormat::TarZstd => {
             export_tar_file(fs, entries, out_path, format, progress, cancelled)
         }
@@ -329,7 +329,12 @@ pub fn export_to_file(
             export_mac_archive_file(fs, entries, out_path, format, progress, cancelled)
         }
         _ => anyhow::bail!("{:?} is not a single-file format", format),
+    };
+    // A cut-short archive opens as a good one with files missing, so it goes (FSX-018).
+    if result.is_err() && out_path.metadata().is_ok_and(|m| m.is_file()) {
+        let _ = std::fs::remove_file(out_path);
     }
+    result
 }
 
 /// A writer that fails once cancelled: the tar exporter has no cancel of its own, but it writes often.

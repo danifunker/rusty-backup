@@ -214,6 +214,12 @@ pub fn make_bootable(
         return Ok(report);
     }
 
+    // The donor is read before anything is written, so a bad one changes nothing (FSX-017).
+    let donor_blocks = match (&opts.donor, assessment.has_boot_blocks) {
+        (Some(donor), false) => Some(hfs_boot::read_donor_boot_blocks_from_image(donor)?),
+        _ => None,
+    };
+
     // 1. Driver + DDR (APM full disks only).
     if assessment.kind == BootDiskKind::ApmHfs {
         if assessment.has_driver == Some(false) {
@@ -249,8 +255,7 @@ pub fn make_bootable(
     // 2. Boot blocks at the HFS volume's first sector.
     if assessment.has_boot_blocks {
         report.skipped.push("boot blocks already present".into());
-    } else if let Some(donor) = &opts.donor {
-        let donor_blocks = hfs_boot::read_donor_boot_blocks_from_image(donor)?;
+    } else if let (Some(donor), Some(donor_blocks)) = (&opts.donor, &donor_blocks) {
         if opts.dry_run {
             report
                 .applied
