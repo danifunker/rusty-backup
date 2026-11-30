@@ -215,6 +215,8 @@ impl App {
         crate::theme::install_css();
 
         let stack = adw::ViewStack::new();
+        // Each page as tall as itself, not as the tallest page, so only a tall one scrolls.
+        stack.set_vhomogeneous(false);
 
         let switcher = adw::ViewSwitcher::builder()
             .stack(&stack)
@@ -319,9 +321,16 @@ impl App {
         log_box.append(&log_bar);
         log_box.append(&log_scroll);
 
+        // The pages scroll rather than clip: one taller than the space above the log (a larger
+        // fallback font, a small window) otherwise drew off the top and left the tab blank.
+        let pages = gtk::ScrolledWindow::builder()
+            .child(&stack)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
         let split = gtk::Paned::builder()
             .orientation(gtk::Orientation::Vertical)
-            .start_child(&stack)
+            .start_child(&pages)
             .end_child(&log_box)
             .resize_end_child(false)
             .shrink_end_child(false)
