@@ -393,6 +393,8 @@ pub fn grow_exfat_past_its_fat(
         copied == volume,
         "exFAT: read {copied} of the volume's {volume} bytes"
     );
+    // Kept to put the old volume back if writing the new one fails part way (FSG-011).
+    let mut original = src.try_clone()?;
     let mut fs = exfat::ExfatFilesystem::open(src, 0)
         .map_err(|e| anyhow::anyhow!("exFAT: reopening the copy: {e}"))?;
     // Built in a sparse temp, then only its metadata and used clusters go to the target.
@@ -406,7 +408,20 @@ pub fn grow_exfat_past_its_fat(
     let report = fs_pc::exfat_clone::clone_exfat_volume(&mut fs, &mut rebuilt, &mut log)
         .map_err(|e| anyhow::anyhow!("exFAT: copying the files: {e}"))?;
     drop(rebuilt);
-    let written = write_used_exfat(&mut handle, file, partition_offset)?;
+    let written = match write_used_exfat(&mut handle, file, partition_offset) {
+        Ok(n) => n,
+        Err(e) => {
+            original.seek(SeekFrom::Start(0))?;
+            file.seek(SeekFrom::Start(partition_offset))?;
+            let back = std::io::copy(&mut Read::take(&mut original, volume), file);
+            return Err(match back {
+                Ok(_) => e.context("exFAT: writing the rebuilt volume failed; the old one is back"),
+                Err(b) => e.context(format!(
+                    "exFAT: writing failed, and so did putting the old volume back: {b}"
+                )),
+            });
+        }
+    };
     exfat::patch_exfat_hidden_sectors(file, partition_offset, hidden, log_cb)?;
     log_cb(&format!(
         "exFAT: rebuilt at {} with {} file(s) and {} folder(s), writing {}",

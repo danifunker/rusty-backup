@@ -269,12 +269,29 @@ impl Filesystem for OpticalFilesystem {
         writer: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
         let oe = self.opt_entry(&entry.path)?;
-        let data = self
-            .inner
-            .read_file(&oe)
-            .map_err(|e| FilesystemError::Parse(format!("read '{}': {e}", entry.path)))?;
-        writer.write_all(&data)?;
-        Ok(data.len() as u64)
+        let read_err = |e| FilesystemError::Parse(format!("read '{}': {e}", entry.path));
+        // In chunks, so a multi-GB file never sits in RAM (FSX-007). ODS-2's range read
+        // reads the whole file each call, so it is read once instead.
+        const CHUNK: usize = 4 << 20;
+        if self.fs_type.to_ascii_lowercase().contains("ods") || oe.size <= CHUNK as u64 {
+            let data = self.inner.read_file(&oe).map_err(read_err)?;
+            writer.write_all(&data)?;
+            return Ok(data.len() as u64);
+        }
+        let mut done = 0u64;
+        while done < oe.size {
+            let want = CHUNK.min((oe.size - done) as usize);
+            let part = self
+                .inner
+                .read_file_range(&oe, done, want)
+                .map_err(read_err)?;
+            if part.is_empty() {
+                break;
+            }
+            writer.write_all(&part)?;
+            done += part.len() as u64;
+        }
+        Ok(done)
     }
 
     fn write_resource_fork_to(
@@ -340,6 +357,8 @@ mod tests {
     /// did, which is the bug under test.
     struct MockDisc {
         nodes: Vec<MockNode>,
+        /// Whole-file reads, to show a large file goes by ranges.
+        whole_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
     struct MockNode {
         entry: OptEntry,
@@ -359,6 +378,7 @@ mod tests {
         let mut rsrconly = OptEntry::new_file("rsrconly".into(), "/sub/rsrconly".into(), 0, 3);
         rsrconly.resource_fork_size = Some(4);
         MockDisc {
+            whole_reads: Default::default(),
             nodes: vec![
                 MockNode {
                     entry: root,
@@ -400,6 +420,8 @@ mod tests {
                 .collect())
         }
         fn read_file(&mut self, entry: &OptEntry) -> Result<Vec<u8>, OptError> {
+            self.whole_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(self.nodes[entry.location as usize].data.clone())
         }
         fn read_file_range(
@@ -532,5 +554,38 @@ mod tests {
 
         let child = OptEntry::new_file("deep.txt".into(), "/sub/deep.txt".into(), 5, 2);
         assert_eq!(translate(&child).name, "deep.txt");
+    }
+
+    /// FSX-007: a file past one chunk is written by ranges, byte for byte, never read whole.
+    #[test]
+    fn a_large_file_streams_in_ranges() {
+        let mut disc = mock_disc();
+        let data: Vec<u8> = (0..9 * 1024 * 1024 + 123)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let big = OptEntry::new_file("big.bin".into(), "/big.bin".into(), data.len() as u64, 4);
+        disc.nodes.push(MockNode {
+            entry: big,
+            children: vec![],
+            data: data.clone(),
+            rsrc: None,
+        });
+        disc.nodes[0].children.push(4);
+        let whole = std::sync::Arc::clone(&disc.whole_reads);
+        let mut fs = fresh(disc);
+        let root = fs.root().unwrap();
+        let entry = fs
+            .list_directory(&root)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "big.bin")
+            .unwrap();
+        let mut out = Vec::new();
+        assert_eq!(
+            fs.write_file_to(&entry, &mut out).unwrap(),
+            data.len() as u64
+        );
+        assert!(out == data);
+        assert_eq!(whole.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

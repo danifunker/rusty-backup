@@ -695,7 +695,11 @@ fn da_claim_disk_on(
                 // about to drop.
                 disk.unclaim();
                 session.unschedule_from_run_loop(&main_run_loop, mode);
-                let _ = Box::from_raw(state);
+            }
+            // Leaked, not freed: on the main loop the callback can still run after we stop
+            // waiting and would write into freed memory (OSD-003). Two flags, on a timeout only.
+            if matches!(target, RunLoopTarget::Current) {
+                drop(unsafe { Box::from_raw(state) });
             }
             match target {
                 RunLoopTarget::Main => log::debug!(
@@ -870,14 +874,24 @@ impl std::io::Seek for SharedDevice {
 
 /// A cached descriptor for `path` that covers the requested access, if any.
 fn reuse_elevated_device(path: &str, needs_write: bool) -> Option<SharedDevice> {
-    let cache = ELEVATED_DEVICES.lock().ok()?;
-    for (cached_path, writable, fd) in cache.iter() {
-        if cached_path == path && (*writable || !needs_write) {
-            log::info!("reusing the elevated descriptor for {path} (no new prompt)");
-            return Some(SharedDevice::new(Arc::clone(fd)));
-        }
+    use std::os::fd::AsRawFd;
+    let mut cache = ELEVATED_DEVICES.lock().ok()?;
+    let at = cache
+        .iter()
+        .position(|(cached, writable, _)| cached == path && (*writable || !needs_write))?;
+    // A card swapped into the same diskN revokes the old descriptor: one read tells (4 KiB,
+    // whole sectors for 512 and 4K drives), and a dead entry goes so the new card is asked for (OSD-006).
+    let mut sector = vec![0u8; 4096];
+    let fd = cache[at].2.as_raw_fd();
+    // SAFETY: a read into a local buffer of its own length on a descriptor the cache owns.
+    let read = unsafe { libc::pread(fd, sector.as_mut_ptr().cast(), sector.len(), 0) };
+    if read < 0 {
+        log::info!("the elevated descriptor for {path} no longer reads; asking again");
+        cache.retain(|(cached, _, _)| cached != path);
+        return None;
     }
-    None
+    log::info!("reusing the elevated descriptor for {path} (no new prompt)");
+    Some(SharedDevice::new(Arc::clone(&cache[at].2)))
 }
 
 /// Escalate `path`, reusing a descriptor from an earlier prompt when one

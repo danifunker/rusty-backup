@@ -1346,6 +1346,13 @@ pub fn get_file_size(file: &File, path: &Path) -> Result<u64> {
             if let Some(size) = macos::get_device_size(file) {
                 return Ok(size);
             }
+            // A raw device seeks to 0 at its end, which reads as an empty disk (OSC-007).
+            let disk = path_str.starts_with("/dev/disk") || path_str.starts_with("/dev/rdisk");
+            anyhow::ensure!(
+                !disk,
+                "could not read the size of {}; is a card or disk in the drive?",
+                path.display()
+            );
         }
     }
 
