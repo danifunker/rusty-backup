@@ -1370,9 +1370,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libchdman-rs"
-version = "0.289.6"
+version = "0.289.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "310e73f549aee8d83d41ccf7f1860ed3c590b9551f61b68a141e13cc584fe14f"
+checksum = "55e54ef2d8b2408c3470c0404928aeb183479430ba08e7abec37ee000fce0733"
 dependencies = [
  "cc",
  "hex",
