@@ -52,6 +52,10 @@ struct BlockHandle {
     _locks: Option<crate::os::DeviceWriteHandle>,
 }
 
+/// Open handles and sessions one connection may hold at once (RMT-016); generous, as a
+/// client's skipped closes (a busy shared connection at drop) count until it disconnects.
+const MAX_OPEN_PER_CONNECTION: usize = 1024;
+
 /// Daemon configuration (from the `serve` verb).
 pub struct ServeConfig {
     /// Bind address, e.g. `0.0.0.0:7341`.
@@ -876,6 +880,26 @@ fn handle_conn(
             },
         };
 
+        let opens = matches!(
+            req,
+            Request::OpenImage { .. }
+                | Request::OpenBlock { .. }
+                | Request::OpenBlockRw { .. }
+                | Request::OpenDevice { .. }
+                | Request::OpenWriteTarget { .. }
+                | Request::OpenSession { .. }
+                | Request::OpenOptical { .. }
+        );
+        if opens && handles.len() + block_handles.len() + sessions.len() >= MAX_OPEN_PER_CONNECTION
+        {
+            reply_err(
+                &mut writer,
+                format!(
+                    "too many open handles (at most {MAX_OPEN_PER_CONNECTION}); close some first"
+                ),
+            )?;
+            continue;
+        }
         match req {
             Request::Hello { magic, version } => {
                 if magic != RB_HELLO_MAGIC {
@@ -2306,19 +2330,19 @@ fn list_host_dir(root: &Path, rel: &str) -> Result<Vec<WireEntry>> {
 /// is an error; a missing path is `(false, false)`.
 fn host_stat(root: &Path, rel: &str) -> Result<(bool, bool)> {
     let rel = rel.trim_start_matches('/');
+    // Refused by its spelling, before the disk is asked, so the answer says nothing (RMT-018).
+    if rel.split(['/', '\\']).any(|c| c == "..") || (cfg!(windows) && rel.contains(':')) {
+        bail!("path {rel:?} escapes the serve root");
+    }
     let joined = if rel.is_empty() {
         root.to_path_buf()
     } else {
         root.join(rel)
     };
     match joined.canonicalize() {
-        Ok(canon) => {
-            if !canon.starts_with(root) {
-                bail!("path {rel:?} escapes the serve root");
-            }
-            Ok((true, canon.is_dir()))
-        }
-        Err(_) => Ok((false, false)),
+        // A link out of the root reads as absent, whether or not its target exists.
+        Ok(canon) if canon.starts_with(root) => Ok((true, canon.is_dir())),
+        _ => Ok((false, false)),
     }
 }
 

@@ -245,6 +245,43 @@ pub fn pid_alive(_pid: i32) -> bool {
     false
 }
 
+/// Whether `pid` runs `exe`, the binary the service starts; `true` when either side can't
+/// be read (a root daemon seen by a user), so only a definite mismatch counts as stale.
+fn pid_runs_exe(pid: i32, exe: &Path) -> bool {
+    let theirs = pid_exe(pid);
+    let ours = exe.canonicalize().ok();
+    match (theirs, ours) {
+        (Some(theirs), Some(ours)) => theirs.canonicalize().map_or(theirs == ours, |t| t == ours),
+        _ => true,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pid_exe(pid: i32) -> Option<PathBuf> {
+    // An updated binary leaves the old daemon's link as "<path> (deleted)": still this rb-cli.
+    let link = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let text = link.to_string_lossy();
+    Some(PathBuf::from(
+        text.strip_suffix(" (deleted)").unwrap_or(&text).to_string(),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn pid_exe(pid: i32) -> Option<PathBuf> {
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: proc_pidpath writes at most `buf.len()` bytes and returns how many.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| {
+        buf.truncate(n as usize);
+        PathBuf::from(String::from_utf8_lossy(&buf).into_owned())
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn pid_exe(_pid: i32) -> Option<PathBuf> {
+    None
+}
+
 // ---- IPv4 discovery (so the console can print "connect to: …") --------------
 
 /// A discovered local IPv4 address and the interface it's on.
@@ -364,7 +401,7 @@ pub struct ServiceStatus {
 /// Read current status without changing anything ("default to maintain existing
 /// configuration", plan §14).
 pub fn status(paths: &ServicePaths) -> ServiceStatus {
-    let pid = read_pid(&paths.pid_file).filter(|&p| pid_alive(p));
+    let pid = daemon_pid(paths);
     let enabled = std::fs::read_to_string(&paths.startup_file)
         .map(|c| has_section(&c, SERVICE_NAME))
         .unwrap_or(false);
@@ -446,7 +483,18 @@ pub fn apply_setup_action(paths: &ServicePaths, action: SetupAction) -> Result<S
 
 /// True if the daemon process is currently alive.
 pub fn is_running(paths: &ServicePaths) -> bool {
-    read_pid(&paths.pid_file).is_some_and(pid_alive)
+    daemon_pid(paths).is_some()
+}
+
+/// The running daemon's PID. A PID file naming a live process that isn't this rb-cli (the
+/// PID reused after a crash, or a planted file in /tmp) is stale and removed (RMT-021).
+fn daemon_pid(paths: &ServicePaths) -> Option<i32> {
+    let pid = read_pid(&paths.pid_file).filter(|&p| pid_alive(p))?;
+    if pid_runs_exe(pid, &paths.exe) {
+        return Some(pid);
+    }
+    let _ = std::fs::remove_file(&paths.pid_file);
+    None
 }
 
 /// Spawn `rb-cli serve` detached and record its PID. Errors if already running.
@@ -468,7 +516,8 @@ pub fn start(paths: &ServicePaths) -> Result<()> {
 /// Stop the running daemon (SIGTERM) and clear the PID file. Errors if it isn't
 /// running.
 pub fn stop(paths: &ServicePaths) -> Result<()> {
-    let Some(pid) = read_pid(&paths.pid_file).filter(|&p| pid_alive(p)) else {
+    // The PID file is in a world-writable /tmp: only this rb-cli's process is signalled (RMT-021).
+    let Some(pid) = daemon_pid(paths) else {
         let _ = std::fs::remove_file(&paths.pid_file);
         bail!("{SERVICE_NAME} is not running");
     };

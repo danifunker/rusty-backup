@@ -3,6 +3,18 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.5
+
+### Changed
+- `fork_export` streams MacBinary (forks written after a header slot, the
+  header last) and BinHex (through `BinHexWriter`, falling back to the
+  whole-file build when a listing's fork size is off), so neither fork of a
+  large file sits in RAM.
+
+### Added
+- `resource_fork::macbinary_header`: the 128-byte MacBinary III header for
+  given fork lengths; `build_macbinary_with_flags` is built on it.
+
 ## 0.2.4
 
 ### Added
