@@ -245,13 +245,11 @@ pub fn pid_alive(_pid: i32) -> bool {
     false
 }
 
-/// Whether `pid` runs the same executable as this process; `true` when either side can't
+/// Whether `pid` runs `exe`, the binary the service starts; `true` when either side can't
 /// be read (a root daemon seen by a user), so only a definite mismatch counts as stale.
-fn pid_runs_this_binary(pid: i32) -> bool {
+fn pid_runs_exe(pid: i32, exe: &Path) -> bool {
     let theirs = pid_exe(pid);
-    let ours = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.canonicalize().ok());
+    let ours = exe.canonicalize().ok();
     match (theirs, ours) {
         (Some(theirs), Some(ours)) => theirs.canonicalize().map_or(theirs == ours, |t| t == ours),
         _ => true,
@@ -492,7 +490,7 @@ pub fn is_running(paths: &ServicePaths) -> bool {
 /// PID reused after a crash, or a planted file in /tmp) is stale and removed (RMT-021).
 fn daemon_pid(paths: &ServicePaths) -> Option<i32> {
     let pid = read_pid(&paths.pid_file).filter(|&p| pid_alive(p))?;
-    if pid_runs_this_binary(pid) {
+    if pid_runs_exe(pid, &paths.exe) {
         return Some(pid);
     }
     let _ = std::fs::remove_file(&paths.pid_file);
