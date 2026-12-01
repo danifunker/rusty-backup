@@ -179,10 +179,6 @@ pub fn iso_to_bincue(
     Ok(())
 }
 
-/// Convert a BIN/CUE image to ISO format.
-///
-/// Reads cooked 2048-byte sectors from the first data track and writes them
-/// sequentially to a plain .iso file.
 /// Raw sectors at the end of a synced 2352-byte data track that carry no sync, at most 300.
 fn trailing_unsynced(track: &opticaldiscs::bincue::BinTrack, sectors: u64) -> Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
@@ -216,6 +212,10 @@ fn trailing_unsynced(track: &opticaldiscs::bincue::BinTrack, sectors: u64) -> Re
     Ok(trimmed)
 }
 
+/// Convert a BIN/CUE image to ISO format.
+///
+/// Reads cooked 2048-byte sectors from the first data track and writes them
+/// sequentially to a plain .iso file.
 pub fn bincue_to_iso(
     cue_path: &Path,
     iso_path: &Path,
@@ -247,8 +247,8 @@ pub fn bincue_to_iso(
             / sector_size
     };
 
-    // A next track's pregap the CUE doesn't mark (no INDEX 00) sits in this track's range: its
-    // sectors are audio, with no data sync, so they end the data (OPT-006).
+    // The track runs to the next INDEX 01, so the next audio track's pregap sits in its range:
+    // those sectors are audio, with no data sync, so they end the data (OPT-006).
     let sector_count = match data_track.sector_size() {
         2352 => sector_count - trailing_unsynced(data_track, sector_count)?,
         _ => sector_count,

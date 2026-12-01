@@ -84,6 +84,11 @@ fn is_driver_type(t: &str) -> bool {
     )
 }
 
+/// A SCSI Manager driver slot, the kind Bless writes; not ATA, ATAPI, Patches or FireWire.
+fn is_scsi_driver_type(t: &str) -> bool {
+    matches!(t, "Apple_Driver" | "Apple_Driver43" | "Apple_Driver43_CD")
+}
+
 /// Round a byte length up to a whole number of 512-byte blocks.
 fn blocks_for(bytes: usize) -> u32 {
     (bytes as u64).div_ceil(APM_BLOCK_SIZE) as u32
@@ -132,12 +137,13 @@ impl MacScsiDriver {
     pub fn from_donor<R: Read + Seek>(donor: &mut R) -> Result<Self, FilesystemError> {
         let apm = Apm::parse(donor)
             .map_err(|e| FilesystemError::InvalidData(format!("donor is not an APM disk: {e}")))?;
+        // A SCSI driver only: an ATA or Patches entry is not what Bless installs (FSX-011).
         let entry = apm
             .entries
             .iter()
-            .find(|e| is_driver_type(&e.partition_type))
+            .find(|e| is_scsi_driver_type(&e.partition_type))
             .ok_or_else(|| {
-                FilesystemError::NotFound("donor has no Apple_Driver* partition".to_string())
+                FilesystemError::NotFound("donor has no SCSI Apple_Driver partition".to_string())
             })?
             .clone();
 
@@ -278,12 +284,16 @@ where
 
     // Locate or create the driver partition: a SCSI slot only, the driver's own type first. An
     // ATA, ATAPI, Patches or FireWire slot is another driver the disk still needs (FSX-011).
-    let scsi = |t: &str| matches!(t, "Apple_Driver" | "Apple_Driver43" | "Apple_Driver43_CD");
+    let own = |t: &str| t == driver.partition_type && is_scsi_driver_type(t);
     let slot = apm
         .entries
         .iter()
-        .position(|e| e.partition_type == driver.partition_type)
-        .or_else(|| apm.entries.iter().position(|e| scsi(&e.partition_type)));
+        .position(|e| own(&e.partition_type))
+        .or_else(|| {
+            apm.entries
+                .iter()
+                .position(|e| is_scsi_driver_type(&e.partition_type))
+        });
     let (driver_block, created) = match slot {
         Some(idx) => {
             let e = &apm.entries[idx];
@@ -391,7 +401,7 @@ fn find_driver_gap(apm: &Apm, needed_blocks: u32) -> Result<u32, FilesystemError
         .find(|e| e.partition_type == "Apple_partition_map")
         .map(|e| e.start_block.saturating_add(e.block_count))
         .unwrap_or(first_free);
-    let candidate = first_free.max(map_end);
+    let mut candidate = first_free.max(map_end);
     // First block claimed by real partition data (ignore the map self-entry
     // and free space).
     let first_data = apm
@@ -401,6 +411,25 @@ fn find_driver_gap(apm: &Apm, needed_blocks: u32) -> Result<u32, FilesystemError
         .map(|e| e.start_block)
         .min()
         .unwrap_or(u32::MAX);
+    // Other drivers (ATA, Patches, FireWire) hold their blocks too: the slot is a real hole (FSX-011).
+    let mut held: Vec<(u32, u32)> = apm
+        .entries
+        .iter()
+        .filter(|e| {
+            !matches!(
+                e.partition_type.as_str(),
+                "Apple_partition_map" | "Apple_Free"
+            )
+        })
+        .map(|e| (e.start_block, e.start_block.saturating_add(e.block_count)))
+        .collect();
+    held.sort_unstable();
+    for (start, end) in held {
+        if candidate.saturating_add(needed_blocks) <= start {
+            break;
+        }
+        candidate = candidate.max(end);
+    }
     if candidate.saturating_add(needed_blocks) <= first_data {
         Ok(candidate)
     } else {
@@ -584,10 +613,20 @@ mod tests {
             512,
             total,
         );
+        let mut apm = apm;
+        // A real Drive Setup disk's map claims 63 blocks, up to the ATA driver at 64.
+        if let Some(map) = apm
+            .entries
+            .iter_mut()
+            .find(|e| e.partition_type == "Apple_partition_map")
+        {
+            map.block_count = 63;
+        }
         let blocks = apm.build_apm_blocks(Some(total));
         let mut disk = vec![0u8; total as usize * 512];
         disk[..blocks.len()].copy_from_slice(&blocks);
         disk[64 * 512..64 * 512 + 4].copy_from_slice(b"ATA!");
+        disk[128 * 512..128 * 512 + 4].copy_from_slice(b"PTCH");
         let mut cur = Cursor::new(disk);
         // An existing DDR entry for the ATA driver, as a real ATA-era disk has.
         let mut parsed = Apm::parse(&mut cur).unwrap();
@@ -614,6 +653,12 @@ mod tests {
             &disk[64 * 512..64 * 512 + 4],
             b"ATA!",
             "the ATA driver is untouched"
+        );
+        assert_eq!(&disk[128 * 512..128 * 512 + 4], b"PTCH", "the Patches too");
+        assert!(
+            report.driver_block >= 192,
+            "past the drivers: {}",
+            report.driver_block
         );
         let apm = Apm::parse(&mut Cursor::new(disk)).unwrap();
         let blocks: Vec<u32> = apm.ddr.driver_info.iter().map(|d| d.block).collect();
