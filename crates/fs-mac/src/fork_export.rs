@@ -19,6 +19,7 @@
 //! (`RemoteFilesystem` implements `write_resource_fork_to` via the daemon's
 //! resource-fork read op).
 
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -113,23 +114,54 @@ pub fn export_file_with_fork_opts(
     };
 
     if mode == ResourceForkMode::MacBinary && has_rsrc {
-        let data = read_data(fs)?;
-        let rsrc = read_rsrc(fs)?;
-        let mb = resource_fork::build_macbinary_with_flags(
+        // Streamed: the forks go in after a header slot, and the header, which needs their
+        // lengths, is written last; neither fork sits in RAM (FEX-007).
+        let out = dest_dir.join(format!("{safe}.bin"));
+        let mut f =
+            std::fs::File::create(&out).with_context(|| format!("creating {}", out.display()))?;
+        let pad = |f: &mut std::fs::File, len: u64| -> std::io::Result<()> {
+            let fill = (128 - len % 128) % 128;
+            f.write_all(&vec![0u8; fill as usize])
+        };
+        f.seek(SeekFrom::Start(128))?;
+        let data_len = fs
+            .write_file_to(entry, &mut f)
+            .with_context(|| format!("reading '{}'", entry.name))?;
+        pad(&mut f, data_len)?;
+        let rsrc_len = fs
+            .write_resource_fork_to(entry, &mut f)
+            .with_context(|| format!("reading resource fork of '{}'", entry.name))?;
+        pad(&mut f, rsrc_len)?;
+        let fits = |n: u64| u32::try_from(n).ok();
+        let (Some(dl), Some(rl)) = (fits(data_len), fits(rsrc_len)) else {
+            drop(f);
+            let _ = std::fs::remove_file(&out);
+            anyhow::bail!(
+                "'{}' has a fork over 4 GiB, which MacBinary can't hold",
+                entry.name
+            );
+        };
+        let header = resource_fork::macbinary_header(
             safe,
             &type_code,
             &creator_code,
             entry.finder_flags.unwrap_or(0),
             dates,
-            &data,
-            &rsrc,
+            dl,
+            rl,
         );
-        let out = dest_dir.join(format!("{safe}.bin"));
-        std::fs::write(&out, &mb).with_context(|| format!("writing {}", out.display()))?;
-        return Ok(data.len() as u64 + rsrc.len() as u64);
+        f.seek(SeekFrom::Start(0))?;
+        f.write_all(&header)?;
+        return Ok(data_len + rsrc_len);
     }
 
     if mode == ResourceForkMode::BinHex {
+        // Streamed on the listing's fork sizes; a driver whose count differs gets the
+        // whole-file build below instead (FEX-007).
+        let out = dest_dir.join(format!("{safe}.hqx"));
+        if let Some(n) = stream_binhex(fs, entry, &out, has_rsrc, type_code, creator_code)? {
+            return Ok(n);
+        }
         let data = read_data(fs)?;
         let rsrc = if has_rsrc { read_rsrc(fs)? } else { Vec::new() };
         let bh = binhex::BinHexFile {
@@ -214,4 +246,55 @@ fn apply_host_mtime(path: &Path, entry: &FileEntry) {
     };
     let ft = filetime::FileTime::from_unix_time(secs as i64, 0);
     let _ = filetime::set_file_times(path, ft, ft);
+}
+
+/// Write `entry` as BinHex through the streaming encoder; `None` (and no file) when the
+/// forks' real lengths differ from the listing's, which the header has already committed to.
+fn stream_binhex(
+    fs: &mut dyn Filesystem,
+    entry: &FileEntry,
+    out: &Path,
+    has_rsrc: bool,
+    type_code: [u8; 4],
+    creator_code: [u8; 4],
+) -> Result<Option<u64>> {
+    let rsrc_len = if has_rsrc {
+        entry.resource_fork_size.unwrap_or(0)
+    } else {
+        0
+    };
+    let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;
+    let run = || -> Result<Option<u64>> {
+        let mut w = binhex::BinHexWriter::new(
+            std::io::BufWriter::new(file),
+            &entry.name,
+            type_code,
+            creator_code,
+            entry.finder_flags.unwrap_or(0),
+            entry.size,
+            rsrc_len,
+        )?;
+        let data = fs
+            .write_file_to(entry, &mut w)
+            .with_context(|| format!("reading '{}'", entry.name))?;
+        if w.end_fork().is_err() {
+            return Ok(None);
+        }
+        let rsrc = match has_rsrc {
+            true => fs
+                .write_resource_fork_to(entry, &mut w)
+                .with_context(|| format!("reading resource fork of '{}'", entry.name))?,
+            false => 0,
+        };
+        if w.end_fork().is_err() {
+            return Ok(None);
+        }
+        w.finish()?.flush()?;
+        Ok(Some(data + rsrc))
+    };
+    let result = run();
+    if !matches!(result, Ok(Some(_))) {
+        let _ = std::fs::remove_file(out);
+    }
+    result
 }

@@ -245,6 +245,43 @@ pub fn pid_alive(_pid: i32) -> bool {
     false
 }
 
+/// Whether `pid` runs the same executable as this process; `true` where the OS can't tell.
+fn pid_runs_this_binary(pid: i32) -> bool {
+    let Some(theirs) = pid_exe(pid) else {
+        return !cfg!(any(target_os = "linux", target_os = "macos"));
+    };
+    let ours = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok());
+    ours.is_some_and(|ours| theirs.canonicalize().map_or(theirs == ours, |t| t == ours))
+}
+
+#[cfg(target_os = "linux")]
+fn pid_exe(pid: i32) -> Option<PathBuf> {
+    // An updated binary leaves the old daemon's link as "<path> (deleted)": still this rb-cli.
+    let link = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let text = link.to_string_lossy();
+    Some(PathBuf::from(
+        text.strip_suffix(" (deleted)").unwrap_or(&text).to_string(),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn pid_exe(pid: i32) -> Option<PathBuf> {
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: proc_pidpath writes at most `buf.len()` bytes and returns how many.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| {
+        buf.truncate(n as usize);
+        PathBuf::from(String::from_utf8_lossy(&buf).into_owned())
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn pid_exe(_pid: i32) -> Option<PathBuf> {
+    None
+}
+
 // ---- IPv4 discovery (so the console can print "connect to: …") --------------
 
 /// A discovered local IPv4 address and the interface it's on.
@@ -472,6 +509,13 @@ pub fn stop(paths: &ServicePaths) -> Result<()> {
         let _ = std::fs::remove_file(&paths.pid_file);
         bail!("{SERVICE_NAME} is not running");
     };
+    // The PID file is in a world-writable /tmp, so it is checked before anything is signalled (RMT-021).
+    if !pid_runs_this_binary(pid) {
+        bail!(
+            "{} names process {pid}, which is not this rb-cli; not stopping it",
+            paths.pid_file.display()
+        );
+    }
     signal_term(pid)?;
     let _ = std::fs::remove_file(&paths.pid_file);
     Ok(())

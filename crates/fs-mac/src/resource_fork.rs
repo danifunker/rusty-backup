@@ -204,49 +204,54 @@ pub fn build_macbinary_with_flags(
 ) -> Vec<u8> {
     let data_padded = pad_to_128(data_fork.len());
     let rsrc_padded = pad_to_128(rsrc_data.len());
-    let total = 128 + data_padded + rsrc_padded;
-    let mut buf = vec![0u8; total];
+    let mut buf = vec![0u8; 128 + data_padded + rsrc_padded];
+    let header = macbinary_header(
+        filename,
+        type_code,
+        creator_code,
+        finder_flags,
+        dates,
+        data_fork.len() as u32,
+        rsrc_data.len() as u32,
+    );
+    buf[..128].copy_from_slice(&header);
+    buf[128..128 + data_fork.len()].copy_from_slice(data_fork);
+    let rsrc_start = 128 + data_padded;
+    buf[rsrc_start..rsrc_start + rsrc_data.len()].copy_from_slice(rsrc_data);
+    buf
+}
 
-    // Header byte 0: always 0
-    // Header byte 1: filename length (max 63)
+/// The 128-byte MacBinary III header for forks of these lengths, CRC included; the forks
+/// follow it, each padded to 128 bytes, so a writer can stream them and write this last.
+#[allow(clippy::too_many_arguments)]
+pub fn macbinary_header(
+    filename: &str,
+    type_code: &[u8; 4],
+    creator_code: &[u8; 4],
+    finder_flags: u16,
+    dates: MacFileDates,
+    data_len: u32,
+    rsrc_len: u32,
+) -> [u8; 128] {
+    let mut buf = [0u8; 128];
+    // Byte 0 is always 0; byte 1 the filename length (max 63).
     let name_bytes = mac_name_bytes(filename);
-    let name_len = name_bytes.len();
-    buf[1] = name_len as u8;
-    buf[2..2 + name_len].copy_from_slice(&name_bytes);
-
-    // Type code at 65-68, creator at 69-72
+    buf[1] = name_bytes.len() as u8;
+    buf[2..2 + name_bytes.len()].copy_from_slice(&name_bytes);
     buf[65..69].copy_from_slice(type_code);
     buf[69..73].copy_from_slice(creator_code);
     buf[73] = (finder_flags >> 8) as u8;
     buf[101] = finder_flags as u8;
-
-    // Data fork length at 83-86 (big-endian)
-    BigEndian::write_u32(&mut buf[83..87], data_fork.len() as u32);
-    // Resource fork length at 87-90
-    BigEndian::write_u32(&mut buf[87..91], rsrc_data.len() as u32);
-
-    // Creation date at 91-94, modification date at 95-98: u32 secs since 1904,
-    // exactly what HFS/HFS+ record — so the raw on-disc timestamps drop in with
-    // no conversion. Both stay zero ("unknown") when `dates` is defaulted. These
-    // sit inside the CRC'd header region, so they must be written before the CRC.
+    BigEndian::write_u32(&mut buf[83..87], data_len);
+    BigEndian::write_u32(&mut buf[87..91], rsrc_len);
+    // Raw Mac-1904 dates, inside the CRC'd region, so written before the CRC.
     BigEndian::write_u32(&mut buf[91..95], dates.created);
     BigEndian::write_u32(&mut buf[95..99], dates.modified);
-
-    // MacBinary version: byte 122 = 130 (MacBinary III)
+    // MacBinary III (130), readable by MacBinary II (129).
     buf[122] = 130;
-    // Minimum version: byte 123 = 129 (MacBinary II)
     buf[123] = 129;
-
-    // CRC-16 of header bytes 0-123 at bytes 124-125
     let crc = macbinary_crc16(&buf[0..124]);
     BigEndian::write_u16(&mut buf[124..126], crc);
-
-    // Data fork
-    buf[128..128 + data_fork.len()].copy_from_slice(data_fork);
-    // Resource fork
-    let rsrc_start = 128 + data_padded;
-    buf[rsrc_start..rsrc_start + rsrc_data.len()].copy_from_slice(rsrc_data);
-
     buf
 }
 

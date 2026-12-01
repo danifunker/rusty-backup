@@ -608,3 +608,58 @@ fn folder_modes_come_after_the_contents_and_setuid_is_dropped() {
     // Let the tempdir clean up.
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+/// FEX-007: MacBinary and BinHex stream their forks, byte for byte what the whole-file
+/// builders made; a listing size that is off falls back to the whole-file build.
+#[test]
+fn streamed_fork_formats_match_the_whole_file_builders() {
+    use fs_mac::{binhex, resource_fork};
+    let data: Vec<u8> = (0..70_000u32).map(|i| (i % 253) as u8).collect();
+    let rsrc: Vec<u8> = (0..1_000u32).map(|i| (i % 7) as u8).collect();
+    let mut fs = Mem::new(None);
+    let mut app = FileEntry::new_file("App".into(), "/App".into(), data.len() as u64, 0);
+    app.resource_fork_size = Some(rsrc.len() as u64);
+    app.type_code = Some(*b"APPL");
+    app.creator_code = Some(*b"Appy");
+    app.finder_flags = Some(0x2000);
+    fs.add(app, &data, &rsrc);
+    // The listing says 9 bytes; the file has 5.
+    let mut off = FileEntry::new_file("Off".into(), "/Off".into(), 9, 0);
+    off.type_code = Some(*b"TEXT");
+    fs.add(off, b"short", b"");
+    for mode in [ResourceForkMode::MacBinary, ResourceForkMode::BinHex] {
+        let dest = tempfile::tempdir().unwrap();
+        let mut opts = Options::new(mode);
+        opts.volume_folder = false;
+        let root = fs.entry("/");
+        extract(&mut fs, &root, dest.path(), &opts, &mut NoHost).unwrap();
+        match mode {
+            ResourceForkMode::MacBinary => {
+                let want = resource_fork::build_macbinary_with_flags(
+                    "App",
+                    b"APPL",
+                    b"Appy",
+                    0x2000,
+                    Default::default(),
+                    &data,
+                    &rsrc,
+                );
+                assert!(std::fs::read(dest.path().join("App.bin")).unwrap() == want);
+            }
+            _ => {
+                let want = binhex::build_binhex(&binhex::BinHexFile {
+                    name: "App".into(),
+                    type_code: *b"APPL",
+                    creator_code: *b"Appy",
+                    flags: 0x2000,
+                    data_fork: data.clone(),
+                    resource_fork: rsrc.clone(),
+                });
+                let got = std::fs::read_to_string(dest.path().join("App.hqx")).unwrap();
+                assert!(got == want);
+                let off = std::fs::read(dest.path().join("Off.hqx")).unwrap();
+                assert_eq!(binhex::parse_binhex(&off).unwrap().data_fork, b"short");
+            }
+        }
+    }
+}
