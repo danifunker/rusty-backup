@@ -457,8 +457,19 @@ pub fn chd_to_bincue(
         }
     };
 
-    libchdman_rs::cd::extract_to_cue(chd_path, cue_path, &bin_path, &mut on_progress)
-        .map_err(|e| anyhow::anyhow!("CD CHD extract to BIN/CUE failed: {:?}", e))?;
+    // Cancel stops it between sectors; libchdman-rs removes its partial outputs (OPT-010).
+    let cancel = || is_cancelled(&progress);
+    libchdman_rs::cd::extract_to_cue_cancellable(
+        chd_path,
+        cue_path,
+        &bin_path,
+        &mut on_progress,
+        &cancel,
+    )
+    .map_err(|e| match e {
+        libchdman_rs::ChdError::Cancelled => anyhow::anyhow!("Conversion cancelled by user"),
+        other => anyhow::anyhow!("CD CHD extract to BIN/CUE failed: {:?}", other),
+    })?;
 
     log(
         &progress,
@@ -771,14 +782,15 @@ pub fn chd_to_iso(
         }
     };
 
-    libchdman_rs::cd::extract_to_iso(chd_path, iso_path, &mut on_progress).map_err(
-        |e| match e {
+    let cancel = || is_cancelled(&progress);
+    libchdman_rs::cd::extract_to_iso_cancellable(chd_path, iso_path, &mut on_progress, &cancel)
+        .map_err(|e| match e {
+            libchdman_rs::ChdError::Cancelled => anyhow::anyhow!("Conversion cancelled by user"),
             libchdman_rs::ChdError::UnsupportedFormat => {
                 anyhow::anyhow!("CHD is multi-track or not MODE1 - extract to BIN/CUE instead")
             }
             other => anyhow::anyhow!("CD CHD extract to ISO failed: {:?}", other),
-        },
-    )?;
+        })?;
 
     log(
         &progress,
@@ -868,6 +880,36 @@ mod tests {
         assert!(p.error.is_none());
         assert!(!p.cancel_requested);
         assert!(p.log_messages.is_empty());
+    }
+
+    /// OPT-010: a Cancel already pressed stops a CHD extract, which leaves no output behind.
+    #[cfg(feature = "chd")]
+    #[test]
+    fn a_cancelled_chd_extract_stops_and_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let iso_path = dir.path().join("source.iso");
+        std::fs::write(&iso_path, vec![7u8; 2048 * 512]).unwrap();
+        let chd_path = dir.path().join("src.chd");
+        to_chd(
+            &iso_path,
+            &chd_path,
+            None,
+            Arc::new(Mutex::new(ConvertProgress::new())),
+        )
+        .unwrap();
+        let cancelled = || {
+            let p = Arc::new(Mutex::new(ConvertProgress::new()));
+            p.lock().unwrap().cancel_requested = true;
+            p
+        };
+        let iso = dir.path().join("out.iso");
+        let err = chd_to_iso(&chd_path, &iso, cancelled()).unwrap_err();
+        assert!(format!("{err:#}").contains("cancelled"), "{err:#}");
+        assert!(!iso.exists());
+        let cue = dir.path().join("out.cue");
+        let err = chd_to_bincue(&chd_path, &cue, cancelled()).unwrap_err();
+        assert!(format!("{err:#}").contains("cancelled"), "{err:#}");
+        assert!(!cue.exists() && !dir.path().join("out.bin").exists());
     }
 
     #[cfg(feature = "chd")]

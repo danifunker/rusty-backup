@@ -926,12 +926,12 @@ fs glue, optical, remote. Four read-only reviewers: `src/fs/mod.rs` (FSG), the r
 | OPT-007 | S2 | confirmed | [convert.rs:197](../../src/optical/convert.rs#L197) | `bin_size - file_byte_offset` unchecked. | fixed: checked |
 | OPT-008 | S2 | confirmed | [rip.rs:389](../../src/optical/rip.rs#L389) | `toc.tracks[0]` and unchecked LBA subtractions on an empty or unsorted TOC (remote TOCs unvalidated). | fixed: `check_toc` refuses an empty or unsorted TOC |
 | OPT-009 | S2 | plausible | [rip.rs:450](../../src/optical/rip.rs#L450) | Short sector reads aren't checked against the requested count. | fixed: both rip loops refuse a short sector read |
-| OPT-010 | S2 | confirmed | [convert.rs:403](../../src/optical/convert.rs#L403) | CHD extracts ignore cancel. | deferred: libchdman extract calls take no cancel hook |
+| OPT-010 | S2 | confirmed | [convert.rs:403](../../src/optical/convert.rs#L403) | CHD extracts ignore cancel. | fixed: CHD -> ISO and CHD -> BIN/CUE call libchdman-rs 0.289.7's `extract_to_*_cancellable` with the Cancel flag, which removes their partial outputs |
 | OPT-011 | S2 | confirmed | [source.rs:386](../../src/optical/source.rs#L386) | DVD/BD reads have no retry or chunk reduction. | deferred: DVD/BD retries need the chunk-reduction loop the CD path has |
 | OPT-012 | S2 | confirmed | [boot_area.rs:162](../../src/optical/boot_area.rs#L162) | `read_file` allocates an unchecked length. | fixed: boot-area files over 64 MiB are refused |
 | OPT-013 | S2 | confirmed | [convert.rs:114](../../src/optical/convert.rs#L114) | MSF minutes wrap past 99; a trailing partial sector is dropped. | fixed: an ISO past 99:59:74 or with a partial sector is refused |
 | OPT-014 | S2 | plausible | [convert.rs:125](../../src/optical/convert.rs#L125) | Synthesised MODE1/2352 frames carry zero EDC/ECC. | deferred (plausible): EDC/ECC generation is a feature |
-| OPT-015 | S2 | plausible | [rip.rs:415](../../src/optical/rip.rs#L415) | CD-Extra's session gap is read as part of the last audio track. | deferred (plausible): needs a real Enhanced CD |
+| OPT-015 | S2 | plausible | [rip.rs:415](../../src/optical/rip.rs#L415) | CD-Extra's session gap is read as part of the last audio track. | parked by the user (2026-12-01); fixture: the NAS's `Audio CDs/Akumajou Dracula - MIDI Collection (Japan)` (20 audio + MODE2 data), rippable through USBODE |
 | OPT-016 | S3 | confirmed | [rip.rs:324](../../src/optical/rip.rs#L324) | Failed or cancelled rips/converts leave their output (and a temp BIN). | fixed for rips: a failed rip removes only outputs it changed, so an early error keeps a previous rip |
 | OPT-017 | S3 | plausible | [source.rs:272](../../src/optical/source.rs#L272) | Windows eject quoting. | deferred (plausible) |
 | OPT-018 | S4 | confirmed | [convert.rs:600](../../src/optical/convert.rs#L600) | chd-only helpers not cfg-gated. | deferred (refactor pass) |

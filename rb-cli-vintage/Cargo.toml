@@ -162,7 +162,7 @@ tar = "0.4"
 filetime = "0.2"
 bzip2 = "=0.5.2"
 zip = { version = "=2.4.2", default-features = false, features = ["deflate", "aes-crypto"] }
-libchdman-rs = { version = "0.289.6", optional = true }
+libchdman-rs = { version = "0.289.7", optional = true }
 opticaldiscs = { version = "0.16.3", features = ["drives"], optional = true }
 base64 = "0.22"
 serde_yml = { version = "=0.0.12", optional = true }

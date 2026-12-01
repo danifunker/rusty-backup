@@ -2483,7 +2483,7 @@ version = "0.3.0"
 dependencies = [
  "aes 0.9.3",
  "disk-core",
- "sha2 0.10.9",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -2543,7 +2543,7 @@ dependencies = [
  "disk-core",
  "encoding_rs",
  "tempfile",
- "zstd 0.13.3",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -2582,7 +2582,7 @@ dependencies = [
  "tar",
  "tempfile",
  "zip",
- "zstd 0.13.3",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -2596,7 +2596,7 @@ dependencies = [
  "fs-mac",
  "log",
  "tempfile",
- "zstd 0.13.3",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -2617,7 +2617,7 @@ dependencies = [
  "crc32c",
  "disk-core",
  "tempfile",
- "zstd 0.13.3",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -3679,9 +3679,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libchdman-rs"
-version = "0.289.6"
+version = "0.289.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "310e73f549aee8d83d41ccf7f1860ed3c590b9551f61b68a141e13cc584fe14f"
+checksum = "55e54ef2d8b2408c3470c0404928aeb183479430ba08e7abec37ee000fce0733"
 dependencies = [
  "cc",
  "hex",
