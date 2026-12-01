@@ -114,45 +114,15 @@ pub fn export_file_with_fork_opts(
     };
 
     if mode == ResourceForkMode::MacBinary && has_rsrc {
-        // Streamed: the forks go in after a header slot, and the header, which needs their
-        // lengths, is written last; neither fork sits in RAM (FEX-007).
         let out = dest_dir.join(format!("{safe}.bin"));
-        let mut f =
-            std::fs::File::create(&out).with_context(|| format!("creating {}", out.display()))?;
-        let pad = |f: &mut std::fs::File, len: u64| -> std::io::Result<()> {
-            let fill = (128 - len % 128) % 128;
-            f.write_all(&vec![0u8; fill as usize])
-        };
-        f.seek(SeekFrom::Start(128))?;
-        let data_len = fs
-            .write_file_to(entry, &mut f)
-            .with_context(|| format!("reading '{}'", entry.name))?;
-        pad(&mut f, data_len)?;
-        let rsrc_len = fs
-            .write_resource_fork_to(entry, &mut f)
-            .with_context(|| format!("reading resource fork of '{}'", entry.name))?;
-        pad(&mut f, rsrc_len)?;
-        let fits = |n: u64| u32::try_from(n).ok();
-        let (Some(dl), Some(rl)) = (fits(data_len), fits(rsrc_len)) else {
-            drop(f);
+        let flags = entry.finder_flags.unwrap_or(0);
+        let codes = (type_code, creator_code);
+        let result = stream_macbinary(fs, entry, &out, safe, codes, flags, dates);
+        // A cut-short .bin would read as a damaged one, and a Skip rerun would keep it.
+        if result.is_err() {
             let _ = std::fs::remove_file(&out);
-            anyhow::bail!(
-                "'{}' has a fork over 4 GiB, which MacBinary can't hold",
-                entry.name
-            );
-        };
-        let header = resource_fork::macbinary_header(
-            safe,
-            &type_code,
-            &creator_code,
-            entry.finder_flags.unwrap_or(0),
-            dates,
-            dl,
-            rl,
-        );
-        f.seek(SeekFrom::Start(0))?;
-        f.write_all(&header)?;
-        return Ok(data_len + rsrc_len);
+        }
+        return result;
     }
 
     if mode == ResourceForkMode::BinHex {
@@ -297,4 +267,52 @@ fn stream_binhex(
         let _ = std::fs::remove_file(out);
     }
     result
+}
+
+/// Write `entry` as MacBinary to `out`: the forks after a header slot, the header (which
+/// needs their lengths) last, so neither fork sits in RAM (FEX-007).
+fn stream_macbinary(
+    fs: &mut dyn Filesystem,
+    entry: &FileEntry,
+    out: &Path,
+    name: &str,
+    (type_code, creator_code): ([u8; 4], [u8; 4]),
+    flags: u16,
+    dates: MacFileDates,
+) -> Result<u64> {
+    let limit = u64::from(u32::MAX);
+    if entry.size > limit || entry.resource_fork_size.unwrap_or(0) > limit {
+        anyhow::bail!(
+            "'{}' has a fork over 4 GiB, which MacBinary can't hold",
+            entry.name
+        );
+    }
+    let file = std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?;
+    let mut f = std::io::BufWriter::new(file);
+    let pad = |f: &mut std::io::BufWriter<std::fs::File>, len: u64| -> std::io::Result<()> {
+        f.write_all(&vec![0u8; ((128 - len % 128) % 128) as usize])
+    };
+    f.seek(SeekFrom::Start(128))?;
+    let data_len = fs
+        .write_file_to(entry, &mut f)
+        .with_context(|| format!("reading '{}'", entry.name))?;
+    pad(&mut f, data_len)?;
+    let rsrc_len = fs
+        .write_resource_fork_to(entry, &mut f)
+        .with_context(|| format!("reading resource fork of '{}'", entry.name))?;
+    pad(&mut f, rsrc_len)?;
+    let fits = |n: u64| u32::try_from(n).ok();
+    let (Some(dl), Some(rl)) = (fits(data_len), fits(rsrc_len)) else {
+        anyhow::bail!(
+            "'{}' has a fork over 4 GiB, which MacBinary can't hold",
+            entry.name
+        );
+    };
+    let header =
+        resource_fork::macbinary_header(name, &type_code, &creator_code, flags, dates, dl, rl);
+    // BufWriter's seek flushes what it holds first.
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(&header)?;
+    f.flush()?;
+    Ok(data_len + rsrc_len)
 }

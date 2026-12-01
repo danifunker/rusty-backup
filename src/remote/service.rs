@@ -245,15 +245,17 @@ pub fn pid_alive(_pid: i32) -> bool {
     false
 }
 
-/// Whether `pid` runs the same executable as this process; `true` where the OS can't tell.
+/// Whether `pid` runs the same executable as this process; `true` when either side can't
+/// be read (a root daemon seen by a user), so only a definite mismatch counts as stale.
 fn pid_runs_this_binary(pid: i32) -> bool {
-    let Some(theirs) = pid_exe(pid) else {
-        return !cfg!(any(target_os = "linux", target_os = "macos"));
-    };
+    let theirs = pid_exe(pid);
     let ours = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok());
-    ours.is_some_and(|ours| theirs.canonicalize().map_or(theirs == ours, |t| t == ours))
+    match (theirs, ours) {
+        (Some(theirs), Some(ours)) => theirs.canonicalize().map_or(theirs == ours, |t| t == ours),
+        _ => true,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -401,7 +403,7 @@ pub struct ServiceStatus {
 /// Read current status without changing anything ("default to maintain existing
 /// configuration", plan §14).
 pub fn status(paths: &ServicePaths) -> ServiceStatus {
-    let pid = read_pid(&paths.pid_file).filter(|&p| pid_alive(p));
+    let pid = daemon_pid(paths);
     let enabled = std::fs::read_to_string(&paths.startup_file)
         .map(|c| has_section(&c, SERVICE_NAME))
         .unwrap_or(false);
@@ -483,7 +485,18 @@ pub fn apply_setup_action(paths: &ServicePaths, action: SetupAction) -> Result<S
 
 /// True if the daemon process is currently alive.
 pub fn is_running(paths: &ServicePaths) -> bool {
-    read_pid(&paths.pid_file).is_some_and(pid_alive)
+    daemon_pid(paths).is_some()
+}
+
+/// The running daemon's PID. A PID file naming a live process that isn't this rb-cli (the
+/// PID reused after a crash, or a planted file in /tmp) is stale and removed (RMT-021).
+fn daemon_pid(paths: &ServicePaths) -> Option<i32> {
+    let pid = read_pid(&paths.pid_file).filter(|&p| pid_alive(p))?;
+    if pid_runs_this_binary(pid) {
+        return Some(pid);
+    }
+    let _ = std::fs::remove_file(&paths.pid_file);
+    None
 }
 
 /// Spawn `rb-cli serve` detached and record its PID. Errors if already running.
@@ -505,17 +518,11 @@ pub fn start(paths: &ServicePaths) -> Result<()> {
 /// Stop the running daemon (SIGTERM) and clear the PID file. Errors if it isn't
 /// running.
 pub fn stop(paths: &ServicePaths) -> Result<()> {
-    let Some(pid) = read_pid(&paths.pid_file).filter(|&p| pid_alive(p)) else {
+    // The PID file is in a world-writable /tmp: only this rb-cli's process is signalled (RMT-021).
+    let Some(pid) = daemon_pid(paths) else {
         let _ = std::fs::remove_file(&paths.pid_file);
         bail!("{SERVICE_NAME} is not running");
     };
-    // The PID file is in a world-writable /tmp, so it is checked before anything is signalled (RMT-021).
-    if !pid_runs_this_binary(pid) {
-        bail!(
-            "{} names process {pid}, which is not this rb-cli; not stopping it",
-            paths.pid_file.display()
-        );
-    }
     signal_term(pid)?;
     let _ = std::fs::remove_file(&paths.pid_file);
     Ok(())

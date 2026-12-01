@@ -50,26 +50,11 @@ struct BlockHandle {
     writable: bool,
     /// A device target's unmount claim and volume locks, held as long as the handle (RMT-011).
     _locks: Option<crate::os::DeviceWriteHandle>,
-    /// A writable handle's hold on its target, so no other connection writes it (RMT-013).
-    _claim: Option<NameClaim>,
 }
 
-/// Images and devices a connection holds open for writing right now.
-static WRITE_TARGETS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Open handles and sessions one connection may hold at once (RMT-016).
-const MAX_OPEN_PER_CONNECTION: usize = 64;
-
-/// Claim `target` for one writer daemon-wide, keyed on its real path so two spellings agree.
-fn claim_write_target(target: &Path) -> Result<NameClaim> {
-    let key = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-    NameClaim::take(&WRITE_TARGETS, key.to_string_lossy().into_owned()).ok_or_else(|| {
-        anyhow::anyhow!(
-            "{} is open for writing by another connection",
-            target.display()
-        )
-    })
-}
+/// Open handles and sessions one connection may hold at once (RMT-016); generous, as a
+/// client's skipped closes (a busy shared connection at drop) count until it disconnects.
+const MAX_OPEN_PER_CONNECTION: usize = 1024;
 
 /// Daemon configuration (from the `serve` verb).
 pub struct ServeConfig {
@@ -366,33 +351,6 @@ fn staging_path_for(staging_dir: Option<&Path>, name: &str) -> PathBuf {
     base.join(format!("rb-cbk-{name}"))
 }
 
-/// The `.cbk` names a PUT is receiving into right now.
-static PUTS_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// A name held in a daemon-wide set while its guard lives; `None` when another holds it.
-struct NameClaim {
-    set: &'static std::sync::Mutex<Vec<String>>,
-    name: String,
-}
-
-impl NameClaim {
-    fn take(set: &'static std::sync::Mutex<Vec<String>>, name: String) -> Option<NameClaim> {
-        let mut held = set.lock().unwrap_or_else(|e| e.into_inner());
-        if held.contains(&name) {
-            return None;
-        }
-        held.push(name.clone());
-        Some(NameClaim { set, name })
-    }
-}
-
-impl Drop for NameClaim {
-    fn drop(&mut self) {
-        let mut held = self.set.lock().unwrap_or_else(|e| e.into_inner());
-        held.retain(|n| n != &self.name);
-    }
-}
-
 /// Open a staging member for append, first truncating to `committed_bytes` — so
 /// a half-written trailing chunk from a crash (bytes fsynced but the journal not
 /// yet updated) is discarded and the client re-sends it. Returns the file seeked
@@ -432,9 +390,6 @@ fn receive_put(
 ) -> Result<()> {
     let dest = cbk_dest_path(root, &hdr.name)?;
     let staging = staging_path_for(staging_dir, &hdr.name);
-    // One PUT per name at a time: two would append into one staging dir (RMT-012).
-    let _put = NameClaim::take(&PUTS_RUNNING, dest.to_string_lossy().into_owned())
-        .ok_or_else(|| anyhow::anyhow!("a PUT of {:?} is already running", hdr.name))?;
 
     // Incremental whole-disk skip (Phase 7h, §5b): an opt-in client (`/INCREMENTAL`)
     // whose §4 fingerprint equals the prior completed backup's is unchanged — tell
@@ -1289,7 +1244,6 @@ fn handle_conn(
                             size,
                             writable: false,
                             _locks: None,
-                            _claim: None,
                         },
                     );
                     write_control(&mut writer, &Response::BlockOpened { handle, size })?;
@@ -1302,11 +1256,9 @@ fn handle_conn(
                 }
             }
 
-            Request::OpenBlockRw { path } => match claim_write_target(&root.join(&path))
-                .and_then(|claim| open_block_rw(root, &path).map(|(f, n)| (f, n, claim)))
-            {
+            Request::OpenBlockRw { path } => match open_block_rw(root, &path) {
                 Err(e) => reply_err(&mut writer, format!("{e:#}"))?,
-                Ok((file, size, claim)) => {
+                Ok((file, size)) => {
                     let handle = next_handle;
                     next_handle += 1;
                     block_handles.insert(
@@ -1316,7 +1268,6 @@ fn handle_conn(
                             size,
                             writable: true,
                             _locks: None,
-                            _claim: Some(claim),
                         },
                     );
                     write_control(&mut writer, &Response::BlockOpened { handle, size })?;
@@ -1345,7 +1296,6 @@ fn handle_conn(
                             size,
                             writable: false,
                             _locks: None,
-                            _claim: None,
                         },
                     );
                     write_control(&mut writer, &Response::BlockOpened { handle, size })?;
@@ -1441,16 +1391,9 @@ fn handle_conn(
                 is_device,
                 size,
                 force,
-            } => match claim_write_target(&match is_device {
-                true => PathBuf::from(&path),
-                false => root.join(&path),
-            })
-            .and_then(|claim| {
-                open_write_target(root, &path, is_device, size, force)
-                    .map(|(f, n, locks)| (f, n, locks, claim))
-            }) {
+            } => match open_write_target(root, &path, is_device, size, force) {
                 Err(e) => reply_err(&mut writer, format!("{e:#}"))?,
-                Ok((file, actual_size, locks, claim)) => {
+                Ok((file, actual_size, locks)) => {
                     let handle = next_handle;
                     next_handle += 1;
                     block_handles.insert(
@@ -1460,7 +1403,6 @@ fn handle_conn(
                             size: actual_size,
                             writable: true,
                             _locks: locks,
-                            _claim: Some(claim),
                         },
                     );
                     write_control(
