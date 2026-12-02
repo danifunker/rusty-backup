@@ -198,7 +198,7 @@ clone / defrag / journal modules. A regression run for 0.1.11 is still owed.
 
 | ID | Sev | Verdict | Where | Finding | Status |
 |---|---|---|---|---|---|
-| SQ-001 | S3 | confirmed | [squashfs_edit.rs:1](../../crates/fs-squashfs/src/squashfs_edit.rs#L1) | The editor holds the whole decompressed image in RAM (`FileContent::Bytes`) and rebuilds it into a buffer, against the streaming rule. The module doc calls lazy streaming "the follow-up"; it has no tracking entry. Peak memory is the decompressed image size. | deferred (needs a lazy FileContent that reuses unchanged blocks; a redesign of the editor) |
+| SQ-001 | S3 | confirmed | [squashfs_edit.rs:1](../../crates/fs-squashfs/src/squashfs_edit.rs#L1) | The editor holds the whole decompressed image in RAM (`FileContent::Bytes`) and rebuilds it into a buffer, against the streaming rule. The module doc calls lazy streaming "the follow-up"; it has no tracking entry. Peak memory is the decompressed image size. | fixed in fs-squashfs 0.3.0: unchanged files are `FileContent::Source` references read block by block during the rebuild, added files over 1 MiB spool to a temp file, and the rebuild goes to a temp file; editing a 200 MB image peaks at 8 MB instead of 432 MB, with identical content |
 
 ## src/fs
 
