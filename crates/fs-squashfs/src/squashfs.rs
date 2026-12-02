@@ -377,6 +377,8 @@ pub struct SquashfsFilesystem<R: Read + Seek> {
     /// The last few decompressed data or fragment blocks, by start and size field (a sparse block
     /// has size 0 and shares its start with the next block), for positioned reads.
     block_cache: Vec<((u64, u32), Vec<u8>)>,
+    /// The file positioned reads last used: its reference, inode and each block's start.
+    last_file: Option<(u64, Inode, Vec<u64>)>,
 }
 
 impl<R: Read + Seek> SquashfsFilesystem<R> {
@@ -399,6 +401,7 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
             xattr_table_start: 0,
             xattr_ids: Vec::new(),
             block_cache: Vec::new(),
+            last_file: None,
         };
         fs.load_fragment_table()?;
         fs.load_id_table()?;
@@ -432,6 +435,33 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
     /// can read the tree, then reclaim the handle to write the rebuild back.
     pub fn into_inner(self) -> R {
         self.reader
+    }
+
+    /// The underlying handle, for a caller that rewrites the image and then [`Self::refresh`]es.
+    pub fn inner_mut(&mut self) -> &mut R {
+        &mut self.reader
+    }
+
+    /// Re-read the superblock and tables after the image under this reader was rewritten.
+    pub fn refresh(&mut self) -> Result<(), FilesystemError> {
+        let mut buf = [0u8; SUPERBLOCK_SIZE];
+        self.reader
+            .seek(SeekFrom::Start(self.offset))
+            .map_err(FilesystemError::Io)?;
+        self.reader
+            .read_exact(&mut buf)
+            .map_err(FilesystemError::Io)?;
+        self.sb = Superblock::parse(&buf)?;
+        self.metadata_cache.clear();
+        self.block_cache.clear();
+        self.last_file = None;
+        self.fragments.clear();
+        self.ids.clear();
+        self.xattr_table_start = 0;
+        self.xattr_ids.clear();
+        self.load_fragment_table()?;
+        self.load_id_table()?;
+        self.load_xattr_table()
     }
 
     /// Does `reader` hold a SquashFS image at `offset`?
@@ -1058,18 +1088,18 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
         &self.reader
     }
 
-    /// A data or fragment block through the small cache that positioned reads use.
-    fn cached_block(&mut self, start: u64, size_field: u32) -> Result<Vec<u8>, FilesystemError> {
+    /// The cache slot holding a data or fragment block, reading it on a miss.
+    fn cached_block(&mut self, start: u64, size_field: u32) -> Result<usize, FilesystemError> {
         let key = (start, size_field);
-        if let Some((_, b)) = self.block_cache.iter().find(|(k, _)| *k == key) {
-            return Ok(b.clone());
+        if let Some(i) = self.block_cache.iter().position(|(k, _)| *k == key) {
+            return Ok(i);
         }
         let block = self.read_data_block(start, size_field)?;
         if self.block_cache.len() >= 4 {
             self.block_cache.remove(0);
         }
-        self.block_cache.push((key, block.clone()));
-        Ok(block)
+        self.block_cache.push((key, block));
+        Ok(self.block_cache.len() - 1)
     }
 
     /// Read up to `buf.len()` bytes of the regular file at inode `reference` from `offset`,
@@ -1080,51 +1110,64 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
         offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, FilesystemError> {
-        let inode = self.read_inode(reference)?;
-        if !matches!(inode.kind, INODE_FILE | INODE_EXT_FILE) {
-            return Err(FilesystemError::InvalidData(
-                "squashfs: not a regular file".into(),
-            ));
+        // Sequential reads of one file reuse its inode and block offsets.
+        if self.last_file.as_ref().map(|(r, _, _)| *r) != Some(reference) {
+            let inode = self.read_inode(reference)?;
+            if !matches!(inode.kind, INODE_FILE | INODE_EXT_FILE) {
+                return Err(FilesystemError::InvalidData(
+                    "squashfs: not a regular file".into(),
+                ));
+            }
+            let mut starts = Vec::with_capacity(inode.block_sizes.len());
+            let mut pos = inode.file_start;
+            for f in &inode.block_sizes {
+                starts.push(pos);
+                pos += (f & 0x00FF_FFFF) as u64;
+            }
+            self.last_file = Some((reference, inode, starts));
         }
-        if offset >= inode.file_size || buf.is_empty() {
+        let (size, bs) = {
+            let (_, inode, _) = self.last_file.as_ref().expect("set above");
+            (inode.file_size, self.sb.block_size as u64)
+        };
+        if offset >= size || buf.is_empty() {
             return Ok(0);
         }
-        let bs = self.sb.block_size as u64;
         let index = (offset / bs) as usize;
-        let (block, within) = match inode.block_sizes.get(index) {
-            Some(&size_field) => {
-                let start = inode.file_start
-                    + inode.block_sizes[..index]
-                        .iter()
-                        .map(|f| (f & 0x00FF_FFFF) as u64)
-                        .sum::<u64>();
-                (
-                    self.cached_block(start, size_field)?,
-                    (offset % bs) as usize,
-                )
-            }
-            // Past the whole blocks: the tail, packed into a fragment.
-            None => {
-                let frag = self
-                    .fragments
-                    .get(inode.fragment_index as usize)
-                    .copied()
-                    .ok_or_else(|| {
-                        FilesystemError::InvalidData(format!(
-                            "squashfs: fragment {} out of range",
-                            inode.fragment_index
-                        ))
-                    })?;
-                let tail_from = inode.block_sizes.len() as u64 * bs;
-                let within = inode.fragment_offset as usize + (offset - tail_from) as usize;
-                (self.cached_block(frag.start, frag.size)?, within)
+        let (start, field, within) = {
+            let (_, inode, starts) = self.last_file.as_ref().expect("set above");
+            match inode.block_sizes.get(index) {
+                Some(&f) => (starts[index], f, (offset % bs) as usize),
+                // Past the whole blocks: the tail, packed into a fragment.
+                None => {
+                    let frag = self
+                        .fragments
+                        .get(inode.fragment_index as usize)
+                        .copied()
+                        .ok_or_else(|| {
+                            FilesystemError::InvalidData(format!(
+                                "squashfs: fragment {} out of range",
+                                inode.fragment_index
+                            ))
+                        })?;
+                    let tail_from = inode.block_sizes.len() as u64 * bs;
+                    let within = inode.fragment_offset as usize + (offset - tail_from) as usize;
+                    (frag.start, frag.size, within)
+                }
             }
         };
-        let left_in_file = (inode.file_size - offset) as usize;
+        let slot = self.cached_block(start, field)?;
+        let block = &self.block_cache[slot].1;
+        // A malformed inode can point past its block; that is an error, not a panic.
+        if within >= block.len() {
+            return Err(FilesystemError::InvalidData(
+                "squashfs: file data lies past the end of its block".into(),
+            ));
+        }
         let n = buf
             .len()
-            .min(left_in_file)
-            .min(block.len().saturating_sub(within));
+            .min((size - offset) as usize)
+            .min(block.len() - within);
         buf[..n].copy_from_slice(&block[within..within + n]);
         Ok(n)
     }

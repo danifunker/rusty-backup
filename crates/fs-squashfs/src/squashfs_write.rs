@@ -142,10 +142,11 @@ impl std::io::Read for SourceReader {
         if want == 0 {
             return Ok(0);
         }
+        // A reader that panicked holding the lock left nothing half-done that matters here.
         let mut source = self
             .source
             .lock()
-            .map_err(|_| disk_core::io_other("squashfs: the source image lock was poisoned"))?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let n = source
             .read_at(self.reference, self.pos, &mut buf[..want])
             .map_err(|e| disk_core::io_other(e.to_string()))?;

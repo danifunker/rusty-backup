@@ -258,14 +258,17 @@ pub struct SquashfsEditor<RW: Read + Write + Seek> {
     spool: Vec<tempfile::TempPath>,
     /// A rebuilt image whose rename failed; the tree reads from it so no edit is lost.
     spare: Option<tempfile::NamedTempFile>,
+    /// Why the editor stopped: a commit left the tree unable to follow the image, so every
+    /// later edit or save is refused rather than writing a stale or empty tree.
+    broken: Option<String>,
 }
 
 /// Added content above this size is spooled to a temp file rather than held in RAM.
 const SPOOL_MIN: u64 = 1024 * 1024;
 
-/// A lock error as a filesystem error.
-fn poisoned<T>(_: T) -> FilesystemError {
-    FilesystemError::Io(disk_core::io_other("squashfs: the image lock was poisoned"))
+/// Lock `m`, taking the value even when an earlier reader panicked holding it.
+fn lock<T: ?Sized>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Read `fs`'s tree with every regular file a lazy reference into `fs`.
@@ -273,7 +276,7 @@ fn load_tree<F: Read + Seek + Send + 'static>(
     fs: &std::sync::Arc<std::sync::Mutex<SquashfsFilesystem<F>>>,
 ) -> Result<BuildNode, FilesystemError> {
     let source: SharedSource = fs.clone();
-    let mut guard = fs.lock().map_err(poisoned)?;
+    let mut guard = lock(fs);
     guard.read_build_tree_lazy(&source)
 }
 
@@ -377,6 +380,7 @@ impl<RW: Read + Write + Seek + Send + 'static> SquashfsEditor<RW> {
             written_len: source_len,
             spool: Vec::new(),
             spare: None,
+            broken: None,
         })
     }
 
@@ -404,7 +408,11 @@ impl<RW: Read + Write + Seek + Send + 'static> SquashfsEditor<RW> {
         // The tree's file references hold the image too; let them go first.
         self.root = empty_root();
         let fs = std::sync::Arc::try_unwrap(self.backing.take()?).ok()?;
-        Some(fs.into_inner().ok()?.into_inner())
+        Some(
+            fs.into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .into_inner(),
+        )
     }
 
     /// The size the image occupied when it was opened — the anchor `--grow N`
@@ -436,25 +444,40 @@ impl<RW: Read + Write + Seek + Send + 'static> SquashfsEditor<RW> {
         }
         self.root = empty_root();
         self.backing = None;
-        let spare = self.spare.take();
-        let (from, result) = match image.persist(path) {
-            Ok(_) => (path.to_path_buf(), Ok(())),
+        let old_spare = self.spare.take();
+        let persisted = image.persist(path);
+        drop(old_spare);
+        match persisted {
+            Ok(_) => {
+                if let Err(e) = self.reload_from_path(path) {
+                    return Err(self.stop(format!(
+                        "the image was saved, but could not be reopened to keep editing ({e})"
+                    )));
+                }
+                self.spool.clear();
+                Ok(())
+            }
             Err(e) => {
-                let kept = e.file;
-                let from = kept.path().to_path_buf();
-                self.spare = Some(kept);
-                let err = FilesystemError::Io(disk_core::io_other(format!(
+                let why = format!(
                     "replacing {} with the rebuilt image: {}",
                     path.display(),
                     e.error
-                )));
-                (from, Err(err))
+                );
+                let kept = e.file;
+                let kept_path = kept.path().to_path_buf();
+                if let Err(re) = self.reload_from_path(&kept_path) {
+                    // Keep the rebuilt image on disk: it is the only copy of the edits.
+                    let _ = kept.keep();
+                    return Err(self.stop(format!(
+                        "{why}; the rebuilt image is kept at {} but could not be reopened ({re})",
+                        kept_path.display()
+                    )));
+                }
+                self.spare = Some(kept);
+                self.spool.clear();
+                Err(FilesystemError::Io(disk_core::io_other(why)))
             }
-        };
-        drop(spare);
-        self.reload_from_path(&from)?;
-        self.spool.clear();
-        result
+        }
     }
 
     /// Reload the tree from the image file at `path`, offset 0.
@@ -465,53 +488,79 @@ impl<RW: Read + Write + Seek + Send + 'static> SquashfsEditor<RW> {
         Ok(())
     }
 
-    /// Commit by overwriting at `offset`: a partition, a container temp or an in-memory handle,
-    /// none of which can be swapped out from under its surroundings.
-    ///
-    /// Bytes a smaller rebuild no longer covers are zeroed: a reader stops at `bytes_used`, but
-    /// the remains of the old image would be carried into a backup and could pass for live data.
+    /// Mark the editor unusable with `why`, and return it as the error to report.
+    fn stop(&mut self, why: String) -> FilesystemError {
+        self.root = empty_root();
+        self.broken = Some(why.clone());
+        FilesystemError::Io(disk_core::io_other(format!("squashfs: {why}")))
+    }
+
+    /// Refuse when an earlier commit left the editor unable to follow its image.
+    fn check_usable(&self) -> Result<(), FilesystemError> {
+        match &self.broken {
+            Some(why) => Err(FilesystemError::Unsupported(format!(
+                "squashfs: this editor stopped after an earlier save ({why}); reopen the image"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Commit by overwriting at `offset`, through the handle the tree reads from; see
+    /// "Committing" in the module docs.
     fn commit_in_place(
         &mut self,
         mut image: tempfile::NamedTempFile,
     ) -> Result<(), FilesystemError> {
-        let released = || {
+        let backing = self.backing.clone().ok_or_else(|| {
             FilesystemError::Io(disk_core::io_other(
                 "squashfs: the backing handle was released by a replacement commit",
             ))
-        };
-        let backing = self.backing.take().ok_or_else(released)?;
-        // The tree's file references hold the image; it is about to be overwritten.
-        self.root = empty_root();
-        let fs = std::sync::Arc::try_unwrap(backing)
-            .map_err(|_| {
-                FilesystemError::Io(disk_core::io_other("squashfs: the image is still in use"))
-            })?
-            .into_inner()
-            .map_err(poisoned)?;
-        let mut rw = fs.into_inner();
-
-        let file = image.as_file_mut();
-        file.seek(SeekFrom::Start(0)).map_err(FilesystemError::Io)?;
-        rw.seek(SeekFrom::Start(self.offset))
-            .map_err(FilesystemError::Io)?;
-        let written = std::io::copy(file, &mut rw).map_err(FilesystemError::Io)?;
+        })?;
         let reach = self.written_len.max(self.source_len);
-        if written < reach {
-            let mut remaining = reach - written;
-            let zeros = vec![0u8; 64 * 1024];
-            while remaining > 0 {
-                let n = remaining.min(zeros.len() as u64) as usize;
-                rw.write_all(&zeros[..n]).map_err(FilesystemError::Io)?;
-                remaining -= n as u64;
+        let offset = self.offset;
+        let written = {
+            let mut fs = lock(&backing);
+            let rw = fs.inner_mut();
+            let copied = (|| -> std::io::Result<u64> {
+                let file = image.as_file_mut();
+                file.seek(SeekFrom::Start(0))?;
+                rw.seek(SeekFrom::Start(offset))?;
+                let written = std::io::copy(file, rw)?;
+                let mut remaining = reach.saturating_sub(written);
+                let zeros = vec![0u8; 64 * 1024];
+                while remaining > 0 {
+                    let n = remaining.min(zeros.len() as u64) as usize;
+                    rw.write_all(&zeros[..n])?;
+                    remaining -= n as u64;
+                }
+                rw.flush()?;
+                Ok(written)
+            })();
+            match copied
+                .map_err(FilesystemError::Io)
+                .and_then(|w| fs.refresh().map(|_| w))
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    drop(fs);
+                    // The image may be half overwritten; the rebuilt one is the only good copy.
+                    let kept = image.into_temp_path().keep().ok();
+                    let at = kept
+                        .map(|p| format!("; the rebuilt image is kept at {}", p.display()))
+                        .unwrap_or_default();
+                    return Err(self.stop(format!("writing the rebuilt image failed ({e}){at}")));
+                }
+            }
+        };
+        self.written_len = written;
+        match load_tree(&backing) {
+            Ok(root) => self.root = root,
+            Err(e) => {
+                return Err(self.stop(format!(
+                    "the image was saved, but could not be reread to keep editing ({e})"
+                )))
             }
         }
-        rw.flush().map_err(FilesystemError::Io)?;
-        self.written_len = written;
-
-        let fs = SquashfsFilesystem::open(rw, self.offset)?;
-        let backing = std::sync::Arc::new(std::sync::Mutex::new(fs));
-        self.root = load_tree(&backing)?;
-        self.backing = Some(backing);
         self.spool.clear();
         Ok(())
     }
@@ -821,6 +870,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
         data_len: u64,
         options: &CreateFileOptions,
     ) -> Result<FileEntry, FilesystemError> {
+        self.check_usable()?;
         Self::check_name(name)?;
         // Resolve POSIX attributes through the shared policy. A create over an
         // existing name would have deleted the old entry first (the put flow
@@ -880,6 +930,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
         name: &str,
         options: &CreateDirectoryOptions,
     ) -> Result<FileEntry, FilesystemError> {
+        self.check_usable()?;
         Self::check_name(name)?;
         let parent_entry = self
             .node_at(&parent.path)
@@ -923,6 +974,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
         parent: &FileEntry,
         entry: &FileEntry,
     ) -> Result<(), FilesystemError> {
+        self.check_usable()?;
         let children = self.children_at_mut(&parent.path)?;
         let idx = children
             .iter()
@@ -946,6 +998,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
         entry: &FileEntry,
         new_name: &str,
     ) -> Result<(), FilesystemError> {
+        self.check_usable()?;
         Self::check_name(new_name)?;
         let children = self.children_at_mut(&parent.path)?;
         if children.iter().any(|c| c.name == new_name) {
@@ -973,6 +1026,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
         target: &str,
         options: &CreateFileOptions,
     ) -> Result<FileEntry, FilesystemError> {
+        self.check_usable()?;
         Self::check_name(name)?;
         let uid = options.uid.unwrap_or(0);
         let gid = options.gid.unwrap_or(0);
@@ -1002,11 +1056,13 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
     }
 
     fn set_permissions(&mut self, entry: &FileEntry, mode: u32) -> Result<(), FilesystemError> {
+        self.check_usable()?;
         self.node_at_mut(&entry.path)?.mode = (mode & 0o7777) as u16;
         Ok(())
     }
 
     fn set_owner(&mut self, entry: &FileEntry, uid: u32, gid: u32) -> Result<(), FilesystemError> {
+        self.check_usable()?;
         let node = self.node_at_mut(&entry.path)?;
         node.uid = uid;
         node.gid = gid;
@@ -1019,6 +1075,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
         name: &str,
         value: &[u8],
     ) -> Result<(), FilesystemError> {
+        self.check_usable()?;
         if !disk_core::xattr::has_valid_namespace(name) {
             return Err(FilesystemError::InvalidData(format!(
                 "xattr {name:?} has no representable namespace prefix \
@@ -1040,6 +1097,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
     }
 
     fn remove_xattr(&mut self, entry: &FileEntry, name: &str) -> Result<(), FilesystemError> {
+        self.check_usable()?;
         // Removing an absent attribute is a no-op, not an error.
         self.node_at_mut(&entry.path)?
             .xattrs
@@ -1048,6 +1106,7 @@ impl<RW: Read + Write + Seek + Send + 'static> EditableFilesystem for SquashfsEd
     }
 
     fn sync_metadata(&mut self) -> Result<(), FilesystemError> {
+        self.check_usable()?;
         // Rebuild into a temp first, beside the original when it will be renamed over it.
         let mut image = match &self.backing_file {
             Some(path) => {
@@ -1247,6 +1306,93 @@ mod tests {
         // Nothing but the image is left beside it: no temp survives a good save.
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(left.len(), 1);
+    }
+
+    /// A handle whose writes start failing once `fail` is set, for a disk that dies mid-save.
+    struct FailingDisk {
+        inner: Cursor<Vec<u8>>,
+        fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Read for FailingDisk {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+
+    impl Write for FailingDisk {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(disk_core::io_other("the disk went away"));
+            }
+            self.inner.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for FailingDisk {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    /// A save that fails while overwriting stops the editor and keeps the rebuilt image,
+    /// instead of leaving an empty tree a later save would write out.
+    #[test]
+    fn a_failed_in_place_save_stops_the_editor_and_keeps_the_rebuild() {
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let disk = FailingDisk {
+            inner: Cursor::new(starter_image()),
+            fail: fail.clone(),
+        };
+        let mut ed = SquashfsEditor::open(disk, 0).expect("open");
+        let root = ed.root().unwrap();
+        ed.create_file(
+            &root,
+            "added",
+            &mut &b"x"[..],
+            1,
+            &CreateFileOptions::default(),
+        )
+        .expect("create");
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = ed.sync_metadata().expect_err("the disk failed").to_string();
+        let kept = err
+            .split("kept at ")
+            .nth(1)
+            .map(|p| std::path::PathBuf::from(p.trim_end_matches(')').trim()))
+            .expect("the error names the kept image");
+        assert!(kept.exists(), "{err}");
+        let _ = std::fs::remove_file(&kept);
+        let root = ed.root().unwrap();
+        let again = ed.create_file(
+            &root,
+            "more",
+            &mut &b"y"[..],
+            1,
+            &CreateFileOptions::default(),
+        );
+        assert!(again.is_err(), "a stopped editor refuses edits");
+        assert!(ed.sync_metadata().is_err(), "and saves");
+    }
+
+    /// An unchanged file spanning several blocks and a fragment tail reads back exactly.
+    #[test]
+    fn a_multi_block_file_reads_back_through_the_lazy_tree() {
+        let body: Vec<u8> = (0..(3 * 131_072 + 777))
+            .map(|i| (i * 31 % 253) as u8)
+            .collect();
+        let tree = BuildNode::dir("", 0o755, vec![BuildNode::file("big", 0o644, body.clone())]);
+        let mut cur = Cursor::new(Vec::new());
+        write_squashfs(&mut cur, &tree, &BuildOptions::default()).expect("build");
+        let mut ed = open_editor(cur.into_inner());
+        let fe = FileEntry::new_file(String::new(), "/big".into(), 0, 0);
+        let mut got = Vec::new();
+        ed.write_file_to(&fe, &mut got).expect("stream");
+        assert_eq!(got, body);
+        assert_eq!(ed.read_file(&fe, 1000).unwrap(), body[..1000].to_vec());
     }
 
     /// A hard-linked file, loaded into the editor as shared content, reads and streams.
