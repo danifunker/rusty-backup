@@ -135,7 +135,14 @@ pub fn detect_mac_archive(bytes: &[u8]) -> Option<MacArchiveKind> {
 pub(crate) fn detect_mac_archive_decoded(
     bytes: &[u8],
 ) -> Option<(MacArchiveKind, Option<binhex::BinHexFile>)> {
-    // BinHex first. The banner is text so a quick header peek would
+    // MAR and MacZip carry strong magic at offset 0, and `extract::open` routes them first too.
+    if super::mar::is_mar(bytes) {
+        return Some((MacArchiveKind::Mar, None));
+    }
+    if super::maczip::is_maczip(bytes) {
+        return Some((MacArchiveKind::MacZip, None));
+    }
+    // Then BinHex. The banner is text so a quick header peek would
     // suffice as a gate, but parse_binhex already searches for it
     // with bounded work; calling it directly keeps one code path.
     if let Ok(bh) = binhex::parse_binhex(bytes) {

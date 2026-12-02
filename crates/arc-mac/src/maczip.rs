@@ -620,9 +620,6 @@ fn empty_fork() -> ForkInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::data::ArchiveData;
-    use crate::stuffit::decompress_fork;
 
     /// Build a one-entry ZIP (stored) with an optional Mac3 extra field on both
     /// headers, used to exercise the parser without the `zip` crate's writer.

@@ -127,7 +127,7 @@ pub fn is_mar(data: &[u8]) -> bool {
 /// Parse a MAR archive in `data`. Forks are stored [`ForkCodec::Mar`] references into `data`,
 /// each checked against its MAR CRC-32 when read (ARC-010).
 pub fn parse(data: &ArchiveData) -> Result<StuffItArchive> {
-    let head = data.bytes_at(0, (data.len() as usize).min(HEADER_LEN))?;
+    let head = data.bytes_at(0, data.len().min(HEADER_LEN as u64) as usize)?;
     if !is_mar_header(&head) {
         if head.len() >= 2 && head[..2] == LZW_MAGIC {
             bail!(
@@ -438,9 +438,7 @@ fn put_u32(buf: &mut [u8], i: usize, v: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[allow(unused_imports)]
-    use crate::data::ArchiveData;
-    use crate::stuffit::{decompress_fork, StuffItInput};
+    use crate::stuffit::StuffItInput;
 
     fn file_node(
         name: &str,
