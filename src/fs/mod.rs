@@ -641,6 +641,24 @@ fn fs_display_name(detected: &str) -> &'static str {
         "mfs" => "MFS",
         "minix" => "Minix",
         "adfs" => "ADFS",
+        "acorndfs" => "Acorn DFS",
+        "andos" => "ANDOS",
+        "applesdos33" => "Apple DOS 3.3",
+        "ataridos" => "Atari DOS",
+        "bfs" => "BFS (BeOS)",
+        "cbmdos" => "CBM DOS",
+        "dragondos" => "DragonDOS",
+        "ofs" => "BeOS OFS",
+        "oric_jasmin" => "Oric Jasmin",
+        "os9" => "OS-9 RBF",
+        "qdos_mdv" => "QDOS microdrive",
+        "qnx2" => "QNX 2",
+        "qnx4" => "QNX 4",
+        "qnx6" => "QNX 6",
+        "rsdos" => "RS-DOS",
+        "ti99" => "TI-99/4A",
+        "trdos" => "TR-DOS",
+        "ucsd" => "UCSD p-System",
         _ => "an unsupported filesystem",
     }
 }
@@ -1675,11 +1693,13 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
             s if s.starts_with(part_tables::lvm::LVM_RUNS) => "LVM volume",
             "Apple_HFS" => "HFS",
             "Apple_HFSX" => "HFSX",
+            "Apple_HFS+" => "HFS+",
+            "Apple_PRODOS" | "Apple_ProDOS" => "ProDOS",
             // Apple HFS/HFS+ GPT partition GUID (UDIF DMG / hdiutil disks).
             "48465300-0000-11AA-AA11-00306543ECAC" => "HFS/HFS+",
             // Apple APFS GPT partition GUID.
             "7C3457EF-0000-11AA-AA11-00306543ECAC" => "APFS",
-            "Apple_UNIX_SVR2" => "ext/btrfs/xfs/reiserfs/UFS/JFS",
+            "Apple_UNIX_SVR2" | "Apple_UNIX_SRVR2" => "ext/btrfs/xfs/reiserfs/UFS/JFS",
             // Mac OS X Server 1.x / Rhapsody, behind a NeXT disk label.
             "Apple_Rhapsody_UFS" => "UFS",
             "Linux" => "ext/btrfs/xfs/reiserfs/UFS/JFS",
@@ -1701,6 +1721,10 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
             "Alto BFS" => "Alto BFS",
             "Be_BFS" => "BFS (BeOS)",
             "human68k" => "Human68k",
+            "adfs" => "ADFS",
+            "acorndfs" => "Acorn DFS",
+            "qdos" | "qxlwin" | "QDOS" => "QDOS",
+            "andos" | "ANDOS" => "ANDOS",
             _ => "unknown",
         };
     }
@@ -1849,8 +1873,12 @@ pub fn is_expensive_minimum(partition_type: u8, partition_type_string: Option<&s
 const EXPENSIVE_MINIMUM_STRINGS: &[&str] = &[
     "Apple_HFS",
     "Apple_HFSX",
+    "Apple_HFS+",
     "Apple_UNIX_SVR2",
+    "Apple_UNIX_SRVR2",
     "Apple_Rhapsody_UFS",
+    "Apple_PRODOS",
+    "Apple_ProDOS",
     "Linux",
     "48465300-0000-11AA-AA11-00306543ECAC",
     "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
@@ -2358,6 +2386,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "ti99" => Ok(Box::new(ti99::Ti99Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "human68k" => Ok(Box::new(human68k::Human68kFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -2921,6 +2953,10 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "ti99" => Ok(Box::new(ti99::Ti99Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "human68k" => Ok(Box::new(human68k::Human68kFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),

@@ -35,6 +35,7 @@
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
+use crate::fs::hfs_clone::is_driver_type;
 use disk_core::filesystem::FilesystemError;
 use part_tables::apm::{Apm, ApmPartitionEntry, DriverInfo};
 
@@ -69,20 +70,6 @@ const DRIVER_STATUS: u32 = 0x7f;
 
 /// `pmPad` is the 376-byte tail (offset 136..512) of a partition-map entry.
 const PMPAD_LEN: usize = 376;
-
-/// Partition-type strings that denote a SCSI/ATA driver partition.
-fn is_driver_type(t: &str) -> bool {
-    matches!(
-        t,
-        "Apple_Driver"
-            | "Apple_Driver43"
-            | "Apple_Driver43_CD"
-            | "Apple_Driver_ATA"
-            | "Apple_Driver_ATAPI"
-            | "Apple_Patches"
-            | "Apple_FWDriver"
-    )
-}
 
 /// A SCSI Manager driver slot, the kind Bless writes; not ATA, ATAPI, Patches or FireWire.
 fn is_scsi_driver_type(t: &str) -> bool {

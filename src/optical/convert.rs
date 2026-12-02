@@ -668,6 +668,7 @@ pub fn chd_to_bincue_multi(
 }
 
 /// Format a frame count as `MM:SS:FF` (75 frames/second).
+#[cfg(feature = "chd")]
 fn msf_string(frames: u32) -> String {
     let m = frames / (75 * 60);
     let s = (frames / 75) % 60;
@@ -675,6 +676,7 @@ fn msf_string(frames: u32) -> String {
     format!("{:02}:{:02}:{:02}", m, s, f)
 }
 
+#[cfg(feature = "chd")]
 #[derive(Debug, Clone)]
 struct ParsedTrack {
     /// Cue mode token, e.g. `MODE1/2352` or `AUDIO`.
@@ -689,6 +691,7 @@ struct ParsedTrack {
     postgap_msf: Option<String>,
 }
 
+#[cfg(feature = "chd")]
 #[derive(Debug, Default)]
 struct ParsedCue {
     tracks: Vec<ParsedTrack>,

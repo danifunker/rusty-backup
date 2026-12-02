@@ -1,9 +1,7 @@
-//! Moved to the `fs-mac` crate; re-exported so `crate::fs::hfs_clone` paths keep working.
+//! App-side APM wrapping for a cloned HFS volume; the clone itself is `fs_mac::hfs_clone`.
 
 #[cfg(feature = "rust173-polyfill")]
 use crate::rust173_compat::IntIsMultipleOf as _;
-#[allow(unused_imports)]
-use fs_mac::hfs_clone::*;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::fs::FilesystemError;
@@ -22,9 +20,8 @@ pub struct EmitReport {
     pub hfs_block_count: u32,
 }
 
-/// APM partition types that should be copied verbatim from the source disk
-/// when wrapping a cloned HFS partition.
-fn is_driver_type(t: &str) -> bool {
+/// APM driver and patch partition types, copied verbatim when wrapping a cloned HFS partition.
+pub(crate) fn is_driver_type(t: &str) -> bool {
     matches!(
         t,
         "Apple_Driver"
@@ -45,7 +42,7 @@ fn is_driver_type(t: &str) -> bool {
 ///
 /// `source_disk` is read-only; only driver partitions and the original HFS
 /// partition's start block are inspected. `hfs_image` is the
-/// already-populated HFS volume (typically produced by [`clone_hfs_volume`]
+/// already-populated HFS volume (typically produced by [`fs_mac::hfs_clone::clone_hfs_volume`]
 /// onto a buffer from `create_blank_hfs`). It is written verbatim at the
 /// new partition's offset and must be a multiple of 512 bytes.
 ///

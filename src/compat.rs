@@ -1,21 +1,6 @@
-//! Thin wrappers over a few std APIs that differ between the modern desktop
-//! toolchain and the Rust 1.73 vintage (macOS 10.7) build.
-//!
-//! Unlike [`rust173_compat`](crate::rust173_compat) (which is compiled *only*
-//! for the vintage build), this module is **always compiled**: both builds call
-//! these helpers. The body of each is `#[cfg]`-split so the **modern build uses
-//! the current, clippy-clean std API** (`io::Error::other`, `iter::repeat_n`)
-//! and only the vintage build falls back to the older form that compiles on
-//! 1.73. This keeps the discouraged forms (which trip default-on lints
-//! `clippy::io_other_error` / `clippy::manual_repeat_n`) out of the desktop
-//! tree entirely, satisfying the repo's zero-warnings policy.
-//!
-//! When macOS 10.7 support is dropped, delete the `rust173-polyfill` feature and
-//! the `#[cfg(feature = "rust173-polyfill")]` arms here; callers can then be
-//! mechanically inlined back to the bare std calls if desired.
-//!
-//! `io_other` and `repeat_n` live in the `disk-core` crate (shared with the
-//! extracted `crates/`); the rest here depends on app-only crates like `zip`.
+//! Small shims the desktop and the Rust 1.73 vintage builds both call: `io_other` and
+//! `repeat_n` re-exported from `disk-core`, a zip entry-name accessor that papers over zip 9
+//! versus zip 2.4, and file helpers. Each `#[cfg]`-splits only where the two toolchains differ.
 
 pub use disk_core::{io_other, repeat_n};
 

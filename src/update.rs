@@ -158,15 +158,15 @@ impl UpdateCheckConfig {
     }
 }
 
+#[cfg(any(feature = "gui", feature = "tui-update"))]
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct GithubRelease {
     tag_name: String,
-    html_url: String,
     #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
+#[cfg(any(feature = "gui", feature = "tui-update"))]
 #[derive(Debug, Deserialize)]
 struct GithubAsset {
     name: String,
@@ -175,7 +175,7 @@ struct GithubAsset {
 
 /// Asset-name arch tag used in the Windows release ZIPs
 /// (`Rusty-Backup-windows-<tag>-<version>.zip`). `x86` = i686, `x64` = x86_64.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), any(feature = "gui", feature = "tui-update")))]
 fn windows_arch_tag() -> &'static str {
     if cfg!(target_arch = "x86") {
         "x86"
