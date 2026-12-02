@@ -1,5 +1,6 @@
 //! TCP keepalive on the daemon's and the client's sockets, so a peer that vanished (a
-//! reboot, a pulled cable, Wi-Fi gone) is noticed in about two minutes instead of never.
+//! reboot, a pulled cable, Wi-Fi gone) is noticed in about two minutes (about ten on a
+//! macOS older than 10.8, which ignores the probe timings) instead of never.
 //!
 //! The protocol has long silent stretches: the daemon applying a big edit sends nothing, and
 //! a server thread waiting for the next request reads nothing. An application timeout
@@ -53,6 +54,13 @@ mod imp {
             set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, idle);
             set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, interval);
             set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPCNT, probes);
+            // Probes pause while data is unacked; this bounds that case too (~15 min otherwise).
+            set(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_USER_TIMEOUT,
+                (idle + interval * probes) * 1000,
+            );
         }
         #[cfg(target_os = "macos")]
         {
@@ -94,10 +102,31 @@ mod imp {
     const TCP_KEEPIDLE: i32 = 3;
     const TCP_KEEPINTVL: i32 = 17;
     const TCP_KEEPCNT: i32 = 16;
+    /// `_WSAIOW(IOC_VENDOR, 4)`: idle and interval in ms, on every Windows since 2000.
+    const SIO_KEEPALIVE_VALS: u32 = 0x9800_0004;
+
+    #[repr(C)]
+    struct TcpKeepalive {
+        onoff: u32,
+        keepalivetime: u32,
+        keepaliveinterval: u32,
+    }
 
     #[link(name = "ws2_32")]
     extern "system" {
         fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn WSAIoctl(
+            s: usize,
+            code: u32,
+            inbuf: *const u8,
+            inlen: u32,
+            outbuf: *mut u8,
+            outlen: u32,
+            returned: *mut u32,
+            overlapped: *mut u8,
+            completion: *const u8,
+        ) -> i32;
     }
 
     fn set(socket: usize, level: i32, name: i32, value: u32) {
@@ -110,6 +139,27 @@ mod imp {
     pub fn enable(stream: &std::net::TcpStream) {
         let s = stream.as_raw_socket() as usize;
         set(s, SOL_SOCKET, SO_KEEPALIVE, 1);
+        // The old interface first, so Windows 7 (the vintage build) gets the timings too.
+        let vals = TcpKeepalive {
+            onoff: 1,
+            keepalivetime: IDLE_SECS * 1000,
+            keepaliveinterval: INTERVAL_SECS * 1000,
+        };
+        let mut returned = 0u32;
+        // SAFETY: the documented in-buffer for SIO_KEEPALIVE_VALS, no out-buffer, not overlapped.
+        unsafe {
+            WSAIoctl(
+                s,
+                SIO_KEEPALIVE_VALS,
+                (&vals as *const TcpKeepalive).cast(),
+                std::mem::size_of::<TcpKeepalive>() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+        }
         set(s, IPPROTO_TCP, TCP_KEEPIDLE, IDLE_SECS);
         set(s, IPPROTO_TCP, TCP_KEEPINTVL, INTERVAL_SECS);
         set(s, IPPROTO_TCP, TCP_KEEPCNT, PROBES);

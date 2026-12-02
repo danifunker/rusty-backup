@@ -92,10 +92,12 @@ impl Drop for Claim {
 
 /// Hold `target` for writing by `holder`, or say who has it.
 fn claim_write(target: &Path, holder: u64) -> Result<Claim> {
-    Claim::take(format!("write:{}", target.display()), holder).ok_or_else(|| {
+    // The real path when it exists, so `DISK.IMG` and `disk.img` agree on a case-folding host.
+    let real = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    Claim::take(format!("write:{}", real.display()), holder).ok_or_else(|| {
         anyhow!(
-            "{} is open for writing by another connection; a dropped one lets go within about \
-             two minutes",
+            "{} is open for writing by another connection; a dropped one lets go within a few \
+             minutes",
             target.display()
         )
     })
@@ -443,9 +445,11 @@ fn receive_put(
     let staging = staging_path_for(staging_dir, &hdr.name);
     // One PUT per name at a time: two would append into one staging dir (RMT-012).
     let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let _put = Claim::take(format!("put:{}", dest.display()), holder).ok_or_else(|| {
+    // Case-folded: `FOO` and `foo` share a staging dir on a case-insensitive host.
+    let key = format!("put:{}", dest.display()).to_lowercase();
+    let _put = Claim::take(key, holder).ok_or_else(|| {
         anyhow!(
-            "a PUT of {:?} is already running; an interrupted one lets go within about two minutes",
+            "a PUT of {:?} is already running; an interrupted one lets go within a few minutes",
             hdr.name
         )
     })?;
@@ -876,6 +880,10 @@ fn handle_conn(
     writable: bool,
 ) -> Result<()> {
     stream.set_nodelay(true).ok();
+    // A reply blocked this long has a client that stopped reading: end it and free what it held.
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(300)))
+        .ok();
     let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut reader = BufReader::new(stream.try_clone().context("cloning socket")?);
     let mut writer = BufWriter::new(stream);
