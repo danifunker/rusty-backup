@@ -27,6 +27,13 @@
 //! multi-byte fields are little-endian, and the block size (`nx_block_size`,
 //! usually 4096) is *not* assumed to be 512.
 //!
+//! ## Lookups
+//!
+//! Nothing is flattened up front (APF-009). A virtual oid is resolved by descending the object
+//! map. Catalog records are keyed by `(obj_id, kind)` first, so all of one object's records of
+//! one kind sit in a single key range; a lookup descends only the children whose range can hold
+//! that prefix. Tree nodes go through a bounded cache, cleared on a volume switch.
+//!
 //! Reference: Apple's *Apple File System Reference* (the `nx_*` / `apfs_*` /
 //! `j_*` / `btree_node_phys` / `omap_*` struct names used below match it).
 
@@ -790,10 +797,7 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
         Ok(node)
     }
 
-    /// Resolve virtual `oid` through the object map rooted at `tree_root`: its newest mapping.
-    ///
-    /// The omap is keyed by `(oid, xid)`. Each level takes the last entry whose oid is at most
-    /// `oid`; at the leaf the last entry with this oid has the highest xid.
+    /// Resolve virtual `oid` through the omap at `tree_root`: the last `(oid, xid)` entry per level, so the newest.
     fn omap_lookup(&mut self, tree_root: u64, oid: u64) -> Result<Option<u64>, FilesystemError> {
         if let Some(hit) = self.omap_cache.get(&(tree_root, oid)) {
             return Ok(*hit);
@@ -968,10 +972,7 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
         Ok((omap, root))
     }
 
-    /// Every FS-tree record of `kind` for `obj_id`, as owned `(key, value)` pairs in key order.
-    ///
-    /// The catalog is keyed by `(obj_id, kind)` first, so these records sit in one key range.
-    /// The descent follows only the children whose range can hold that prefix (APF-009).
+    /// Every FS-tree record of `kind` for `obj_id`, in key order; see the module docs on lookups.
     fn records(&mut self, obj_id: u64, kind: u8) -> Result<Vec<Record>, FilesystemError> {
         self.records_in(obj_id, kind, kind)
     }
