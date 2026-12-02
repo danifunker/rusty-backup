@@ -50,6 +50,57 @@ struct BlockHandle {
     writable: bool,
     /// A device target's unmount claim and volume locks, held as long as the handle (RMT-011).
     _locks: Option<crate::os::DeviceWriteHandle>,
+    /// A writable handle's hold on its target, so another connection can't write it (RMT-013).
+    _claim: Option<Claim>,
+}
+
+/// Each connection's (and each PUT's) id, for [`Claim`].
+static NEXT_HOLDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Targets held daemon-wide: (key, holder, count). Keepalive drops a vanished peer's
+/// connection, so its holds go with it in about two minutes (RMT-006).
+static CLAIMS: std::sync::Mutex<Vec<(String, u64, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// A hold on one key; the same holder may take it again (a reopen), anyone else is refused.
+struct Claim {
+    key: String,
+}
+
+impl Claim {
+    fn take(key: String, holder: u64) -> Option<Claim> {
+        let mut held = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+        match held.iter_mut().find(|(k, _, _)| *k == key) {
+            Some((_, h, n)) if *h == holder => *n += 1,
+            Some(_) => return None,
+            None => held.push((key.clone(), holder, 1)),
+        }
+        Some(Claim { key })
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut held = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = held.iter().position(|(k, _, _)| *k == self.key) {
+            held[at].2 -= 1;
+            if held[at].2 == 0 {
+                held.remove(at);
+            }
+        }
+    }
+}
+
+/// Hold `target` for writing by `holder`, or say who has it.
+fn claim_write(target: &Path, holder: u64) -> Result<Claim> {
+    // The real path when it exists, so `DISK.IMG` and `disk.img` agree on a case-folding host.
+    let real = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    Claim::take(format!("write:{}", real.display()), holder).ok_or_else(|| {
+        anyhow!(
+            "{} is open for writing by another connection; a dropped one lets go within a few \
+             minutes",
+            target.display()
+        )
+    })
 }
 
 /// Open handles and sessions one connection may hold at once (RMT-016); generous, as a
@@ -153,6 +204,8 @@ pub fn serve_on(
         match conn {
             Ok(stream) => {
                 use std::sync::atomic::Ordering;
+                // A client that vanished is noticed and its thread freed (RMT-006).
+                crate::remote::keepalive::enable(&stream);
                 if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     live.fetch_sub(1, Ordering::SeqCst);
                     eprintln!("rb-cli serve: {MAX_CONNECTIONS} connections open; refusing another");
@@ -390,6 +443,16 @@ fn receive_put(
 ) -> Result<()> {
     let dest = cbk_dest_path(root, &hdr.name)?;
     let staging = staging_path_for(staging_dir, &hdr.name);
+    // One PUT per name at a time: two would append into one staging dir (RMT-012).
+    let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Case-folded: `FOO` and `foo` share a staging dir on a case-insensitive host.
+    let key = format!("put:{}", dest.display()).to_lowercase();
+    let _put = Claim::take(key, holder).ok_or_else(|| {
+        anyhow!(
+            "a PUT of {:?} is already running; an interrupted one lets go within a few minutes",
+            hdr.name
+        )
+    })?;
 
     // Incremental whole-disk skip (Phase 7h, §5b): an opt-in client (`/INCREMENTAL`)
     // whose §4 fingerprint equals the prior completed backup's is unchanged — tell
@@ -817,6 +880,11 @@ fn handle_conn(
     writable: bool,
 ) -> Result<()> {
     stream.set_nodelay(true).ok();
+    // A reply blocked this long has a client that stopped reading: end it and free what it held.
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(300)))
+        .ok();
+    let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut reader = BufReader::new(stream.try_clone().context("cloning socket")?);
     let mut writer = BufWriter::new(stream);
     let mut handles: HashMap<u64, Box<dyn Filesystem>> = HashMap::new();
@@ -1244,6 +1312,7 @@ fn handle_conn(
                             size,
                             writable: false,
                             _locks: None,
+                            _claim: None,
                         },
                     );
                     write_control(&mut writer, &Response::BlockOpened { handle, size })?;
@@ -1256,9 +1325,12 @@ fn handle_conn(
                 }
             }
 
-            Request::OpenBlockRw { path } => match open_block_rw(root, &path) {
+            Request::OpenBlockRw { path } => match sandbox_join(root, &path)
+                .and_then(|full| claim_write(&full, holder))
+                .and_then(|claim| open_block_rw(root, &path).map(|(f, n)| (f, n, claim)))
+            {
                 Err(e) => reply_err(&mut writer, format!("{e:#}"))?,
-                Ok((file, size)) => {
+                Ok((file, size, claim)) => {
                     let handle = next_handle;
                     next_handle += 1;
                     block_handles.insert(
@@ -1268,6 +1340,7 @@ fn handle_conn(
                             size,
                             writable: true,
                             _locks: None,
+                            _claim: Some(claim),
                         },
                     );
                     write_control(&mut writer, &Response::BlockOpened { handle, size })?;
@@ -1296,6 +1369,7 @@ fn handle_conn(
                             size,
                             writable: false,
                             _locks: None,
+                            _claim: None,
                         },
                     );
                     write_control(&mut writer, &Response::BlockOpened { handle, size })?;
@@ -1391,9 +1465,18 @@ fn handle_conn(
                 is_device,
                 size,
                 force,
-            } => match open_write_target(root, &path, is_device, size, force) {
+            } => match match is_device {
+                // A device is opened only by its exact enumerated path, so that is its key.
+                true => Ok(PathBuf::from(&path)),
+                false => sandbox_join_create(root, &path),
+            }
+            .and_then(|target| claim_write(&target, holder))
+            .and_then(|claim| {
+                open_write_target(root, &path, is_device, size, force)
+                    .map(|(f, n, locks)| (f, n, locks, claim))
+            }) {
                 Err(e) => reply_err(&mut writer, format!("{e:#}"))?,
-                Ok((file, actual_size, locks)) => {
+                Ok((file, actual_size, locks, claim)) => {
                     let handle = next_handle;
                     next_handle += 1;
                     block_handles.insert(
@@ -1403,6 +1486,7 @@ fn handle_conn(
                             size: actual_size,
                             writable: true,
                             _locks: locks,
+                            _claim: Some(claim),
                         },
                     );
                     write_control(
