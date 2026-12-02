@@ -631,7 +631,7 @@ Review by a separate agent (with two sub-forks), 2026-11-21, read-only.
 | APF-006 | S2 | confirmed | apfs.rs `parse_kek_blob`; apfs_crypto.rs | PBKDF2 iterations from the keybag unbounded (hour-long hang). | fixed (42f7a075) |
 | APF-007 | S2 | confirmed | apfs.rs `der_children` | DER length add overflows on 32-bit: panic. | fixed (42f7a075) |
 | APF-008 | S2 | plausible | apfs.rs `stream_phys` | XTS tweak from the physical block, not the extent's crypto_id. | wontfix (not reproducible): FileVault volumes filled after encryption and converted in place by `diskutil apfs encryptVolume` both decrypt with the physical-sector tweak; crypto_id never differed |
-| APF-009 | S3 | plausible | apfs.rs `build_catalog` | Whole catalog / omap flattened into HashMaps on first browse. | deferred (needs a lazy B-tree walk in place of the flattened maps; a redesign) |
+| APF-009 | S3 | plausible | apfs.rs `build_catalog` | Whole catalog / omap flattened into HashMaps on first browse. | fixed in fs-apfs 0.3.1: listings and reads descend the object map and catalog B-tree for just the records they need, through a bounded node cache; a 120,000-file volume lists a folder in 26 MB instead of 80 MB, with byte-identical output on every fixture; new deep-catalog fixture |
 | QNX-001 | S2 | confirmed | fs-qnx qnx4.rs `extents` | Self-linked empty extent block loops forever. | fixed (172f817a) |
 | QNX-002 | S2 | confirmed | qnx4.rs `open` | Volume sized to the end of the reader (whole disk for MBR partitions). | fixed (172f817a) |
 | QNX-003 | S2 | confirmed | qnx4.rs `read_data`, qnx6.rs `read_node` | Allocation by on-disk size before reading; endless hole zero-fill. | fixed (172f817a) |

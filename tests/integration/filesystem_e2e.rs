@@ -3707,6 +3707,36 @@ fn apfs_multi_volume_container_browses_every_volume() {
     assert_eq!(dir.path, "/Alpha/dir");
 }
 
+// Fixture: tests/fixtures/test_apfs_deep_catalog.img.zst — a 40 MiB APFS volume "Mid" made with
+// `hdiutil create -fs APFS -srcfolder`: folders d00..d19, each with f0000.txt..f0399.txt whose
+// contents are "<dir>/<file>". 8000 files put the catalog several levels deep (APF-009).
+#[test]
+fn apfs_deep_catalog_lists_and_reads_every_file() {
+    let img = load_fixture("test_apfs_deep_catalog.img.zst");
+    let mut fs = fs_apfs::apfs::ApfsFilesystem::open(Cursor::new(img), 0).unwrap();
+    assert_eq!(fs.volume_label(), Some("Mid"));
+    let root = fs.root().unwrap();
+    let dirs: Vec<_> = fs
+        .list_directory(&root)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.is_directory())
+        .collect();
+    let names: Vec<String> = dirs.iter().map(|e| e.name.clone()).collect();
+    let want: Vec<String> = (0..20).map(|d| format!("d{d:02}")).collect();
+    assert_eq!(names, want);
+    for (d, dir) in dirs.iter().enumerate() {
+        let files = fs.list_directory(dir).unwrap();
+        assert_eq!(files.len(), 400, "{}", dir.path);
+        for (f, file) in files.iter().enumerate() {
+            assert_eq!(file.name, format!("f{f:04}.txt"));
+            let body = fs.read_file(file, 64).unwrap();
+            assert_eq!(body, format!("{d}/{f}").into_bytes(), "{}", file.path);
+            assert_eq!(file.size, body.len() as u64);
+        }
+    }
+}
+
 // Fixture: tests/fixtures/test_apfs.img.zst — a 24 MiB unencrypted APFS
 // container (one volume "RBTEST") captured from macOS. Checksum oracle for the
 // file tree lives in tests/fixtures/apfs/oracle_checksums.txt.
