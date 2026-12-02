@@ -374,6 +374,9 @@ pub struct SquashfsFilesystem<R: Read + Seek> {
     /// (it is small — 16 bytes per *distinct* attribute set, not per inode);
     /// the key/value pairs themselves are read on demand.
     xattr_ids: Vec<XattrIdEntry>,
+    /// The last few decompressed data or fragment blocks, by start and size field (a sparse block
+    /// has size 0 and shares its start with the next block), for positioned reads.
+    block_cache: Vec<((u64, u32), Vec<u8>)>,
 }
 
 impl<R: Read + Seek> SquashfsFilesystem<R> {
@@ -395,6 +398,7 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
             ids: Vec::new(),
             xattr_table_start: 0,
             xattr_ids: Vec::new(),
+            block_cache: Vec::new(),
         };
         fs.load_fragment_table()?;
         fs.load_id_table()?;
@@ -1048,6 +1052,97 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
         Ok(done)
     }
 
+    /// The underlying reader, for tests that inspect what was written.
+    #[cfg(test)]
+    pub(crate) fn inner_ref(&self) -> &R {
+        &self.reader
+    }
+
+    /// A data or fragment block through the small cache that positioned reads use.
+    fn cached_block(&mut self, start: u64, size_field: u32) -> Result<Vec<u8>, FilesystemError> {
+        let key = (start, size_field);
+        if let Some((_, b)) = self.block_cache.iter().find(|(k, _)| *k == key) {
+            return Ok(b.clone());
+        }
+        let block = self.read_data_block(start, size_field)?;
+        if self.block_cache.len() >= 4 {
+            self.block_cache.remove(0);
+        }
+        self.block_cache.push((key, block.clone()));
+        Ok(block)
+    }
+
+    /// Read up to `buf.len()` bytes of the regular file at inode `reference` from `offset`,
+    /// stopping at the end of the block that holds it; 0 at the end of the file.
+    pub fn read_file_at(
+        &mut self,
+        reference: u64,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, FilesystemError> {
+        let inode = self.read_inode(reference)?;
+        if !matches!(inode.kind, INODE_FILE | INODE_EXT_FILE) {
+            return Err(FilesystemError::InvalidData(
+                "squashfs: not a regular file".into(),
+            ));
+        }
+        if offset >= inode.file_size || buf.is_empty() {
+            return Ok(0);
+        }
+        let bs = self.sb.block_size as u64;
+        let index = (offset / bs) as usize;
+        let (block, within) = match inode.block_sizes.get(index) {
+            Some(&size_field) => {
+                let start = inode.file_start
+                    + inode.block_sizes[..index]
+                        .iter()
+                        .map(|f| (f & 0x00FF_FFFF) as u64)
+                        .sum::<u64>();
+                (
+                    self.cached_block(start, size_field)?,
+                    (offset % bs) as usize,
+                )
+            }
+            // Past the whole blocks: the tail, packed into a fragment.
+            None => {
+                let frag = self
+                    .fragments
+                    .get(inode.fragment_index as usize)
+                    .copied()
+                    .ok_or_else(|| {
+                        FilesystemError::InvalidData(format!(
+                            "squashfs: fragment {} out of range",
+                            inode.fragment_index
+                        ))
+                    })?;
+                let tail_from = inode.block_sizes.len() as u64 * bs;
+                let within = inode.fragment_offset as usize + (offset - tail_from) as usize;
+                (self.cached_block(frag.start, frag.size)?, within)
+            }
+        };
+        let left_in_file = (inode.file_size - offset) as usize;
+        let n = buf
+            .len()
+            .min(left_in_file)
+            .min(block.len().saturating_sub(within));
+        buf[..n].copy_from_slice(&block[within..within + n]);
+        Ok(n)
+    }
+
+    /// [`Self::read_build_tree`] with each regular file a `FileContent::Source` read through
+    /// `source` when needed, so no file content is loaded (SQ-001).
+    pub fn read_build_tree_lazy(
+        &mut self,
+        source: &crate::squashfs_write::SharedSource,
+    ) -> Result<crate::squashfs_write::BuildNode, FilesystemError> {
+        let root_ref = self.sb.root_inode_ref;
+        let mut links = HashMap::new();
+        let mut root =
+            self.build_node_with(String::new(), root_ref, 0, &mut links, Some(source))?;
+        root.name = String::new();
+        Ok(root)
+    }
+
     /// Read the entire image into an editable [`BuildNode`] tree — the bridge
     /// from the read side to the rebuild side (`docs/squashfs_edit.md` phase 2).
     ///
@@ -1056,11 +1151,8 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
     /// major/minor, and extended attributes. This is the whole reason phase 0
     /// retained that metadata rather than keeping only what browsing showed.
     ///
-    /// **Memory:** file contents are read eagerly into `FileContent::Bytes`, so
-    /// peak use is the decompressed image. Fine for AppImages and typical
-    /// appliance images; lazy per-file streaming and verbatim block reuse are
-    /// the noted phase-2b optimization, and land behind the same `FileContent`
-    /// seam without changing this signature.
+    /// **Memory:** file contents are read eagerly, so peak use is the decompressed
+    /// image; the editor uses [`Self::read_build_tree_lazy`], which reads none.
     pub fn read_build_tree(&mut self) -> Result<crate::squashfs_write::BuildNode, FilesystemError> {
         let root_ref = self.sb.root_inode_ref;
         let mut root = self.build_node(String::new(), root_ref, 0, &mut HashMap::new())?;
@@ -1107,6 +1199,18 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
         depth: usize,
         links: &mut HashMap<u32, std::sync::Arc<Vec<u8>>>,
     ) -> Result<crate::squashfs_write::BuildNode, FilesystemError> {
+        self.build_node_with(name, reference, depth, links, None)
+    }
+
+    /// [`Self::build_node`], with regular files read lazily through `lazy` when it is given.
+    fn build_node_with(
+        &mut self,
+        name: String,
+        reference: u64,
+        depth: usize,
+        links: &mut HashMap<u32, std::sync::Arc<Vec<u8>>>,
+        lazy: Option<&crate::squashfs_write::SharedSource>,
+    ) -> Result<crate::squashfs_write::BuildNode, FilesystemError> {
         use crate::squashfs_write::{BuildKind, FileContent};
         // A directory that contains itself would recurse until the stack overflowed.
         if depth > 256 {
@@ -1127,9 +1231,20 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
                 let entries = self.read_dir_entries(&inode)?;
                 let mut children = Vec::with_capacity(entries.len());
                 for (child_name, child_ref, _kind) in entries {
-                    children.push(self.build_node(child_name, child_ref, depth + 1, links)?);
+                    let child =
+                        self.build_node_with(child_name, child_ref, depth + 1, links, lazy)?;
+                    children.push(child);
                 }
                 BuildKind::Dir(children)
+            }
+            // The writer stores a hard-link group's data once, so each member may name it.
+            INODE_FILE | INODE_EXT_FILE if lazy.is_some() => {
+                let source = lazy.cloned().expect("checked by the guard");
+                BuildKind::File(FileContent::Source {
+                    source,
+                    reference,
+                    len: inode.file_size,
+                })
             }
             INODE_FILE | INODE_EXT_FILE if inode.nlink > 1 => {
                 let shared = match links.get(&inode.inode_number) {
@@ -1177,6 +1292,17 @@ impl<R: Read + Seek> SquashfsFilesystem<R> {
             kind,
             link_group,
         })
+    }
+}
+
+impl<R: Read + Seek> crate::squashfs_write::SourceFile for SquashfsFilesystem<R> {
+    fn read_at(
+        &mut self,
+        reference: u64,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, FilesystemError> {
+        self.read_file_at(reference, offset, buf)
     }
 }
 

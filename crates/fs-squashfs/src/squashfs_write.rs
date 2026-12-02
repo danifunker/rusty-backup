@@ -96,11 +96,8 @@ const DIR_HEADER_MAX_ENTRIES: usize = 256;
 /// writer pulls one block at a time, never materializing more than one block
 /// beyond what a `Bytes` variant already holds.
 ///
-/// This is also the seam where verbatim block reuse will land (phase 2b): an
-/// `FileContent::Source` variant that copies an unchanged file's
-/// already-compressed blocks straight across, instead of decompress →
-/// recompress. Not here yet; the enum is shaped to grow that variant without
-/// touching callers.
+/// An unchanged file of an edited image is a [`FileContent::Source`], read block by block as
+/// the rebuild reaches it (SQ-001); verbatim block reuse would land there too.
 pub enum FileContent {
     /// Content already in memory — a new or edited file, usually small.
     Bytes(Vec<u8>),
@@ -108,6 +105,59 @@ pub enum FileContent {
     HostFile { path: std::path::PathBuf, len: u64 },
     /// In-memory content shared by the members of a hard-link group.
     Shared(std::sync::Arc<Vec<u8>>),
+    /// A regular file of another image, read through `source` only when written or read.
+    Source {
+        source: SharedSource,
+        /// The file's inode reference in that image.
+        reference: u64,
+        len: u64,
+    },
+}
+
+/// An image whose regular files can be read at an offset, for [`FileContent::Source`].
+pub trait SourceFile {
+    /// Read up to `buf.len()` bytes of the file at inode `reference`, from `offset`; 0 at its end.
+    fn read_at(
+        &mut self,
+        reference: u64,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, FilesystemError>;
+}
+
+/// A source image several tree nodes read from.
+pub type SharedSource = std::sync::Arc<std::sync::Mutex<dyn SourceFile + Send>>;
+
+/// Reads a [`FileContent::Source`] from its image, one call to the source per read.
+struct SourceReader {
+    source: SharedSource,
+    reference: u64,
+    pos: u64,
+    len: u64,
+}
+
+impl std::io::Read for SourceReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let want = (self.len - self.pos).min(buf.len() as u64) as usize;
+        if want == 0 {
+            return Ok(0);
+        }
+        let mut source = self
+            .source
+            .lock()
+            .map_err(|_| disk_core::io_other("squashfs: the source image lock was poisoned"))?;
+        let n = source
+            .read_at(self.reference, self.pos, &mut buf[..want])
+            .map_err(|e| disk_core::io_other(e.to_string()))?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "squashfs: a source file ended before its recorded length",
+            ));
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
 }
 
 impl FileContent {
@@ -129,6 +179,7 @@ impl FileContent {
             Self::Bytes(b) => b.len() as u64,
             Self::HostFile { len, .. } => *len,
             Self::Shared(b) => b.len() as u64,
+            Self::Source { len, .. } => *len,
         }
     }
 
@@ -138,7 +189,7 @@ impl FileContent {
     }
 
     /// Open a fresh reader over the content.
-    fn open(&self) -> Result<Box<dyn std::io::Read + '_>, FilesystemError> {
+    pub(crate) fn open(&self) -> Result<Box<dyn std::io::Read + '_>, FilesystemError> {
         match self {
             // Borrowed, so a file's bytes are not copied again to be written.
             Self::Bytes(b) => Ok(Box::new(b.as_slice())),
@@ -147,6 +198,16 @@ impl FileContent {
                 let f = std::fs::File::open(path).map_err(FilesystemError::Io)?;
                 Ok(Box::new(std::io::BufReader::new(f)))
             }
+            Self::Source {
+                source,
+                reference,
+                len,
+            } => Ok(Box::new(SourceReader {
+                source: source.clone(),
+                reference: *reference,
+                pos: 0,
+                len: *len,
+            })),
         }
     }
 }
@@ -2233,6 +2294,14 @@ mod tests {
             FileContent::Bytes(b) => b.clone(),
             FileContent::Shared(b) => b.as_ref().clone(),
             FileContent::HostFile { path, .. } => std::fs::read(path).expect("read host file"),
+            FileContent::Source { .. } => {
+                let mut out = Vec::new();
+                c.open()
+                    .expect("open source")
+                    .read_to_end(&mut out)
+                    .expect("read source");
+                out
+            }
         }
     }
 
