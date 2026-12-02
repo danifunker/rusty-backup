@@ -108,6 +108,7 @@ pub struct CpArgs {
 
     /// Collapse a source tree into the destination directory when the
     /// destination filesystem has no subdirectories (CP/M, DFS, CBM, ...).
+    /// Names that clash are listed first, and later copies get a `_` prefix.
     #[arg(long)]
     pub flatten: bool,
 
@@ -359,6 +360,7 @@ fn copy_literal(
         args.recursive,
     )?;
     preflight_free_space(dst, need, args)?;
+    warn_flatten_collisions(src, dst, std::slice::from_ref(&entry), args)?;
 
     if entry.path == "/" || entry.name == "/" {
         // Whole-volume source: there's no named directory to recreate, so
@@ -422,6 +424,8 @@ fn copy_glob(
         need = need.saturating_add(copy::project(src, entry, &dst_caps, unit, args.recursive)?);
     }
     preflight_free_space(dst, need, args)?;
+    let tops: Vec<FileEntry> = matches.iter().map(|(_, e, _)| e.clone()).collect();
+    warn_flatten_collisions(src, dst, &tops, args)?;
 
     let glob_root = compute_glob_root(&args.src);
     let dst_root = args.dst.trim_end_matches('/').to_string();
@@ -449,6 +453,28 @@ fn copy_glob(
         );
         let parent = ensure_dir_components(dst, &parts)?;
         copy::copy_into(src, &entry, dst, &parent, &base, opts, stats, &logger)?;
+    }
+    Ok(())
+}
+
+/// Say up front which names collide once a tree is flattened onto a flat volume; later ones get a `_` prefix (FSX-010).
+fn warn_flatten_collisions(
+    src: &mut dyn Filesystem,
+    dst: &mut dyn EditableFilesystem,
+    entries: &[FileEntry],
+    args: &CpArgs,
+) -> Result<()> {
+    if !args.flatten || copy::Capabilities::infer(dst.fs_type()).subdirectories {
+        return Ok(());
+    }
+    let dups = copy::flatten_collisions(src, entries, dst.case_insensitive_lookup())?;
+    if !dups.is_empty() {
+        log_stderr(format!(
+            "Warning: flattening puts {} name(s) in one folder more than once ({}); \
+             later copies get a \"_\" prefix so all of them are kept",
+            dups.len(),
+            dups.join(", ")
+        ));
     }
     Ok(())
 }

@@ -130,6 +130,8 @@ pub struct CopyStats {
     pub dropped_perms: u64,
     pub dropped_attrs: u64,
     pub dropped_amiga: u64,
+    /// Names this run already wrote into a flat destination, folded as it looks names up (FSX-010).
+    pub flat_names: std::collections::HashSet<String>,
 }
 
 /// Per-axis record of metadata that couldn't cross to the destination,
@@ -359,8 +361,8 @@ fn copy_recursive(
                 ));
                 return Ok(());
             }
-            let name = match resolve_name(dst, dst_parent, desired_name, opts, stats, log)? {
-                Some(n) => n,
+            let name = match flat_name(dst, dst_caps, dst_parent, desired_name, opts, stats, log)? {
+                Some((n, _)) => n,
                 None => return Ok(()),
             };
             if let Some(existing) = handle_conflict(dst, dst_parent, &name, opts, stats, log)? {
@@ -399,10 +401,12 @@ fn copy_file(
     stats: &mut CopyStats,
     log: &dyn Fn(&str),
 ) -> Result<()> {
-    let name = match resolve_name(dst, dst_parent, desired_name, opts, stats, log)? {
-        Some(n) => n,
-        None => return Ok(()),
-    };
+    let (name, desired_name) =
+        match flat_name(dst, dst_caps, dst_parent, desired_name, opts, stats, log)? {
+            Some(n) => n,
+            None => return Ok(()),
+        };
+    let desired_name = desired_name.as_str();
     // A file in the way is replaced only once the new copy exists (FSX-002).
     let replace_file = opts.conflict == ConflictMode::Force
         && find_child(dst, dst_parent, &name)?.is_some_and(|e| !e.is_directory());
@@ -714,6 +718,83 @@ fn resolve_name(
     }
 }
 
+/// How many `_` prefixes a flattened name tries before the copy gives up.
+const MAX_FLAT_PREFIX: usize = 8;
+
+/// The destination name, with `_` prefixed while an earlier entry of this flatten already took it, and the name it came from (FSX-010).
+#[allow(clippy::too_many_arguments)]
+fn flat_name(
+    dst: &mut dyn EditableFilesystem,
+    dst_caps: &Capabilities,
+    parent: &FileEntry,
+    desired: &str,
+    opts: &CopyOptions,
+    stats: &mut CopyStats,
+    log: &dyn Fn(&str),
+) -> Result<Option<(String, String)>> {
+    if !(opts.flatten && !dst_caps.subdirectories) {
+        let name = resolve_name(dst, parent, desired, opts, stats, log)?;
+        return Ok(name.map(|n| (n, desired.to_string())));
+    }
+    let folds = dst.case_insensitive_lookup();
+    for n in 0..=MAX_FLAT_PREFIX {
+        let candidate = format!("{}{desired}", "_".repeat(n));
+        let Some(name) = resolve_name(dst, parent, &candidate, opts, stats, log)? else {
+            return Ok(None);
+        };
+        if stats.flat_names.insert(flat_key(&name, folds)) {
+            if n > 0 {
+                stats.renamed += 1;
+                log(&format!("Warning: renamed \"{desired}\" -> \"{name}\" (same name as an earlier file in the flattened copy)"));
+            }
+            return Ok(Some((name, candidate)));
+        }
+    }
+    bail!("\"{desired}\": too many files share this name in the flattened copy")
+}
+
+fn flat_key(name: &str, folds: bool) -> String {
+    match folds {
+        true => name.to_lowercase(),
+        false => name.to_string(),
+    }
+}
+
+/// File names that more than one entry under `entries` shares once flattened, as `folds` looks them up.
+pub fn flatten_collisions(
+    src: &mut dyn Filesystem,
+    entries: &[FileEntry],
+    folds: bool,
+) -> Result<Vec<String>> {
+    let mut seen = std::collections::HashMap::<String, (String, usize)>::new();
+    let mut stack: Vec<(FileEntry, usize)> = entries.iter().map(|e| (e.clone(), 0)).collect();
+    while let Some((e, depth)) = stack.pop() {
+        if !e.is_directory() {
+            let slot = seen
+                .entry(flat_key(&e.name, folds))
+                .or_insert((e.name.clone(), 0));
+            slot.1 += 1;
+            continue;
+        }
+        if depth > MAX_DEPTH {
+            bail!(
+                "{} is nested more than {MAX_DEPTH} folders deep; the source may be damaged",
+                e.path
+            );
+        }
+        for child in list_children(src, &e)? {
+            stack.push((child, depth + 1));
+        }
+    }
+    let mut dups: Vec<String> = seen
+        .into_values()
+        .filter(|(_, n)| *n > 1)
+        .map(|(name, _)| name)
+        .collect();
+    dups.sort();
+    Ok(dups)
+}
+
 /// The closest name the destination accepts (bad characters replaced, then
 /// shortened keeping the extension); the shared legalizer the GUI and TUI use.
 fn mangle_to_fit(dst: &mut dyn EditableFilesystem, desired: &str) -> Option<String> {
@@ -918,6 +999,73 @@ mod tests {
             Some(0x2000),
             "fdFlags must survive disk-to-disk cp"
         );
+    }
+
+    /// FSX-010: a flattened tree's same-named files all land, later ones under a `_` prefix.
+    #[test]
+    fn flatten_keeps_same_named_files() {
+        use fs_mac::hfs::{create_blank_hfs, HfsFilesystem};
+        use fs_mac::mfs::{create_blank_mfs, MfsFilesystem};
+        use std::io::Cursor;
+
+        let mut src = HfsFilesystem::open(
+            Cursor::new(create_blank_hfs(4 * 1024 * 1024, 512, "Src").unwrap()),
+            0,
+        )
+        .unwrap();
+        let sroot = src.root().unwrap();
+        for (dir, body) in [("a", b"one".as_slice()), ("b", b"two".as_slice())] {
+            let d = src
+                .create_directory(&sroot, dir, &CreateDirectoryOptions::default())
+                .unwrap();
+            src.create_file(
+                &d,
+                "README",
+                &mut Cursor::new(body),
+                body.len() as u64,
+                &CreateFileOptions::default(),
+            )
+            .unwrap();
+        }
+        let dirs = src.list_directory(&sroot).unwrap();
+        assert_eq!(
+            flatten_collisions(&mut src, &dirs, true).unwrap(),
+            vec!["README"]
+        );
+
+        let mut dst =
+            MfsFilesystem::open(Cursor::new(create_blank_mfs(400 * 1024, "Dst").unwrap()), 0)
+                .unwrap();
+        let droot = dst.root().unwrap();
+        let opts = CopyOptions {
+            recursive: true,
+            flatten: true,
+            conflict: ConflictMode::Force,
+            ..CopyOptions::default()
+        };
+        let mut stats = CopyStats::default();
+        for d in &dirs {
+            copy_into(
+                &mut src,
+                d,
+                &mut dst,
+                &droot,
+                &d.name,
+                &opts,
+                &mut stats,
+                &|_| {},
+            )
+            .unwrap();
+        }
+        let mut names: Vec<String> = dst
+            .list_directory(&droot)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["README", "_README"]);
+        assert_eq!((stats.files, stats.renamed), (2, 1));
     }
 
     /// FSX-002: `--force` deleted the destination first, so a copy that couldn't fit lost it.
