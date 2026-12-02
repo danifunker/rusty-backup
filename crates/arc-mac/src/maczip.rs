@@ -36,7 +36,8 @@ use std::io::{Read, Seek, SeekFrom};
 
 use anyhow::{bail, Context, Result};
 
-use super::stuffit::{crc16_arc, ForkCodec, ForkInfo, StuffItArchive, StuffItEntry};
+use super::stuffit::{ForkCodec, ForkInfo, StuffItArchive, StuffItEntry};
+use crate::data::ArchiveData;
 
 /// The path component MacZip prepends to a resource fork's entry name
 /// (`ResourceMark` is `"XtraStuf.mac:"`; in ZIP paths the separator is `/`).
@@ -351,61 +352,109 @@ struct Merged {
     finder_flags: u16,
     create_date: u32,
     mod_date: u32,
-    data: Option<Vec<u8>>,
-    rsrc: Option<Vec<u8>>,
+    data: Option<ForkInfo>,
+    rsrc: Option<ForkInfo>,
     /// True once metadata has been taken from the data-fork entry (which wins
     /// over the resource-fork entry's copy if both carry a `Mac3`).
     meta_from_data: bool,
 }
 
-/// Read and inflate one entry's fork bytes using the central-directory sizes
-/// (authoritative even when the local header zeroes them for a data
-/// descriptor), plus the local-header extra field (which carries the `Mac3`
-/// attribute blob).
-fn read_entry_payload<'a>(bytes: &'a [u8], e: &CentralEntry) -> Result<(Vec<u8>, &'a [u8])> {
-    let lo = e.local_offset as usize;
-    if lo + 30 > bytes.len() || &bytes[lo..lo + 4] != b"PK\x03\x04" {
+/// Where one member's compressed bytes are, as a lazy [`ForkCodec::Zip`] fork, plus its
+/// local-header extra field (which carries the `Mac3` blob). Sizes come from the central directory.
+fn locate_member(data: &ArchiveData, e: &CentralEntry) -> Result<(ForkInfo, Vec<u8>)> {
+    let lo = e.local_offset as u64;
+    let head = data
+        .bytes_at(lo, 30)
+        .with_context(|| format!("local header of {}", e.name))?;
+    if &head[..4] != b"PK\x03\x04" {
         bail!("bad local header for {}", e.name);
     }
-    let name_len = le16(bytes, lo + 26).context("local header truncated")? as usize;
-    let extra_len = le16(bytes, lo + 28).context("local header truncated")? as usize;
+    let name_len = le16(&head, 26).context("local header truncated")? as u64;
+    let extra_len = le16(&head, 28).context("local header truncated")? as usize;
     let extra_start = lo + 30 + name_len;
-    let data_start = extra_start + extra_len;
-    let data_end = data_start
-        .checked_add(e.comp_size as usize)
-        .context("fork length overflow")?;
-    if data_end > bytes.len() || extra_start > bytes.len() {
-        bail!("fork data extends past end of file for {}", e.name);
-    }
-    let local_extra = &bytes[extra_start..data_start];
-    let raw = &bytes[data_start..data_end];
-    let data = match e.method {
-        0 => raw.to_vec(),
-        8 => inflate(raw, e.uncomp_size as u64).with_context(|| format!("inflating {}", e.name))?,
-        m => bail!("unsupported ZIP compression method {m} for {}", e.name),
-    };
-    if data.len() as u32 != e.uncomp_size {
+    let local_extra = data.bytes_at(extra_start, extra_len)?.into_owned();
+    let data_start = extra_start + extra_len as u64;
+    if !matches!(e.method, 0 | 8) {
         bail!(
-            "size mismatch for {} ({} != {})",
-            e.name,
-            data.len(),
-            e.uncomp_size
+            "unsupported ZIP compression method {} for {}",
+            e.method,
+            e.name
+        );
+    }
+    if data_start + e.comp_size as u64 > data.len() {
+        bail!("{} runs past the end of the archive", e.name);
+    }
+    let fork = ForkInfo {
+        method: e.method as u8,
+        codec: ForkCodec::Zip,
+        encrypted: false,
+        uncompressed_len: e.uncomp_size,
+        compressed_len: e.comp_size,
+        crc: 0,
+        crc32: e.crc32,
+        offset: data_start,
+    };
+    Ok((fork, local_extra))
+}
+
+/// Inflate (or copy) one [`ForkCodec::Zip`] member out of `archive` and check its CRC-32.
+pub(crate) fn decompress_member(archive: &[u8], fork: &ForkInfo) -> Result<Vec<u8>> {
+    let start = fork.offset as usize;
+    let end = start.saturating_add(fork.compressed_len as usize);
+    if end > archive.len() {
+        bail!("ZIP member runs past the end of the archive");
+    }
+    let raw = &archive[start..end];
+    let out = match fork.method {
+        0 => raw.to_vec(),
+        8 => inflate(raw, fork.uncompressed_len as u64)?,
+        m => bail!("unsupported ZIP compression method {m}"),
+    };
+    if out.len() as u32 != fork.uncompressed_len {
+        bail!(
+            "ZIP member size mismatch ({} != {})",
+            out.len(),
+            fork.uncompressed_len
         );
     }
     let mut crc = flate2::Crc::new();
-    crc.update(&data);
-    if crc.sum() != e.crc32 {
-        bail!("CRC mismatch for {} (the fork is damaged)", e.name);
+    crc.update(&out);
+    if crc.sum() != fork.crc32 {
+        bail!("ZIP member CRC mismatch (the fork is damaged)");
     }
-    Ok((data, local_extra))
+    Ok(out)
 }
 
-/// Parse a MacZip archive into the family's [`StuffItArchive`] model. Returns
-/// the decompressed-fork buffer (entries reference it with method-0/store
-/// `ForkInfo`) plus the parsed directory, so the whole extract/browse path is
-/// reused unchanged.
-pub fn parse(bytes: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
-    let entries = read_central_directory(bytes)?;
+/// The central directory of the zip in `data`, read without the members in between.
+fn central_directory(data: &ArchiveData) -> Result<Vec<CentralEntry>> {
+    let len = data.len();
+    if len < 22 {
+        bail!("not a ZIP archive (too short)");
+    }
+    let tail_len = len.min(22 + 0xFFFF);
+    let tail_start = len - tail_len;
+    let tail = data.bytes_at(tail_start, tail_len as usize)?;
+    let found = (0..=tail.len() - 22).rev().find_map(|i| {
+        if &tail[i..i + 4] != b"PK\x05\x06" {
+            return None;
+        }
+        let count = le16(&tail, i + 10)? as usize;
+        let cd_offset = le32(&tail, i + 16)? as u64;
+        let eocd = tail_start + i as u64;
+        (cd_offset <= eocd).then_some((cd_offset, eocd - cd_offset, count))
+    });
+    let (cd_offset, cd_size, count) = found.context("not a ZIP archive (no EOCD record)")?;
+    if cd_size > MAX_PROBE_CD {
+        bail!("ZIP central directory is implausibly large ({cd_size} bytes)");
+    }
+    let cd = data.bytes_at(cd_offset, cd_size as usize)?;
+    central_entries(&cd, 0, count)
+}
+
+/// Parse a MacZip archive in `data` into the family's [`StuffItArchive`] model. Forks are lazy
+/// [`ForkCodec::Zip`] references into `data`, inflated only when read (ARC-010).
+pub fn parse(data: &ArchiveData) -> Result<StuffItArchive> {
+    let entries = central_directory(data)?;
 
     let mut merged: Vec<Merged> = Vec::new();
     let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -452,7 +501,7 @@ pub fn parse(bytes: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
             continue;
         }
 
-        let (payload, local_extra) = match read_entry_payload(bytes, e) {
+        let (payload, local_extra) = match locate_member(data, e) {
             Ok(v) => v,
             Err(err) => {
                 // Keep the rest of the archive, but say which fork was lost.
@@ -460,8 +509,8 @@ pub fn parse(bytes: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
                 continue;
             }
         };
-        let mac3 = find_mac3(local_extra);
-        let jlee = mac3.is_none().then(|| find_jlee(local_extra)).flatten();
+        let mac3 = find_mac3(&local_extra);
+        let jlee = mac3.is_none().then(|| find_jlee(&local_extra)).flatten();
 
         let idx = *index.entry(key.clone()).or_insert_with(|| {
             merged.push(Merged {
@@ -512,9 +561,6 @@ pub fn parse(bytes: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
         }
     }
 
-    // Lay every fork into one buffer; entries reference it with method-0
-    // (store) ForkInfo so stuffit::decompress_fork returns them verbatim.
-    let mut buf: Vec<u8> = Vec::new();
     let mut out_entries: Vec<StuffItEntry> = Vec::with_capacity(merged.len());
     for m in merged {
         if m.is_dir {
@@ -532,12 +578,6 @@ pub fn parse(bytes: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
             });
             continue;
         }
-        let data = m.data.unwrap_or_default();
-        let rsrc = m.rsrc.unwrap_or_default();
-        let data_off = buf.len() as u64;
-        buf.extend_from_slice(&data);
-        let rsrc_off = buf.len() as u64;
-        buf.extend_from_slice(&rsrc);
         out_entries.push(StuffItEntry {
             path: m.components,
             name: m.name,
@@ -547,8 +587,8 @@ pub fn parse(bytes: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
             finder_flags: m.finder_flags,
             create_date: m.create_date,
             mod_date: m.mod_date,
-            data: Some(store_fork(&data, data_off, crc16_arc(&data))),
-            rsrc: (!rsrc.is_empty()).then(|| store_fork(&rsrc, rsrc_off, crc16_arc(&rsrc))),
+            data: Some(m.data.unwrap_or_else(empty_fork)),
+            rsrc: m.rsrc.filter(|f| f.uncompressed_len > 0),
         });
     }
 
@@ -556,34 +596,30 @@ pub fn parse(bytes: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
         bail!("ZIP carries no MacZip file entries");
     }
 
-    Ok((
-        buf,
-        StuffItArchive {
-            entries: out_entries,
-            truncated: None,
-            damage: Vec::new(),
-        },
-    ))
+    Ok(StuffItArchive {
+        entries: out_entries,
+        truncated: None,
+        damage: Vec::new(),
+    })
 }
 
-/// A method-0 (store) [`ForkInfo`] pointing at already-decompressed bytes.
-fn store_fork(data: &[u8], offset: u64, crc: u16) -> ForkInfo {
+/// An empty data fork, for a file whose ZIP has only its resource fork.
+fn empty_fork() -> ForkInfo {
     ForkInfo {
         method: 0,
-        codec: ForkCodec::StuffIt,
+        codec: ForkCodec::Zip,
         encrypted: false,
-        uncompressed_len: data.len() as u32,
-        compressed_len: data.len() as u32,
-        crc,
+        uncompressed_len: 0,
+        compressed_len: 0,
+        crc: 0,
         crc32: 0,
-        offset,
+        offset: 0,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stuffit::decompress_fork;
 
     /// Build a one-entry ZIP (stored) with an optional Mac3 extra field on both
     /// headers, used to exercise the parser without the `zip` crate's writer.
@@ -724,7 +760,8 @@ mod tests {
         commented[n - 2..].copy_from_slice(&5u16.to_le_bytes());
         commented.extend_from_slice(b"hello");
         assert!(is_maczip_from(&mut std::io::Cursor::new(&commented)));
-        let (buf, archive) = parse(&zip).expect("parse MacZip");
+        let buf = ArchiveData::Mem(zip.clone());
+        let archive = parse(&buf).expect("parse MacZip");
         // One merged file entry (forks paired), no separate XtraStuf entry.
         let files: Vec<_> = archive.entries.iter().filter(|e| !e.is_dir).collect();
         assert_eq!(files.len(), 1, "data + rsrc forks must merge to one entry");
@@ -736,9 +773,9 @@ mod tests {
         assert_eq!(f.finder_flags, 0x2000, "hasBundle from Mac3 blob");
         assert_eq!(f.create_date, 0x1111_1111);
         assert_eq!(f.mod_date, 0x2222_2222);
-        let data = decompress_fork(&buf, f.data.as_ref().unwrap()).unwrap();
+        let data = buf.decompress(f.data.as_ref().unwrap()).unwrap();
         assert_eq!(data, b"DATA-FORK");
-        let rsrc = decompress_fork(&buf, f.rsrc.as_ref().unwrap()).unwrap();
+        let rsrc = buf.decompress(f.rsrc.as_ref().unwrap()).unwrap();
         assert_eq!(rsrc, b"RSRC-FORK");
     }
 

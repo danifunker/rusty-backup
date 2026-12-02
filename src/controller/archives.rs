@@ -352,7 +352,7 @@ impl ArchivesController {
             };
             let mut lines = Vec::new();
             let stats = extract(
-                bytes.as_slice(),
+                bytes.as_ref(),
                 archive.as_ref(),
                 to.as_path(),
                 format,

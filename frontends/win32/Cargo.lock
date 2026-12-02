@@ -158,7 +158,7 @@ checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "arc-mac"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-dmg"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes 0.9.3",
  "anyhow",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-tape"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "arc-mac",
  "disk-core",

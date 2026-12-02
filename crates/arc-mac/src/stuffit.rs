@@ -65,6 +65,10 @@ pub enum ForkCodec {
     CompactPro { lzh: bool },
     /// Apple Installer Tome (`super::tome`): stored, InstaCompOne or text blocks; no usable checksum.
     Tome,
+    /// A ZIP member (`super::maczip`): `method` 0 stored or 8 deflated, checked by [`ForkInfo::crc32`].
+    Zip,
+    /// A MAR fork (`super::mar`): stored, checked by MAR's CRC-32 in [`ForkInfo::crc32`].
+    Mar,
 }
 
 /// One fork (data or resource) of a StuffIt or Compact Pro entry.
@@ -98,6 +102,8 @@ impl ForkInfo {
             ForkCodec::CompactPro { lzh: false } => "Compact Pro (RLE)",
             // Each 64 KiB block picks stored, InstaCompOne or text, so one name covers the fork.
             ForkCodec::Tome => "Installer Tome",
+            ForkCodec::Zip if self.method == 8 => "Deflate",
+            ForkCodec::Zip | ForkCodec::Mar => "None (stored)",
         }
     }
 }
@@ -471,6 +477,8 @@ pub fn decompress_fork(archive: &[u8], fork: &ForkInfo) -> Result<Vec<u8>> {
         ForkCodec::StuffIt => {}
         ForkCodec::CompactPro { .. } => return super::compactpro::decompress_fork(archive, fork),
         ForkCodec::Tome => return decompress_tome_fork(archive, fork),
+        ForkCodec::Zip => return super::maczip::decompress_member(archive, fork),
+        ForkCodec::Mar => return super::mar::decompress_fork(archive, fork),
     }
     if fork.encrypted {
         bail!("StuffIt: encrypted forks are not supported");

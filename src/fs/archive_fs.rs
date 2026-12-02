@@ -17,8 +17,9 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
+use arc_mac::data::ArchiveData;
 use arc_mac::extract;
-use arc_mac::stuffit::{decompress_fork, StuffItArchive};
+use arc_mac::stuffit::StuffItArchive;
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 
@@ -29,8 +30,8 @@ const SYNTH_DIR: u64 = u64::MAX;
 
 /// A read-only filesystem backed by an in-memory Mac archive.
 pub struct ArchiveFilesystem {
-    /// Decoded archive bytes; `ForkInfo` offsets are relative to this buffer.
-    bytes: Vec<u8>,
+    /// The archive's bytes, in memory or on disk; `ForkInfo` offsets are relative to them.
+    bytes: ArchiveData,
     archive: StuffItArchive,
     label: Option<String>,
     /// Precomputed listing: parent-directory path string -> child entries.
@@ -58,7 +59,7 @@ impl ArchiveFilesystem {
         Ok(Self::from_parts(bytes, archive, label))
     }
 
-    fn from_parts(bytes: Vec<u8>, archive: StuffItArchive, label: Option<String>) -> Self {
+    fn from_parts(bytes: ArchiveData, archive: StuffItArchive, label: Option<String>) -> Self {
         let mut children: HashMap<String, Vec<FileEntry>> = HashMap::new();
         children.insert("/".to_string(), Vec::new());
         let mut total: u64 = 0;
@@ -189,7 +190,9 @@ impl Filesystem for ArchiveFilesystem {
             .index_of(entry)
             .ok_or_else(|| FilesystemError::NotFound(entry.path.clone()))?;
         let mut data = match &self.archive.entries[idx].data {
-            Some(fork) => decompress_fork(&self.bytes, fork)
+            Some(fork) => self
+                .bytes
+                .decompress(fork)
                 .map_err(|e| FilesystemError::Parse(format!("decompress data fork: {e:#}")))?,
             None => Vec::new(),
         };
@@ -208,7 +211,9 @@ impl Filesystem for ArchiveFilesystem {
         let Some(fork) = &self.archive.entries[idx].data else {
             return Ok(0);
         };
-        let data = decompress_fork(&self.bytes, fork)
+        let data = self
+            .bytes
+            .decompress(fork)
             .map_err(|e| FilesystemError::Parse(format!("decompress data fork: {e:#}")))?;
         writer.write_all(&data)?;
         Ok(data.len() as u64)
@@ -225,7 +230,9 @@ impl Filesystem for ArchiveFilesystem {
         let Some(fork) = &self.archive.entries[idx].rsrc else {
             return Ok(0);
         };
-        let data = decompress_fork(&self.bytes, fork)
+        let data = self
+            .bytes
+            .decompress(fork)
             .map_err(|e| FilesystemError::Parse(format!("decompress resource fork: {e:#}")))?;
         writer.write_all(&data)?;
         Ok(data.len() as u64)

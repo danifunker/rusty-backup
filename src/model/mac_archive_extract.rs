@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use arc_mac::data::ArchiveData;
 use arc_mac::detect::{detect_mountable_image, MountableImageKind};
 use arc_mac::extract::{self, ExtractStats, ForkFormat};
 use arc_mac::stuffit::{self, StuffItArchive};
@@ -39,7 +40,7 @@ pub struct MountablePayload {
 
 /// An opened archive: its bytes, the parsed directory and the rows drawn from it.
 pub struct OpenedArchive {
-    pub bytes: Arc<Vec<u8>>,
+    pub bytes: Arc<ArchiveData>,
     pub archive: Arc<StuffItArchive>,
     pub rows: Vec<ArchiveEntryRow>,
     pub file_count: usize,
@@ -51,7 +52,7 @@ pub fn open_archive(path: &Path) -> anyhow::Result<OpenedArchive> {
     let (bytes, archive) = extract::open(path)?;
     let rows = archive.entries.iter().map(entry_row).collect();
     let file_count = archive.entries.iter().filter(|e| !e.is_dir).count();
-    let mountable = sniff_mountable_payload(bytes.as_slice(), &archive);
+    let mountable = sniff_mountable_payload(&bytes, &archive);
     Ok(OpenedArchive {
         bytes: Arc::new(bytes),
         archive: Arc::new(archive),
@@ -86,7 +87,10 @@ fn entry_row(e: &stuffit::StuffItEntry) -> ArchiveEntryRow {
 }
 
 /// Exactly one non-folder entry whose data fork decodes to a DC42 / HFS / HFS+ image.
-fn sniff_mountable_payload(bytes: &[u8], archive: &StuffItArchive) -> Option<MountablePayload> {
+fn sniff_mountable_payload(
+    bytes: &ArchiveData,
+    archive: &StuffItArchive,
+) -> Option<MountablePayload> {
     let files: Vec<&_> = archive.entries.iter().filter(|e| !e.is_dir).collect();
     if files.len() != 1 {
         return None;
@@ -96,7 +100,7 @@ fn sniff_mountable_payload(bytes: &[u8], archive: &StuffItArchive) -> Option<Mou
     if fork.uncompressed_len == 0 {
         return None;
     }
-    let decoded = stuffit::decompress_fork(bytes, fork).ok()?;
+    let decoded = bytes.decompress(fork).ok()?;
     let kind = detect_mountable_image(decoded.as_slice())?;
     Some(MountablePayload {
         kind,
@@ -137,7 +141,7 @@ pub fn files_to_extract(archive: &StuffItArchive, keep: Option<&[bool]>) -> usiz
 
 /// Extract every entry, or only those `keep` ticks (folders always), into `dest`.
 pub fn extract(
-    bytes: &[u8],
+    bytes: &ArchiveData,
     archive: &StuffItArchive,
     dest: &Path,
     format: ForkFormat,

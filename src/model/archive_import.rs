@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use arc_mac::data::ArchiveData;
 use arc_mac::detect::{detect_mac_archive, MacArchiveKind};
 use arc_mac::extract::{self as mac_extract, ForkFormat};
 use arc_mac::stuffit::StuffItArchive;
@@ -130,7 +131,7 @@ pub fn archive_rows(archive: &StuffItArchive) -> Vec<ArchiveRow> {
 
 /// Extract a decoded archive (every entry, or those `keep` marks) into `dest`; returns a status line.
 pub fn extract_to_host(
-    bytes: &[u8],
+    bytes: &ArchiveData,
     archive: &StuffItArchive,
     dest: &Path,
     format: ForkFormat,

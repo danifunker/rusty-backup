@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "arc-mac"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-dmg"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "arc-mac",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-tape"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "arc-mac",
  "disk-core",
