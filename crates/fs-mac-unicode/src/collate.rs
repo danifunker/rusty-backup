@@ -19,9 +19,7 @@ pub fn compare_hfsplus_keys(
         other => return other,
     }
     if case_sensitive {
-        // HFSX binary comparison — every code point is significant,
-        // including NULs. (Apple's HFSX uses straight UTF-16 binary
-        // compare, no folding, no ignore set.)
+        // HFSX: plain UTF-16 binary order, NULs included.
         return name_a.cmp(name_b);
     }
     let fold = |u: &u16| crate::hfs_unicode::case_fold(*u);

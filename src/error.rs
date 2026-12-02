@@ -36,24 +36,6 @@ pub enum RustyBackupError {
 
     #[error("Invalid X68k partition table: {0}")]
     InvalidX68k(String),
-
-    #[error("Device is currently mounted: {0}")]
-    DeviceMounted(String),
-
-    #[error("Insufficient space: need {needed} bytes, have {available} bytes")]
-    InsufficientSpace { needed: u64, available: u64 },
-
-    #[error("Filesystem validation failed: {0}")]
-    InvalidFilesystem(String),
-
-    #[error("Bad sector detected at LBA {lba}")]
-    BadSector { lba: u64 },
-
-    #[error("CHD file not found: {0}")]
-    ChdFileMissing(String),
-
-    #[error("Checksum mismatch: expected {expected}, got {actual}")]
-    ChecksumMismatch { expected: String, actual: String },
 }
 
 impl From<part_tables::PartitionError> for RustyBackupError {

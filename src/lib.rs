@@ -24,13 +24,7 @@ pub mod restore;
 // Std-API polyfills for the Rust 1.73 vintage build, now in the `disk-core` crate.
 #[cfg(feature = "rust173-polyfill")]
 pub use disk_core::rust173 as rust173_compat;
-// Update checker uses reqwest, pulled in by either the GUI or the opt-in
-// `tui-update` feature (the `rb-cli update` self-updater). The slim
-// rb-cli-mini build has neither and skips it.
-// The `tui` feature also needs this module for its MRU recent-files list and
-// config persistence (load_recent / push_recent / UpdateConfig — pure std/serde,
-// no network). The reqwest-backed update *check* inside is separately gated on
-// `gui` / `tui-update`, so a plain-`tui` (e.g. vintage) build links no network.
 pub mod controller;
+// Config and recent files for every shell; the network check inside is gated on `gui` / `tui-update`.
 #[cfg(any(feature = "gui", feature = "tui-update", feature = "tui"))]
 pub mod update;

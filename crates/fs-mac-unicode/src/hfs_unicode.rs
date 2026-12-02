@@ -79,6 +79,10 @@ pub fn decompose_str(name: &str) -> Vec<u16> {
 
 /// The canonical combining class of `c` (0 for starters and anything unlisted).
 fn combining_class(c: u16) -> u8 {
+    // Nothing below U+0300 combines, so ASCII and Latin-1 skip the search.
+    if c < 0x0300 {
+        return 0;
+    }
     match COMBINING_CLASS.binary_search_by_key(&c, |&(code, _)| code) {
         Ok(i) => COMBINING_CLASS[i].1,
         Err(_) => 0,

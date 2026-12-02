@@ -3,6 +3,11 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.1
+
+### Changed
+- `canonical_order` skips the combining-class search below U+0300, so ASCII keys cost no lookup.
+
 ## 0.2.0
 
 ### Changed

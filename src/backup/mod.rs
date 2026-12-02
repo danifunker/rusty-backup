@@ -1591,6 +1591,7 @@ fn run_backup_inner(
         let chd_source = BufReader::new(chd_file);
         return run_single_file_chd_path(
             &config,
+            &source_display,
             &progress,
             &chd_source,
             source_size,
@@ -2432,6 +2433,7 @@ fn run_backup_inner(
 #[cfg(feature = "chd")]
 fn run_single_file_chd_path(
     config: &BackupConfig,
+    source_display: &str,
     progress: &Arc<Mutex<BackupProgress>>,
     source: &BufReader<File>,
     source_size: u64,
@@ -2710,7 +2712,7 @@ fn run_single_file_chd_path(
     let metadata = BackupMetadata {
         version: 1,
         created: Utc::now().to_rfc3339(),
-        source_device: metadata::normalize_source_device(&config.source_path.display().to_string()),
+        source_device: metadata::normalize_source_device(source_display),
         source_size_bytes: source_size,
         partition_table_type: table.type_name().to_string(),
         checksum_type: config.checksum.as_str().to_string(),

@@ -1189,8 +1189,11 @@ fn handle_conn(
                 None => reply_err(&mut writer, format!("no such session {session}"))?,
             },
 
+            // The image is held while the staged edits land (RMT-013).
             Request::Apply { session } => match sessions.get(&session) {
-                Some(sess) => match apply_session(sess) {
+                Some(sess) => match claim_write(&sess.image_path, holder)
+                    .and_then(|_claim| apply_session(sess))
+                {
                     Ok(count) => write_control(&mut writer, &Response::Applied { count })?,
                     Err(e) => reply_err(&mut writer, format!("{e:#}"))?,
                 },
@@ -1261,15 +1264,18 @@ fn handle_conn(
                 // and reply an error. Once the target is open we commit to the
                 // stream (a mid-body error drops the connection, matching
                 // ReadHostFile's contract).
+                // Not over an image another connection is writing (RMT-013).
                 let target = if !writable {
                     Err(anyhow!("{READ_ONLY_MSG}"))
                 } else {
-                    host_write_target(root, &path, force)
+                    sandbox_join_create(root, &path)
+                        .and_then(|full| claim_write(&full, holder))
+                        .and_then(|claim| host_write_target(root, &path, force).map(|t| (t, claim)))
                 };
                 match target {
                     // Written beside the target and renamed over it only when whole: truncating
                     // first lost the original to an aborted or short upload (RMT-010).
-                    Ok((mut f, part, full)) => {
+                    Ok(((mut f, part, full), _claim)) => {
                         let got = read_chunks(&mut reader, &mut f).map_err(|e| {
                             let _ = std::fs::remove_file(&part);
                             anyhow!("writing host file {path}: {e}")
@@ -1320,7 +1326,19 @@ fn handle_conn(
             },
 
             Request::ResizeImage { path, op } => {
-                if let Err(e) = resize_image(root, &path, op, &mut writer) {
+                // Run and Repair rewrite the image, so they hold it; the read-only steps don't (RMT-013).
+                let writes = matches!(
+                    op,
+                    crate::remote::protocol::WireResizeOp::Run(_)
+                        | crate::remote::protocol::WireResizeOp::Repair { .. }
+                );
+                let held = match writes {
+                    true => sandbox_join(root, &path)
+                        .and_then(|full| claim_write(&full, holder))
+                        .map(Some),
+                    false => Ok(None),
+                };
+                if let Err(e) = held.and_then(|_claim| resize_image(root, &path, op, &mut writer)) {
                     reply_err(&mut writer, format!("{e:#}"))?;
                 }
             }

@@ -1309,9 +1309,13 @@ fn authopen_device(path: &str, flags: libc::c_int) -> Result<File> {
             }
             let stderr = drain_stderr_pipe(errp[0]);
 
-            let received_fd = match reply? {
-                AuthopenReply::Fd(fd) => fd,
-                AuthopenReply::Refused(bytes) => {
+            let received_fd = match reply {
+                Ok(AuthopenReply::Fd(fd)) => fd,
+                Err(e) if !stderr.trim().is_empty() => {
+                    return Err(e.context(format!("authopen: {}", stderr.trim())));
+                }
+                Err(e) => return Err(e),
+                Ok(AuthopenReply::Refused(bytes)) => {
                     let refused = authopen_refusal(&bytes, stderr);
                     log::info!("authopen refused {path}: {refused}");
                     return Err(refused.into());
@@ -1438,9 +1442,9 @@ pub(crate) fn open_target_for_writing(path: &Path) -> Result<(File, Option<DiskC
         );
     }
 
-    // Unmount all volumes before claiming/opening
-    if let Err(e) = da_unmount_disk(disk_name) {
-        // Not fatal — the disk might not be mounted
+    // Unmount all volumes before claiming/opening; not fatal, as the disk might not be mounted.
+    let unmount_err = da_unmount_disk(disk_name).err();
+    if let Some(e) = &unmount_err {
         log::warn!("DA unmount warning: {}", e);
     }
 
@@ -1460,7 +1464,17 @@ pub(crate) fn open_target_for_writing(path: &Path) -> Result<(File, Option<DiskC
         path_str.to_string()
     };
 
-    let file = open_device(&raw_device, libc::O_RDWR)?;
+    let file = match (open_device(&raw_device, libc::O_RDWR), unmount_err) {
+        (Ok(f), _) => f,
+        // A volume left mounted is the likelier cause than a permissions problem (OSD-007).
+        (Err(e), Some(u)) if !is_authorization_cancelled(&e) => {
+            return Err(e.context(format!(
+                "{} is still in use: unmount failed ({u})",
+                path.display()
+            )));
+        }
+        (Err(e), _) => return Err(e),
+    };
     Ok((file, claim))
 }
 
