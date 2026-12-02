@@ -1,6 +1,6 @@
 [package]
 name = "arc-mac"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT AND LGPL-2.1-or-later"
@@ -26,8 +26,9 @@ anyhow = "1"
 byteorder = "1"
 log = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# A BinHex archive is decoded into a temp file and read from there, never held whole.
+tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
 # examples/tome_hash.rs; 0.10 so the Rust 1.73 test run resolves it
 sha1 = "0.10"

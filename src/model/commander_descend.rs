@@ -161,8 +161,10 @@ pub fn open_archive(path: &Path, label: Option<String>) -> Result<Box<dyn Filesy
             .map_err(|e| anyhow::anyhow!("open archive '{name}': {e}"))?;
         return Ok(Box::new(fs));
     }
-    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    open_archive_bytes(bytes, name, label)
+    // A Mac archive is read in place too: headers where they sit, forks when opened (ARC-010).
+    let fs = ArchiveFilesystem::open_path_labeled(path, label)
+        .map_err(|e| anyhow::anyhow!("open archive '{name}': {e}"))?;
+    Ok(Box::new(fs))
 }
 
 /// Whether `head` / `file_name` name a ZIP or tar (plain, gzip or zstd) rather than a Mac archive.

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use arc_mac::data::ArchiveData;
-use arc_mac::detect::{detect_mac_archive, MacArchiveKind};
+use arc_mac::detect::MacArchiveKind;
 use arc_mac::extract::{self as mac_extract, ForkFormat};
 use arc_mac::stuffit::StuffItArchive;
 use disk_core::entry::FileEntry;
@@ -25,12 +25,8 @@ pub enum HostPick {
     Plain(PathBuf),
     /// A tar: its contents can be imported instead.
     Tar(PathBuf),
-    /// A Mac archive (only looked for on a Mac volume), with the bytes read to detect it.
-    Mac {
-        path: PathBuf,
-        kind: MacArchiveKind,
-        raw: Vec<u8>,
-    },
+    /// A Mac archive (only looked for on a Mac volume).
+    Mac { path: PathBuf, kind: MacArchiveKind },
 }
 
 /// Classify one pick; anything unreadable is plain, so the staging reports it.
@@ -45,34 +41,30 @@ pub fn classify(path: &Path, mac_volume: bool) -> HostPick {
     if !mac_volume {
         return plain();
     }
-    // Detection needs the whole file; past 64 MiB only a Mac-archive extension earns that read.
+    // Detection reads in place, but a SEA scan walks the file; past 64 MiB only an archive extension earns it.
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let named = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| MAC_ARCHIVE_EXTS.iter().any(|a| a.eq_ignore_ascii_case(e)));
-    // Even a named archive is decoded in RAM, so it has a ceiling too (MCM-013).
+    // Even a named archive is scanned end to end when it is none of the others, so it has a ceiling too.
     if (size > fs_tar::mem_archive::INLINE_MAX && !named)
         || size > crate::model::mac_archive_read::DECODE_MAX
     {
         return plain();
     }
-    let Ok(raw) = std::fs::read(path) else {
-        return plain();
-    };
-    match detect_mac_archive(&raw) {
+    match mac_extract::detect_path(path) {
         Some(kind) => HostPick::Mac {
             path: path.to_path_buf(),
             kind,
-            raw,
         },
         None => plain(),
     }
 }
 
-/// Decode a Mac archive into `dir` as AppleDouble (forks and type kept); returns what to stage.
-pub fn expand_mac_archive(raw: Vec<u8>, dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let (bytes, archive) = mac_extract::open_bytes(raw).map_err(|e| format!("decode: {e}"))?;
+/// Decode the Mac archive at `path` into `dir` as AppleDouble (forks and type kept); returns what to stage.
+pub fn expand_mac_archive(path: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let (bytes, archive) = mac_extract::open(path).map_err(|e| format!("decode: {e}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
     let format = ForkFormat::AppleDouble;
     mac_extract::extract_all(&bytes, &archive, dir, format, |_, _, _| {}, |_| {})
@@ -82,13 +74,17 @@ pub fn expand_mac_archive(raw: Vec<u8>, dir: &Path) -> Result<Vec<PathBuf>, Stri
     Ok(children.filter_map(|r| r.ok()).map(|e| e.path()).collect())
 }
 
-/// Strip a BinHex wrapper into `dir`; returns the inner archive's path.
-pub fn unwrap_binhex(raw: &[u8], dir: &Path) -> Result<PathBuf, String> {
-    let bh = fs_mac::binhex::parse_binhex(raw).map_err(|e| format!("decode BinHex: {e}"))?;
+/// Strip the BinHex wrapper of the file at `path` into `dir`, streaming; returns the inner archive's path.
+pub fn unwrap_binhex(path: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("open: {e}"))?;
+    let bh = arc_mac::binhex_file::decode(file).map_err(|e| format!("decode BinHex: {e}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("create folder: {e}"))?;
     let name = crate::model::host_component(&bh.name, "archive.sit");
     let inner = dir.join(name);
-    std::fs::write(&inner, &bh.data_fork).map_err(|e| format!("write inner archive: {e}"))?;
+    let (at, len) = bh.data_fork;
+    let fork = bh.data.sub(at, len).map_err(|e| e.to_string())?;
+    let mut out = std::fs::File::create(&inner).map_err(|e| format!("write inner archive: {e}"))?;
+    std::io::copy(&mut fork.reader(), &mut out).map_err(|e| format!("write inner archive: {e}"))?;
     Ok(inner)
 }
 
@@ -304,7 +300,7 @@ pub(crate) mod tests {
         std::fs::write(&f, hqx("X", b"data")).unwrap();
         assert!(matches!(classify(&f, true), HostPick::Mac { .. }));
         assert_eq!(classify(&f, false), HostPick::Plain(f.clone()));
-        let inner = unwrap_binhex(&std::fs::read(&f).unwrap(), &dir.path().join("u")).unwrap();
+        let inner = unwrap_binhex(&f, &dir.path().join("u")).unwrap();
         assert_eq!(std::fs::read(inner).unwrap(), b"data");
     }
 }

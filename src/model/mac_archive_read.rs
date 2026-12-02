@@ -9,7 +9,7 @@ use disk_core::filesystem::Filesystem;
 /// How much of a file the sniff reads: every magic sits at or near the start.
 pub const SNIFF_LIMIT: usize = 16 * 1024 * 1024;
 
-/// The largest Mac archive decoded: the decoder holds the archive and its output in memory.
+/// The largest picked host file checked for being a Mac archive; past it the scan is not worth its time.
 pub const DECODE_MAX: u64 = 512 * 1024 * 1024;
 
 /// What a decoded archive is for, which decides what is kept and how a failure reads.
@@ -24,8 +24,8 @@ pub enum ArchiveUse {
 /// A Mac archive read off the volume and decoded.
 pub struct ArchiveRead {
     pub kind: MacArchiveKind,
-    /// The file as stored (kept for `Extract` only).
-    pub raw: Vec<u8>,
+    /// The file as stored, copied to a temp file (kept for `Extract` only).
+    pub raw: Option<arc_mac::data::ArchiveData>,
     pub bytes: arc_mac::data::ArchiveData,
     pub archive: StuffItArchive,
 }
@@ -77,23 +77,15 @@ pub fn sniff(fs: &mut dyn Filesystem, entry: &FileEntry) -> Option<MacArchiveKin
     detect_mac_archive(&bytes)
 }
 
-/// Read `entry` whole, check it is a Mac archive, and decode it; the error is a status line.
+/// Copy `entry` to a temp file, check it is a Mac archive, and open it from there; the error is a
+/// status line. Nothing is held in memory but one fork at a time (ARC-010).
 pub fn read(
     fs: &mut dyn Filesystem,
     entry: &FileEntry,
     purpose: ArchiveUse,
 ) -> Result<ArchiveRead, String> {
-    if entry.size > DECODE_MAX {
-        return Err(format!(
-            "{} is larger than the {} MiB a Mac archive is decoded in.",
-            entry.name,
-            DECODE_MAX >> 20
-        ));
-    }
-    let raw = fs
-        .read_file(entry, usize::MAX)
-        .map_err(|e| format!("Read failed: {e}"))?;
-    let kind = detect_mac_archive(&raw).ok_or_else(|| match purpose {
+    let raw = spool(fs, entry).map_err(|e| format!("Read failed: {e}"))?;
+    let kind = mac_extract::detect_data(&raw).ok_or_else(|| match purpose {
         ArchiveUse::Browse => format!("{} is not a recognized Mac archive.", entry.name),
         ArchiveUse::Extract => format!(
             "{} is not a recognized Mac archive (use Extract File to save raw bytes).",
@@ -101,15 +93,29 @@ pub fn read(
         ),
     })?;
     let keep_raw = match purpose {
-        ArchiveUse::Browse => Vec::new(),
-        ArchiveUse::Extract => raw.clone(),
+        ArchiveUse::Browse => None,
+        ArchiveUse::Extract => Some(raw.sub(0, raw.len()).map_err(|e| e.to_string())?),
     };
     let (bytes, archive) =
-        mac_extract::open_bytes(raw).map_err(|e| format!("{} decode failed: {e}", entry.name))?;
+        mac_extract::open_data(raw).map_err(|e| format!("{} decode failed: {e}", entry.name))?;
     Ok(ArchiveRead {
         kind,
         raw: keep_raw,
         bytes,
         archive,
     })
+}
+
+/// `entry` streamed into a temp file that the returned data reads from and deletes when dropped.
+fn spool(fs: &mut dyn Filesystem, entry: &FileEntry) -> anyhow::Result<arc_mac::data::ArchiveData> {
+    let mut tmp = tempfile::Builder::new()
+        .prefix("rusty-archive-")
+        .tempfile()?;
+    {
+        let mut out = std::io::BufWriter::new(tmp.as_file_mut());
+        fs.write_file_to(entry, &mut out)?;
+        std::io::Write::flush(&mut out)?;
+    }
+    let file = tmp.reopen()?;
+    arc_mac::data::ArchiveData::temp_file(file, tmp.into_temp_path())
 }

@@ -11,6 +11,8 @@
 //! archives are detected and rejected.
 
 use anyhow::{bail, Result};
+
+use crate::data::ArchiveBytes;
 use std::collections::HashMap;
 
 use super::stuffit::{ForkCodec, ForkInfo, StuffItArchive, StuffItEntry};
@@ -27,7 +29,7 @@ pub fn is_stuffit5(data: &[u8]) -> bool {
 }
 
 /// [`crate::stuffit::damage_hint`], falling back to naming the header's own line-ending damage.
-fn line_ending_hint(data: &[u8]) -> &'static str {
+fn line_ending_hint<B: ArchiveBytes + ?Sized>(data: &B) -> &'static str {
     match crate::stuffit::damage_hint(data) {
         "" => {
             " - the file went through a text-mode (line-ending) conversion that rewrote the \
@@ -37,97 +39,111 @@ fn line_ending_hint(data: &[u8]) -> &'static str {
     }
 }
 
-/// A minimal big-endian cursor over the archive bytes.
-struct Cursor<'a> {
-    data: &'a [u8],
-    pos: usize,
+/// How much a [`Cursor`] reads ahead, so a walk of small headers is few reads.
+const READ_AHEAD: u64 = 64 * 1024;
+
+/// A minimal big-endian cursor over the archive, reading ahead in blocks.
+struct Cursor<'a, B: ArchiveBytes + ?Sized> {
+    data: &'a B,
+    pos: u64,
+    buf: Vec<u8>,
+    buf_at: u64,
 }
 
-impl<'a> Cursor<'a> {
-    fn need(&self, n: usize) -> Result<()> {
-        // Sizes come from the archive; on a 32-bit target pos + n can wrap.
-        if !matches!(self.pos.checked_add(n), Some(end) if end <= self.data.len()) {
+impl<'a, B: ArchiveBytes + ?Sized> Cursor<'a, B> {
+    fn new(data: &'a B, pos: u64) -> Self {
+        Cursor {
+            data,
+            pos,
+            buf: Vec::new(),
+            buf_at: 0,
+        }
+    }
+    fn take(&mut self, n: usize) -> Result<&[u8]> {
+        // Sizes come from the archive, so the end is checked before anything is read.
+        let end = self.pos.checked_add(n as u64);
+        if !matches!(end, Some(end) if end <= self.data.total()) {
             bail!("StuffIt 5: unexpected end of archive at {}", self.pos);
         }
-        Ok(())
+        let held =
+            self.pos >= self.buf_at && self.pos + n as u64 <= self.buf_at + self.buf.len() as u64;
+        if !held {
+            let want = (n as u64).max(READ_AHEAD).min(self.data.total() - self.pos);
+            self.buf = self.data.bytes_at(self.pos, want as usize)?.into_owned();
+            self.buf_at = self.pos;
+        }
+        let from = (self.pos - self.buf_at) as usize;
+        self.pos += n as u64;
+        Ok(&self.buf[from..from + n])
     }
     fn u8(&mut self) -> Result<u8> {
-        self.need(1)?;
-        let v = self.data[self.pos];
-        self.pos += 1;
-        Ok(v)
+        Ok(self.take(1)?[0])
     }
     fn u16(&mut self) -> Result<u16> {
-        self.need(2)?;
-        let v = u16::from_be_bytes([self.data[self.pos], self.data[self.pos + 1]]);
-        self.pos += 2;
-        Ok(v)
+        let b = self.take(2)?;
+        Ok(u16::from_be_bytes([b[0], b[1]]))
     }
     fn u32(&mut self) -> Result<u32> {
-        self.need(4)?;
-        let v = u32::from_be_bytes([
-            self.data[self.pos],
-            self.data[self.pos + 1],
-            self.data[self.pos + 2],
-            self.data[self.pos + 3],
-        ]);
-        self.pos += 4;
-        Ok(v)
+        let b = self.take(4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
-        self.need(n)?;
-        let s = &self.data[self.pos..self.pos + n];
-        self.pos += n;
-        Ok(s)
+    fn bytes(&mut self, n: usize) -> Result<Vec<u8>> {
+        Ok(self.take(n)?.to_vec())
+    }
+    fn four(&mut self) -> Result<[u8; 4]> {
+        let b = self.take(4)?;
+        Ok([b[0], b[1], b[2], b[3]])
     }
     fn skip(&mut self, n: usize) -> Result<()> {
-        self.need(n)?;
-        self.pos += n;
+        let end = self.pos.checked_add(n as u64);
+        if !matches!(end, Some(end) if end <= self.data.total()) {
+            bail!("StuffIt 5: unexpected end of archive at {}", self.pos);
+        }
+        self.pos += n as u64;
         Ok(())
     }
-    fn seek(&mut self, abs: usize) {
+    fn seek(&mut self, abs: u64) {
         self.pos = abs;
     }
 }
 
 /// Parse a StuffIt 5 archive into the shared [`StuffItArchive`] representation.
-pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
-    if !is_stuffit5(data) {
+pub fn parse<B: ArchiveBytes + ?Sized>(data: &B) -> Result<StuffItArchive> {
+    let magic = data.bytes_at(0, SIT5_MAGIC.len().min(data.total() as usize))?;
+    if !is_stuffit5(&magic) {
         bail!("not a StuffIt 5 archive");
     }
-    if data.len() < 100 {
+    if data.total() < 100 {
         bail!("StuffIt 5: truncated header");
     }
+    let head = data.bytes_at(0, 100)?;
     // The signature text ends in CR LF at 78; a text-mode transfer collapses it (#102).
-    if &data[78..80] != b"\r\n" {
+    if &head[78..80] != b"\r\n" {
         bail!(
             "StuffIt 5: damaged archive header - the CR LF at offset 78 reads {:02x} {:02x}{}",
-            data[78],
-            data[79],
+            head[78],
+            head[79],
             line_ending_hint(data)
         );
     }
-    let version = data[82];
+    let version = head[82];
     if version != 5 {
         bail!("StuffIt 5: unexpected archive version {version}");
     }
     // numfiles @ 92 (u16 BE), firstoffs @ 94 (u32 BE). firstoffs is the
     // authoritative offset of the first top-level entry, so we don't need to
     // walk the optional comment/hash header sections.
-    let numfiles = u16::from_be_bytes([data[92], data[93]]) as usize;
-    let firstoffs = u32::from_be_bytes([data[94], data[95], data[96], data[97]]) as usize;
+    let numfiles = u16::from_be_bytes([head[92], head[93]]) as usize;
+    let firstoffs = u32::from_be_bytes([head[94], head[95], head[96], head[97]]) as u64;
 
-    let mut cur = Cursor {
-        data,
-        pos: firstoffs,
-    };
+    let mut cur = Cursor::new(data, firstoffs);
     let mut entries = Vec::new();
     let mut dirs: HashMap<u32, Vec<String>> = HashMap::new();
 
     let mut total = numfiles;
     let mut done = 0usize;
     // Safety bound: never iterate more times than there are possible entries.
-    let max_iters = data.len() / 48 + numfiles + 16;
+    let max_iters = (data.total() / 48) as usize + numfiles + 16;
     let mut iters = 0usize;
     // The furthest byte the entries need, to report an archive cut short.
     let mut needed = 0u64;
@@ -137,8 +153,8 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
         if iters > max_iters {
             bail!("StuffIt 5: entry walk did not terminate");
         }
-        if cur.pos.saturating_add(48) > data.len() {
-            needed = needed.max(cur.pos as u64 + 48);
+        if cur.pos.saturating_add(48) > data.total() {
+            needed = needed.max(cur.pos + 48);
             break;
         }
         let offs = cur.pos as u32;
@@ -153,8 +169,8 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
         let entry_version = cur.u8()?;
         cur.skip(1)?;
         let headersize = cur.u16()? as usize;
-        let headerend = (offs as usize)
-            .checked_add(headersize)
+        let headerend = (offs as u64)
+            .checked_add(headersize as u64)
             .ok_or_else(|| anyhow::anyhow!("StuffIt 5: header size overflows"))?;
         cur.skip(1)?;
         let flags = cur.u8()?;
@@ -194,7 +210,7 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
             }
         }
 
-        let namedata = cur.bytes(namelength)?.to_vec();
+        let namedata = cur.bytes(namelength)?;
 
         if cur.pos < headerend {
             let commentsize = cur.u16()? as usize;
@@ -205,8 +221,8 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
         // Second block (present for both files and directories).
         let something = cur.u16()?;
         cur.skip(2)?;
-        let filetype = cur.bytes(4)?.try_into().unwrap();
-        let filecreator = cur.bytes(4)?.try_into().unwrap();
+        let filetype = cur.four()?;
+        let filecreator = cur.four()?;
         let finder_flags = cur.u16()?;
         if entry_version == 1 {
             cur.skip(22)?;
@@ -233,7 +249,7 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
             }
         }
 
-        let datastart = cur.pos as u64;
+        let datastart = cur.pos;
 
         let name = fs_mac::mac_roman::decode_mac_filename(&namedata);
         let parent = dirs.get(&diroffs).cloned().unwrap_or_default();
@@ -254,7 +270,7 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
                 data: None,
                 rsrc: None,
             });
-            cur.seek(datastart as usize);
+            cur.seek(datastart);
             total += dir_numfiles;
         } else {
             let rsrc = if has_resource && (resourcelength > 0 || resourcecomplen > 0) {
@@ -293,19 +309,19 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
                 data: data_fork,
                 rsrc,
             });
-            let next = (datastart as usize)
-                .checked_add(resourcecomplen as usize)
-                .and_then(|p| p.checked_add(datacomplen as usize))
+            let next = datastart
+                .checked_add(resourcecomplen as u64)
+                .and_then(|p| p.checked_add(datacomplen as u64))
                 .ok_or_else(|| anyhow::anyhow!("StuffIt 5: fork sizes overflow"))?;
-            needed = needed.max(next as u64);
+            needed = needed.max(next);
             cur.seek(next);
         }
         done += 1;
     }
 
-    let truncated = (needed > data.len() as u64).then_some(crate::stuffit::SitTruncation {
+    let truncated = (needed > data.total()).then_some(crate::stuffit::SitTruncation {
         declared: needed,
-        available: data.len() as u64,
+        available: data.total(),
     });
     Ok(StuffItArchive {
         entries,
@@ -367,7 +383,7 @@ mod tests {
     #[test]
     fn rejects_non_sit5() {
         assert!(!is_stuffit5(b"SIT!......rLau"));
-        assert!(parse(b"nope").is_err());
+        assert!(parse(&b"nope"[..]).is_err());
     }
 
     /// End-to-end against a real StuffIt 5 archive if present (decoded from its

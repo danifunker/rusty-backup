@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "arc-mac"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -119,6 +119,7 @@ dependencies = [
  "flate2",
  "fs-mac",
  "log",
+ "tempfile",
 ]
 
 [[package]]
@@ -607,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-dmg"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "arc-mac",
@@ -663,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-tape"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "arc-mac",
  "disk-core",

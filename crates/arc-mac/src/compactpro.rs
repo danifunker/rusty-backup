@@ -17,6 +17,7 @@
 //! RLE escape sequence are faithful reproductions of that reference.
 
 use crate::crc32::crc32_update;
+use crate::data::ArchiveBytes;
 use anyhow::{bail, Result};
 use byteorder::{BigEndian, ByteOrder};
 
@@ -38,6 +39,41 @@ pub fn is_compactpro(bytes: &[u8]) -> bool {
     validate_index(bytes).unwrap_or(false)
 }
 
+/// [`is_compactpro`] reading only the first bytes and the index at the end of `src`.
+pub fn is_compactpro_in<B: ArchiveBytes + ?Sized>(src: &B) -> bool {
+    index_of(src)
+        .ok()
+        .and_then(|(_, index)| validate_index_at(&index))
+        .unwrap_or(false)
+}
+
+/// The most index bytes a Compact Pro archive may have.
+const MAX_INDEX: u64 = 16 * 1024 * 1024;
+
+/// The index offset and the bytes from it to the end of `src`: the whole directory, small.
+fn index_of<B: ArchiveBytes + ?Sized>(src: &B) -> Result<(u64, Vec<u8>)> {
+    if src.total() < 8 {
+        bail!("not a Compact Pro archive");
+    }
+    let head = src.bytes_at(0, 8)?;
+    if head[0] != 1 {
+        bail!("not a Compact Pro archive");
+    }
+    let at = BigEndian::read_u32(&head[4..8]) as u64;
+    if at > src.total() {
+        bail!("Compact Pro: index offset past the end of the archive");
+    }
+    // Real indexes are kilobytes; anything far larger is not one, and is not read into memory.
+    if src.total() - at > MAX_INDEX {
+        bail!(
+            "Compact Pro: index implausibly large ({} bytes)",
+            src.total() - at
+        );
+    }
+    let index = src.bytes_at(at, (src.total() - at) as usize)?.into_owned();
+    Ok((at, index))
+}
+
 /// Walk the index and check its CRC; `Some(true)` only when everything lines
 /// up. Returns `Ok(false)` / `None`-equivalent for any structural problem so
 /// the detector never panics on hostile input.
@@ -46,6 +82,12 @@ fn validate_index(bytes: &[u8]) -> Option<bool> {
         return Some(false);
     }
     let offset = BigEndian::read_u32(bytes.get(4..8)?) as usize;
+    validate_index_at(bytes.get(offset..)?)
+}
+
+/// [`validate_index`] over `bytes`, which start at the index.
+fn validate_index_at(bytes: &[u8]) -> Option<bool> {
+    let offset = 0usize;
     // headcrc(4) + numentries(2) + commentlen(1)
     let correct = BigEndian::read_u32(bytes.get(offset..offset + 4)?);
     let mut p = offset + 4;
@@ -85,14 +127,12 @@ fn validate_index(bytes: &[u8]) -> Option<bool> {
 // Directory parsing
 // ---------------------------------------------------------------------------
 
-/// Parse a Compact Pro archive's directory into the shared entry tree. Fork
-/// data offsets are absolute within `bytes`, exactly like the StuffIt parsers.
-pub fn parse(bytes: &[u8]) -> Result<StuffItArchive> {
-    if bytes.len() < 8 || bytes[0] != 1 {
-        bail!("not a Compact Pro archive");
-    }
-    let index_offset = BigEndian::read_u32(&bytes[4..8]) as usize;
-    let mut pos = index_offset;
+/// Parse a Compact Pro archive's directory into the shared entry tree, reading only its index.
+/// Fork data offsets are absolute within `data`, exactly like the StuffIt parsers.
+pub fn parse<B: ArchiveBytes + ?Sized>(data: &B) -> Result<StuffItArchive> {
+    let (_, index) = index_of(data)?;
+    let bytes: &[u8] = &index;
+    let mut pos = 0usize;
 
     // headcrc(4) numentries(2) commentlen(1)
     if pos + 7 > bytes.len() {
