@@ -54,8 +54,8 @@ struct BlockHandle {
     _claim: Option<Claim>,
 }
 
-/// Each connection's (and each PUT's) id, for [`Claim`].
-static NEXT_HOLDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Each connection's (and each PUT's) id, for [`Claim`]; `usize`, as 32-bit PowerPC has no 64-bit atomics.
+static NEXT_HOLDER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 /// Targets held daemon-wide: (key, holder, count). Keepalive drops a vanished peer's
 /// connection, so its holds go with it in about two minutes (RMT-006).
@@ -444,7 +444,7 @@ fn receive_put(
     let dest = cbk_dest_path(root, &hdr.name)?;
     let staging = staging_path_for(staging_dir, &hdr.name);
     // One PUT per name at a time: two would append into one staging dir (RMT-012).
-    let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u64;
     // Case-folded: `FOO` and `foo` share a staging dir on a case-insensitive host.
     let key = format!("put:{}", dest.display()).to_lowercase();
     let _put = Claim::take(key, holder).ok_or_else(|| {
@@ -884,7 +884,7 @@ fn handle_conn(
     stream
         .set_write_timeout(Some(std::time::Duration::from_secs(300)))
         .ok();
-    let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u64;
     let mut reader = BufReader::new(stream.try_clone().context("cloning socket")?);
     let mut writer = BufWriter::new(stream);
     let mut handles: HashMap<u64, Box<dyn Filesystem>> = HashMap::new();
