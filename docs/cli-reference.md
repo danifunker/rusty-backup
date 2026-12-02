@@ -675,7 +675,7 @@ Usage: cp [OPTIONS] <SRC_IMAGE> <SRC> <DST_IMAGE> <DST>
 - `--case-sensitive` — Match the source case-sensitively regardless of its native rule
 - `--names` — Policy for source names the destination filesystem rejects (too long / illegal characters). Default: truncate
 - `--attrs` — Whether to carry FS-specific attributes (type/creator, Unix perms, DOS attribute bits, Amiga bits). Default: preserve
-- `--flatten` — Collapse a source tree into the destination directory when the destination filesystem has no subdirectories (CP/M, DFS, CBM, ...)
+- `--flatten` — Collapse a source tree into the destination directory when the destination filesystem has no subdirectories (CP/M, DFS, CBM, ...). Names that clash are listed first, and later copies get a `_` prefix
 - `--parents` — Auto-create missing destination parent directories
 - `--password` — Password for an encrypted source container (WinImage IMZ) or an encrypted source filesystem (APFS FileVault - the volume password or personal recovery key)
 - `--src-fs-type` — Force a specific filesystem dispatch for the SOURCE (e.g. `cpm:amstrad_data`). See `get --fs-type`
