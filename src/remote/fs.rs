@@ -176,14 +176,19 @@ impl Filesystem for RemoteFilesystem {
 
 impl Drop for RemoteFilesystem {
     fn drop(&mut self) {
-        // Best-effort handle close so a long-lived shared connection doesn't
-        // accumulate open images as the user switches between them. `try_lock`
-        // never blocks: if another op holds the lock (e.g. a big read in
-        // flight), skip and let the daemon reap the handle when the connection
-        // itself drops.
+        // Close the handle so a long-lived shared connection doesn't pile up open images.
         if let Ok(mut c) = self.conn.try_lock() {
             let _ = c.close_image(self.handle);
+            return;
         }
+        // Busy: closed once the op holding the connection is done, not left to the cap (RMT-016).
+        let (conn, handle) = (std::sync::Arc::clone(&self.conn), self.handle);
+        crate::model::worker::spawn_detached("closing a remote image handle", move || {
+            if let Ok(mut c) = conn.lock() {
+                let _ = c.close_image(handle);
+            }
+            Ok(())
+        });
     }
 }
 

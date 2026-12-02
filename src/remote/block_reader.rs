@@ -175,12 +175,19 @@ impl RemoteBlockReader {
 
 impl Drop for RemoteBlockReader {
     fn drop(&mut self) {
-        // Best-effort: close the daemon-side block handle so the image doesn't
-        // stay open after the reader goes away. `try_lock` never blocks — if an
-        // op holds the lock we skip and the daemon reaps it on disconnect.
+        // Close the daemon-side handle now, or once the op holding the connection is done: a
+        // skipped close kept a writer's claim on the image until disconnect (RMT-013).
         if let Ok(mut c) = self.conn.try_lock() {
             let _ = c.close_block(self.handle);
+            return;
         }
+        let (conn, handle) = (std::sync::Arc::clone(&self.conn), self.handle);
+        crate::model::worker::spawn_detached("closing a remote block handle", move || {
+            if let Ok(mut c) = conn.lock() {
+                let _ = c.close_block(handle);
+            }
+            Ok(())
+        });
     }
 }
 

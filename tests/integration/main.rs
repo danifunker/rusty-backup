@@ -19,6 +19,7 @@ mod filesystem_e2e;
 mod floppy_container_roundtrip;
 mod fork_export;
 mod fs_e2e_suite;
+mod remote_claims;
 mod remote_filesystem;
 mod remote_optical;
 mod resize_suite;

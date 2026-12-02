@@ -67,6 +67,8 @@ impl RemoteSession {
     pub fn connect(addr: &str) -> Result<Self> {
         let stream = connect_stream(addr).with_context(|| format!("connecting to {addr}"))?;
         stream.set_nodelay(true).ok();
+        // A daemon that vanished fails the next read in about two minutes, not never (RMT-007).
+        crate::remote::keepalive::enable(&stream);
         // A host that takes the connection but never answers must not hang the handshake.
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).ok();
         let reader = BufReader::new(stream.try_clone().context("cloning socket")?);
