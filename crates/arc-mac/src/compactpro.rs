@@ -47,6 +47,9 @@ pub fn is_compactpro_in<B: ArchiveBytes + ?Sized>(src: &B) -> bool {
         .unwrap_or(false)
 }
 
+/// The most index bytes a Compact Pro archive may have.
+const MAX_INDEX: u64 = 16 * 1024 * 1024;
+
 /// The index offset and the bytes from it to the end of `src`: the whole directory, small.
 fn index_of<B: ArchiveBytes + ?Sized>(src: &B) -> Result<(u64, Vec<u8>)> {
     if src.total() < 8 {
@@ -59,6 +62,13 @@ fn index_of<B: ArchiveBytes + ?Sized>(src: &B) -> Result<(u64, Vec<u8>)> {
     let at = BigEndian::read_u32(&head[4..8]) as u64;
     if at > src.total() {
         bail!("Compact Pro: index offset past the end of the archive");
+    }
+    // Real indexes are kilobytes; anything far larger is not one, and is not read into memory.
+    if src.total() - at > MAX_INDEX {
+        bail!(
+            "Compact Pro: index implausibly large ({} bytes)",
+            src.total() - at
+        );
     }
     let index = src.bytes_at(at, (src.total() - at) as usize)?.into_owned();
     Ok((at, index))

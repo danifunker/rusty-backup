@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Shared archive open + extraction logic used by both the CLI (`sit` verb)
 //! and the GUI archive-browse tab.
+//!
+//! An archive is read from disk as it goes (ARC-010): headers where they sit, each fork only
+//! when it is extracted, a MacBinary's payload as a window of the same file, and BinHex decoded
+//! into a temp file. Detection is magic-driven, not extension-driven.
 
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
@@ -55,12 +59,10 @@ pub struct ExtractStats {
     pub names_sanitized: usize,
 }
 
-/// How much of an archive's start detection reads; a BinHex banner must fall within it.
+/// How much of an archive's start detection reads first; a BinHex banner later on is searched for last.
 const HEAD_PEEK: u64 = 64 * 1024;
 
-/// Open and parse an archive file, reading it from disk as it goes: headers where they sit, each
-/// fork only when extracted, a MacBinary's payload as a window of the file and BinHex decoded
-/// into a temp file (ARC-010). Detection is magic-driven, not extension-driven.
+/// Open and parse an archive file, reading it from disk as it goes (ARC-010); see the module docs.
 pub fn open(path: &Path) -> Result<(ArchiveData, StuffItArchive)> {
     let file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
     open_data(ArchiveData::file(file)?)
@@ -71,9 +73,8 @@ pub fn open_bytes(raw: Vec<u8>) -> Result<(ArchiveData, StuffItArchive)> {
     open_data(ArchiveData::Mem(raw))
 }
 
-/// Detect and parse the archive in `data`, in [`super::detect::detect_mac_archive`]'s order. A loose
-/// `.hqx` or `.bin` carrying one Mac file becomes a single-entry archive, so the rest of the
-/// extract / browse path needs no special case.
+/// Detect and parse the archive in `data`, in [`super::detect::detect_mac_archive`]'s order; a
+/// loose `.hqx` or `.bin` carrying one Mac file becomes a single-entry archive.
 pub fn open_data(data: ArchiveData) -> Result<(ArchiveData, StuffItArchive)> {
     let head = data
         .bytes_at(0, data.len().min(HEAD_PEEK) as usize)?
@@ -92,15 +93,22 @@ pub fn open_data(data: ArchiveData) -> Result<(ArchiveData, StuffItArchive)> {
             return open_binhex(bh);
         }
     }
-    if let Some(opened) = open_plain(data, &head)? {
-        return Ok(opened);
-    }
     if is_stuffitx(&head) {
         bail!(
             "StuffIt X (.sitx) recognized, but native extraction is not yet \
              implemented (its catalog + data streams use the Brimstone / \
              PPMd-variant-G codec). Use `unar` for now."
         );
+    }
+    let data = match open_plain(data, &head)? {
+        Ok(opened) => return Ok(opened),
+        Err(data) => data,
+    };
+    // Last, a BinHex whose banner sits past the head (a saved mail or Usenet post).
+    if banner_later(&data) {
+        if let Ok(bh) = super::binhex_file::decode(data.reader()) {
+            return open_binhex(bh);
+        }
     }
     bail!("not a recognized Mac archive (BinHex / StuffIt / SEA / Installer Tome)");
 }
@@ -157,6 +165,9 @@ pub fn detect_data(data: &ArchiveData) -> Option<super::detect::MacArchiveKind> 
     if stuffit::find_sea_archive_in(data).ok()?.is_some() {
         return Some(K::Sea);
     }
+    if banner_later(data) && super::binhex_file::decode(data.reader()).is_ok() {
+        return Some(K::BinHexSingleFile);
+    }
     None
 }
 
@@ -166,29 +177,42 @@ pub fn detect_path(path: &Path) -> Option<super::detect::MacArchiveKind> {
     detect_data(&ArchiveData::file(file).ok()?)
 }
 
-/// The formats without a text wrapper, in detection order; `None` when `data` is none of them.
-fn open_plain(data: ArchiveData, head: &[u8]) -> Result<Option<(ArchiveData, StuffItArchive)>> {
+/// Whether a BinHex banner lies anywhere past the head of `data`, searched a chunk at a time.
+fn banner_later(data: &ArchiveData) -> bool {
+    let prefix = super::binhex_file::BANNER_PREFIX;
+    let from = HEAD_PEEK.saturating_sub(prefix.len() as u64);
+    data.len() > HEAD_PEEK
+        && crate::data::find_window(data, from, data.len(), prefix.len(), |w| w == prefix)
+            .is_ok_and(|hit| hit.is_some())
+}
+
+/// The formats without a text wrapper, in detection order; `data` back when it is none of them.
+#[allow(clippy::type_complexity)]
+fn open_plain(
+    data: ArchiveData,
+    head: &[u8],
+) -> Result<Result<(ArchiveData, StuffItArchive), ArchiveData>> {
     use super::stuffit5::is_stuffit5;
     if stuffit::is_stuffit(head) || is_stuffit5(head) {
-        return parse_sit_family(data).map(Some);
+        return parse_sit_family(data).map(Ok);
     }
     if is_stuffitx(head) {
-        return Ok(None);
+        return Ok(Err(data));
     }
     if super::compactpro::is_compactpro_in(&data) {
         let archive = super::compactpro::parse(&data)?;
-        return Ok(Some((data, archive)));
+        return Ok(Ok((data, archive)));
     }
     if super::tome::is_tome_in(&data) {
-        return parse_tome(data).map(Some);
+        return parse_tome(data).map(Ok);
     }
     if let Some(mb) = super::macbinary::layout(head, data.len()) {
-        return open_macbinary(data, mb).map(Some);
+        return open_macbinary(data, mb).map(Ok);
     }
     if stuffit::find_sea_archive_in(&data)?.is_some() {
-        return parse_sit_family(data).map(Some);
+        return parse_sit_family(data).map(Ok);
     }
-    Ok(None)
+    Ok(Err(data))
 }
 
 /// A decoded BinHex: the archive its data fork holds (SIT, SIT5, Compact Pro, SEA, Tome), else
@@ -992,6 +1016,47 @@ mod tests {
             b"DOC-RSRC",
             "Doc resource fork must be preserved at a non-colliding path"
         );
+    }
+
+    /// A BinHex whose banner follows more than the 64 KiB head (a saved mail) still opens, from a file.
+    #[test]
+    fn binhex_with_a_long_preamble_opens_from_disk() {
+        let bh = binhex::BinHexFile {
+            name: "Note".into(),
+            type_code: *b"TEXT",
+            creator_code: *b"ttxt",
+            flags: 0,
+            data_fork: b"from far down".to_vec(),
+            resource_fork: Vec::new(),
+        };
+        let mut text = "Received: by a mail host\n".repeat(4000).into_bytes();
+        assert!(text.len() as u64 > HEAD_PEEK);
+        text.extend_from_slice(binhex::build_binhex(&bh).as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.hqx");
+        std::fs::write(&path, &text).unwrap();
+        let (data, archive) = open(&path).expect("opens");
+        assert!(matches!(data, ArchiveData::File { .. }));
+        let e = &archive.entries[0];
+        assert_eq!(
+            data.decompress(e.data.as_ref().unwrap()).unwrap(),
+            b"from far down"
+        );
+        assert!(detect_path(&path).is_some());
+    }
+
+    /// A MacBinary whose last section is an unpadded data fork, with no resource fork, opens.
+    #[test]
+    fn macbinary_with_an_unpadded_final_data_fork_opens() {
+        let mut mb = build_macbinary_ii(b"Short", 0, &[7u8; 100], b"");
+        mb.truncate(128 + 100);
+        let (data, archive) = open_bytes(mb).expect("opens");
+        let e = &archive.entries[0];
+        assert_eq!(
+            data.decompress(e.data.as_ref().unwrap()).unwrap(),
+            vec![7u8; 100]
+        );
+        assert!(e.rsrc.is_none());
     }
 
     /// Build a MacBinary II archive (valid CRC) for the open_bytes tests.

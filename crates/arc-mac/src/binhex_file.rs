@@ -14,7 +14,7 @@ use byteorder::{BigEndian, ByteOrder};
 use crate::data::{ArchiveBytes, ArchiveData};
 
 /// The stable prefix of the BinHex 4.0 banner line.
-const BANNER_PREFIX: &[u8] = b"(This file must be converted with BinHex";
+pub(crate) const BANNER_PREFIX: &[u8] = b"(This file must be converted with BinHex";
 
 /// The 64-character BinHex alphabet.
 const ALPHABET: &[u8; 64] = b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr";
@@ -65,7 +65,6 @@ struct Rle<W: Write> {
     out: W,
     last: u8,
     marker: bool,
-    written: u64,
 }
 
 impl<W: Write> Rle<W> {
@@ -88,7 +87,6 @@ impl<W: Write> Rle<W> {
     }
     fn emit(&mut self, b: u8) -> std::io::Result<()> {
         self.last = b;
-        self.written += 1;
         self.out.write_all(&[b])
     }
 }
@@ -145,7 +143,6 @@ pub fn decode(input: impl Read) -> Result<DecodedBinHex> {
         out: BufWriter::new(tmp.as_file_mut()),
         last: 0,
         marker: false,
-        written: 0,
     };
     let (mut acc, mut bits) = (0u32, 0u32);
     while let Some(c) = next()? {

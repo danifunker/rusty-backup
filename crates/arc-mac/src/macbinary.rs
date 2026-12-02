@@ -215,7 +215,8 @@ pub fn layout(bytes: &[u8], total: u64) -> Option<MacBinaryLayout> {
     let sec_hdr_len = BigEndian::read_u16(&bytes[120..122]) as usize;
     let data_start = 128 + pad128(sec_hdr_len) as u64;
     let rsrc_start = data_start + pad128(data_len as usize) as u64;
-    if data_start + data_len > total || rsrc_start + rsrc_len > total {
+    // An empty resource fork may sit past an unpadded final data block; only a real one must fit.
+    if data_start + data_len > total || (rsrc_len > 0 && rsrc_start + rsrc_len > total) {
         return None;
     }
     Some(MacBinaryLayout {
