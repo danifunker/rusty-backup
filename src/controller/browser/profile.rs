@@ -132,7 +132,7 @@ pub struct PaneProfile {
 }
 
 impl PaneProfile {
-    /// Each Commander pane: any source, staged edits, wrappers, no volume tools.
+    /// Each Commander pane: any source, staged edits, wrappers, text editing; no volume tools.
     pub const fn commander() -> Self {
         PaneProfile {
             name: "commander",
@@ -152,7 +152,7 @@ impl PaneProfile {
                 fsck: false,
                 repair: false,
                 bless: false,
-                text_edit: false,
+                text_edit: true,
                 import: false,
                 metadata: false,
                 transforms: false,
@@ -293,7 +293,11 @@ mod tests {
         assert_eq!(p.sources, Sources::ALL);
         assert!(p.staging && !p.fixed_source && !p.read_only && p.wrappers);
         assert!(p.can_rename() && p.can_new_folder() && p.can_delete());
-        assert_eq!(p.tools, Tools::default());
+        let text_only = Tools {
+            text_edit: true,
+            ..Tools::default()
+        };
+        assert_eq!(p.tools, text_only);
         assert_eq!(p.listing, ListingStyle::FlatList);
         assert_eq!(p.detail, DetailPlacement::OnRequest);
     }
@@ -318,6 +322,13 @@ mod tests {
         assert_eq!(p.sources, Sources::NONE);
         assert_eq!(p.listing, ListingStyle::CombinedTree);
         assert_eq!(p.detail, DetailPlacement::SidePanel);
+    }
+
+    #[test]
+    fn commander_edits_text_but_runs_no_volume_tools() {
+        let t = PaneProfile::commander().tools;
+        assert!(t.text_edit);
+        assert!(!t.fsck && !t.repair && !t.bless && !t.import && !t.metadata && !t.transforms);
     }
 
     #[test]

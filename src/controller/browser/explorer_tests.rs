@@ -103,7 +103,7 @@ fn the_folder_tree_follows_the_listing_and_moves_it() {
 }
 
 #[test]
-fn a_commander_pane_offers_none_of_the_tools() {
+fn a_commander_pane_offers_none_of_the_volume_tools() {
     let dir = tempfile::tempdir().unwrap();
     let mut vm = BrowserPaneController::new();
     vm.apply(A::OpenImage(fat_volume(dir.path())));
@@ -113,7 +113,6 @@ fn a_commander_pane_offers_none_of_the_tools() {
         A::Fsck,
         A::Repair,
         A::Bless,
-        A::EditText,
         A::Import,
         A::EditMetadata,
     ] {
@@ -173,6 +172,38 @@ fn the_text_editor_reads_and_saves_through_the_queue_at_once() {
     });
     settle(&mut vm);
     assert!(vm.queue.is_empty() && vm.apply_review().is_none());
+    assert_eq!(root_file(&img, "HELLO.TXT").unwrap(), b"bye\r\n");
+}
+
+/// A Commander pane edits text too; its save is staged and lands on Apply.
+#[test]
+fn a_commander_pane_edits_text_and_applies_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = fat_volume(dir.path());
+    let mut vm =
+        BrowserPaneController::with_profile(PaneServices::headless(), PaneProfile::commander());
+    vm.open_fixed(img.clone(), None);
+    settle(&mut vm);
+    assert!(vm.listing.is_loaded(), "{:?}", vm.source_error());
+    click(&mut vm, "HELLO.TXT");
+    vm.apply(A::EditText);
+    settle(&mut vm);
+    let doc = vm.take_text_doc().expect("the file was read");
+    assert_eq!(doc.text, "hello\n");
+    vm.apply(A::SaveText {
+        name: doc.name,
+        folder: doc.folder,
+        text: "bye\n".into(),
+        shape: doc.shape,
+    });
+    settle(&mut vm);
+    assert_eq!(
+        root_file(&img, "HELLO.TXT").unwrap(),
+        b"hello\r\n",
+        "staged, not written"
+    );
+    vm.apply(A::Apply);
+    settle(&mut vm);
     assert_eq!(root_file(&img, "HELLO.TXT").unwrap(), b"bye\r\n");
 }
 
