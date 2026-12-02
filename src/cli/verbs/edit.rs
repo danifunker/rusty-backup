@@ -53,7 +53,7 @@ pub struct EditArgs {
 
     /// Write the file with these line endings instead of the ones it has.
     ///
-    /// One of `lf` (`unix`), `crlf` (`dos`) or `cr` (`mac`). Without this the
+    /// One of `lf` (`unix`), `crlf` (`dos`), `cr` (`mac`) or `rs` (`qnx`). Without this the
     /// file keeps whatever it was found with - endings are read from the
     /// content, never assumed from the filesystem, because a DOS-formatted
     /// volume holds LF-only files all the time.

@@ -1959,6 +1959,7 @@ impl BrowseView {
                         (LineEnding::Lf, "LF (Unix)"),
                         (LineEnding::CrLf, "CRLF (DOS)"),
                         (LineEnding::Cr, "CR (classic Mac)"),
+                        (LineEnding::Rs, "RS (QNX 2)"),
                     ] {
                         if ui.selectable_label(ed.shape.ending == v, label).clicked()
                             && ed.shape.ending != v

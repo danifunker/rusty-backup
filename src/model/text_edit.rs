@@ -78,6 +78,8 @@ pub enum LineEnding {
     CrLf,
     /// Classic Mac OS (pre-OS X).
     Cr,
+    /// QNX 2, which ends each line with the record separator (0x1E).
+    Rs,
 }
 
 impl LineEnding {
@@ -86,6 +88,7 @@ impl LineEnding {
             Self::Lf => "LF",
             Self::CrLf => "CRLF",
             Self::Cr => "CR",
+            Self::Rs => "RS",
         }
     }
 
@@ -98,6 +101,7 @@ impl LineEnding {
             "lf" | "unix" | "linux" | "n" => Some(Self::Lf),
             "crlf" | "dos" | "windows" | "rn" => Some(Self::CrLf),
             "cr" | "mac" | "classicmac" | "r" => Some(Self::Cr),
+            "rs" | "qnx" | "qnx2" => Some(Self::Rs),
             _ => None,
         }
     }
@@ -107,6 +111,7 @@ impl LineEnding {
             Self::Lf => b"\n",
             Self::CrLf => b"\r\n",
             Self::Cr => b"\r",
+            Self::Rs => b"\x1e",
         }
     }
 }
@@ -223,7 +228,7 @@ pub fn looks_binary(bytes: &[u8]) -> Option<String> {
     }
     let odd = bytes
         .iter()
-        .filter(|&&b| b < 0x09 || (0x0E..0x20).contains(&b))
+        .filter(|&&b| b < 0x09 || ((0x0E..0x20).contains(&b) && b != 0x1E))
         .count();
     // 2% of control bytes is already far more than any real text file.
     if odd * 50 > bytes.len() {
@@ -241,6 +246,7 @@ pub fn detect_line_ending(bytes: &[u8]) -> (LineEnding, bool) {
     let mut crlf = 0usize;
     let mut lone_lf = 0usize;
     let mut lone_cr = 0usize;
+    let mut rs = 0usize;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
@@ -253,15 +259,21 @@ pub fn detect_line_ending(bytes: &[u8]) -> (LineEnding, bool) {
                 lone_cr += 1;
             }
             b'\n' => lone_lf += 1,
+            0x1E => rs += 1,
             _ => {}
         }
         i += 1;
     }
-    let kinds = [crlf, lone_lf, lone_cr].iter().filter(|&&n| n > 0).count();
+    let kinds = [crlf, lone_lf, lone_cr, rs]
+        .iter()
+        .filter(|&&n| n > 0)
+        .count();
     let mixed = kinds > 1;
     // Ties go to CRLF then LF: a file with one of each is more likely a DOS file
     // with a stray LF than a Unix file with a stray CR.
-    let dominant = if crlf >= lone_lf && crlf >= lone_cr && crlf > 0 {
+    let dominant = if rs > crlf.max(lone_lf).max(lone_cr) {
+        LineEnding::Rs
+    } else if crlf >= lone_lf && crlf >= lone_cr && crlf > 0 {
         LineEnding::CrLf
     } else if lone_cr > lone_lf {
         LineEnding::Cr
@@ -332,7 +344,10 @@ pub fn decode_for_edit(
     let (ending, mixed_endings) = detect_line_ending(bytes);
     // Normalise to LF for the editor. CRLF first so a CRLF file does not leave
     // stray CRs behind.
-    let text = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    let mut text = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    if ending == LineEnding::Rs {
+        text = text.replace('\u{1e}', "\n");
+    }
 
     Ok(DecodedText {
         text,
@@ -643,5 +658,21 @@ mod tests {
         assert!(bytes.ends_with(b"\r\n"));
         let back = decode_for_edit(&bytes, "human68k", None).expect("decode");
         assert_eq!(back.text, "日本\n");
+    }
+
+    /// QNX 2 text ends lines with RS (0x1E); it opens as lines and saves back as RS.
+    #[test]
+    fn qnx2_rs_text_round_trips() {
+        let bytes = b"#include <stdio.h>\x1emain()\x1e{\x1e\tprintf(\"hi\");\x1e}\x1e";
+        assert_eq!(looks_binary(bytes), None);
+        let d = decode_for_edit(bytes, "QNX 2", None).expect("decode");
+        assert_eq!(d.shape.ending, LineEnding::Rs);
+        assert!(!d.shape.mixed_endings);
+        assert!(d.text.starts_with("#include <stdio.h>\nmain()\n"));
+        let edited = d.text.replace("hi", "hello");
+        let out = encode_after_edit(&edited, &d.shape, false).expect("encode");
+        let want = b"#include <stdio.h>\x1emain()\x1e{\x1e\tprintf(\"hello\");\x1e}\x1e";
+        assert_eq!(out, want.to_vec());
+        assert_eq!(LineEnding::parse("qnx"), Some(LineEnding::Rs));
     }
 }
