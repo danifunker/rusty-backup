@@ -15,7 +15,7 @@ pub use rb_fsimporter::{
     Expander, Host, ImportConflict, NoHost,
 };
 
-/// Largest zip read whole to look for MacZip fields; MacZip archives are floppy-era small.
+/// Largest zip taken as MacZip: its import still reads it whole (ARC-010), and real ones are small.
 const MACZIP_PROBE_MAX: u64 = 256 * 1024 * 1024;
 
 /// An image's browsable volumes, each with the subfolder it lands in.
@@ -46,8 +46,8 @@ impl Expander for AppExpander {
     fn is_maczip(&self, path: &Path) -> bool {
         let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= MACZIP_PROBE_MAX);
         small
-            && std::fs::read(path)
-                .map(|b| arc_mac::maczip::is_maczip(b.as_slice()))
+            && std::fs::File::open(path)
+                .map(|mut f| arc_mac::maczip::is_maczip_from(&mut f))
                 .unwrap_or(false)
     }
 

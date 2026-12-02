@@ -1,6 +1,6 @@
 [package]
 name = "rb-fsexporter"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
@@ -13,10 +13,12 @@ categories = ["filesystem", "emulators"]
 
 [features]
 # Only for a Rust 1.73 toolchain; see disk-core.
-rust173-polyfill = ["disk-core/rust173-polyfill", "fs-mac/rust173-polyfill"]
+rust173-polyfill = ["disk-core/rust173-polyfill", "fs-mac/rust173-polyfill", "fs-mac-unicode/rust173-polyfill"]
 
 [dependencies]
 disk-core = { path = "../disk-core", version = "0.3", features = ["fs"] }
+# HFS+ decomposition and case folding, for the names a Mac host folder treats as one.
+fs-mac-unicode = { path = "../fs-mac-unicode", version = "0.2.1" }
 # The fork writers (AppleDouble, MacBinary, BinHex), without HFS in the dependency tree.
 fs-mac = { path = "../fs-mac", version = "0.2", default-features = false, features = ["fork-export"] }
 anyhow = "1"

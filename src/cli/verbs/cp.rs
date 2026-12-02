@@ -237,12 +237,34 @@ pub fn run(args: CpArgs) -> Result<()> {
         args.case_sensitive,
         src.case_insensitive_lookup(),
     );
-    let stats = if has_glob_chars(&args.src) || !args.exclude.is_empty() {
-        copy_glob(&mut *src, &mut *dst, &args, &opts, case_insensitive)?
+    let mut stats = CopyStats::default();
+    let copied = if has_glob_chars(&args.src) || !args.exclude.is_empty() {
+        copy_glob(
+            &mut *src,
+            &mut *dst,
+            &args,
+            &opts,
+            case_insensitive,
+            &mut stats,
+        )
     } else {
-        copy_literal(&mut *src, &mut *dst, &args, &opts)?
+        copy_literal(&mut *src, &mut *dst, &args, &opts, &mut stats)
     };
 
+    if let Err(e) = copied {
+        let done = stats.files + stats.dirs + stats.symlinks;
+        let sync = move || {
+            let synced = dst.sync_metadata().map_err(|e| e.to_string());
+            drop(dst);
+            drop(src);
+            synced
+        };
+        let err = super::keep_partial(e, done, "item(s) copied", sync, || commit.commit());
+        if done > 0 {
+            summarize(&stats);
+        }
+        return Err(err);
+    }
     dst.sync_metadata()
         .map_err(|e| anyhow!("sync_metadata: {e}"))?;
     drop(dst);
@@ -317,7 +339,8 @@ fn copy_literal(
     dst: &mut dyn EditableFilesystem,
     args: &CpArgs,
     opts: &CopyOptions,
-) -> Result<CopyStats> {
+    stats: &mut CopyStats,
+) -> Result<()> {
     let entry = super::ls::resolve_path(src, &args.src)
         .with_context(|| format!("resolving source {:?}", args.src))?;
     if entry.is_directory() && !args.recursive {
@@ -337,7 +360,6 @@ fn copy_literal(
     )?;
     preflight_free_space(dst, need, args)?;
 
-    let mut stats = CopyStats::default();
     if entry.path == "/" || entry.name == "/" {
         // Whole-volume source: there's no named directory to recreate, so
         // copy the root's children straight into the destination directory
@@ -354,16 +376,16 @@ fn copy_literal(
                 &dest_dir,
                 &child.name,
                 opts,
-                &mut stats,
+                stats,
                 &logger,
             )?;
         }
-        return Ok(stats);
+        return Ok(());
     }
 
     let (parent, name) = decide_dest_target(dst, &args.dst, &entry, args.parents)?;
-    copy::copy_into(src, &entry, dst, &parent, &name, opts, &mut stats, &logger)?;
-    Ok(stats)
+    copy::copy_into(src, &entry, dst, &parent, &name, opts, stats, &logger)?;
+    Ok(())
 }
 
 /// Glob source: walk the volume, lay each match under DST rooted at the
@@ -374,7 +396,8 @@ fn copy_glob(
     args: &CpArgs,
     opts: &CopyOptions,
     case_insensitive: bool,
-) -> Result<CopyStats> {
+    stats: &mut CopyStats,
+) -> Result<()> {
     let includes = compile_patterns(&args.src, case_insensitive)?;
     let mut excludes = Vec::new();
     for ex in &args.exclude {
@@ -402,7 +425,6 @@ fn copy_glob(
 
     let glob_root = compute_glob_root(&args.src);
     let dst_root = args.dst.trim_end_matches('/').to_string();
-    let mut stats = CopyStats::default();
     for (_, entry, full) in matches {
         let rel = strip_root_prefix(&full, &glob_root);
         let (rel_dir, base) = match rel.rsplit_once('/') {
@@ -426,9 +448,9 @@ fn copy_glob(
                 .map(str::to_string),
         );
         let parent = ensure_dir_components(dst, &parts)?;
-        copy::copy_into(src, &entry, dst, &parent, &base, opts, &mut stats, &logger)?;
+        copy::copy_into(src, &entry, dst, &parent, &base, opts, stats, &logger)?;
     }
-    Ok(stats)
+    Ok(())
 }
 
 /// Decide the destination parent directory + final name for a literal copy,

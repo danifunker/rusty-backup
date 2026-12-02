@@ -103,28 +103,49 @@ pub fn run_with_budget(
         }
         let mut count_files = 0u64;
         let mut count_dirs = 0u64;
-        for (parent, entry, full) in matches {
-            // Looked up again: earlier deletes can move a record (an HFS B-tree reshuffle), so a
-            // handle from the walk, or a listing kept from before, may be stale (LFI-024).
-            let fresh =
-                disk_core::filesystem::lookup_child(fs.as_filesystem_mut(), &parent, &entry.name)
-                    .map_err(|e| anyhow!("list_directory for {full}: {e}"))?;
-            let Some(entry) = fresh else {
-                continue;
-            };
-            if entry.is_directory() {
-                if !args.recursive {
-                    out_stdout(format!("  SKIP {full} (directory; pass --recursive)"));
+        let remove_all = || -> Result<()> {
+            for (parent, entry, full) in matches {
+                // Looked up again: earlier deletes can move a record (an HFS B-tree reshuffle), so a
+                // handle from the walk, or a listing kept from before, may be stale (LFI-024).
+                let fresh = disk_core::filesystem::lookup_child(
+                    fs.as_filesystem_mut(),
+                    &parent,
+                    &entry.name,
+                )
+                .map_err(|e| anyhow!("list_directory for {full}: {e}"))?;
+                let Some(entry) = fresh else {
                     continue;
+                };
+                if entry.is_directory() {
+                    if !args.recursive {
+                        out_stdout(format!("  SKIP {full} (directory; pass --recursive)"));
+                        continue;
+                    }
+                    fs.delete_recursive(&parent, &entry)
+                        .map_err(|e| anyhow!("delete_recursive {full}: {e}"))?;
+                    count_dirs += 1;
+                } else {
+                    fs.delete_entry(&parent, &entry)
+                        .map_err(|e| anyhow!("delete_entry {full}: {e}"))?;
+                    count_files += 1;
                 }
-                fs.delete_recursive(&parent, &entry)
-                    .map_err(|e| anyhow!("delete_recursive {full}: {e}"))?;
-                count_dirs += 1;
-            } else {
-                fs.delete_entry(&parent, &entry)
-                    .map_err(|e| anyhow!("delete_entry {full}: {e}"))?;
-                count_files += 1;
             }
+            Ok(())
+        };
+        if let Err(e) = remove_all() {
+            let sync = move || {
+                let synced = fs.sync_metadata().map_err(|e| e.to_string());
+                drop(fs);
+                synced
+            };
+            let done = count_files + count_dirs;
+            return Err(super::keep_partial(
+                e,
+                done,
+                "item(s) removed",
+                sync,
+                || commit.commit(),
+            ));
         }
         fs.sync_metadata()
             .map_err(|e| anyhow!("sync_metadata: {e}"))?;

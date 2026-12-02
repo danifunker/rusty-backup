@@ -479,10 +479,24 @@ pub fn run_with_budget(
         if args.force {
             bail!("--force does not apply to a {{A..B}} destination range");
         }
-        for nm in &names {
+        for (made, nm) in names.iter().enumerate() {
             let mut zr = ZeroReader { remaining: n };
-            fs.create_file(&parent, nm, &mut zr, n, &options)
-                .map_err(|e| crate::cli::resolve::write_open_error("create_file", e))?;
+            if let Err(e) = fs.create_file(&parent, nm, &mut zr, n, &options) {
+                let e = crate::cli::resolve::write_open_error("create_file", e);
+                let sync = move || {
+                    let synced = fs.sync_metadata().map_err(|e| e.to_string());
+                    drop(fs);
+                    synced
+                };
+                let done = made as u64;
+                return Err(super::keep_partial(
+                    e,
+                    done,
+                    "file(s) created",
+                    sync,
+                    || commit.commit(),
+                ));
+            }
         }
         log_stderr(format!("Created {} files", names.len()));
     } else if let Some(n) = args.zero {

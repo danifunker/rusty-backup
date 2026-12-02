@@ -3,6 +3,13 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.2
+
+### Fixed
+- On macOS, case-collision detection keys on HFS+ decomposition and case folding
+  (via `fs-mac-unicode`), so NFC and NFD spellings of one name collide as they do
+  on APFS and HFS+. Other hosts keep the lowercase key.
+
 ## 0.2.1
 
 ### Fixed

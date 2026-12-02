@@ -663,3 +663,22 @@ fn streamed_fork_formats_match_the_whole_file_builders() {
         }
     }
 }
+
+/// NFC and NFD spellings, and case, collide where the host folds (FEX-008).
+#[test]
+fn collision_key_folds_case_and_normalisation() {
+    let (nfc, nfd) = ("caf\u{e9}", "cafe\u{301}");
+    assert_eq!(
+        collision_key(nfc, true) == collision_key(nfd, true),
+        cfg!(target_os = "macos")
+    );
+    assert_eq!(collision_key("README", true), collision_key("readme", true));
+    assert_ne!(
+        collision_key("README", false),
+        collision_key("readme", false)
+    );
+    assert_eq!(
+        collision_key(nfc, false) == collision_key(nfd, false),
+        cfg!(target_os = "macos")
+    );
+}
