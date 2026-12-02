@@ -1003,14 +1003,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.files, 3);
-        let bytes = std::fs::read(&path).unwrap();
-        let archive = arc_mac::stuffit::parse(&bytes).unwrap();
+        let bytes = arc_mac::data::ArchiveData::Mem(std::fs::read(&path).unwrap());
+        let archive = arc_mac::stuffit::parse(bytes.as_slice().unwrap()).unwrap();
         let hello = archive
             .entries
             .iter()
             .find(|e| e.name == "HELLO.TXT")
             .expect("HELLO.TXT in sit");
-        let data = arc_mac::stuffit::decompress_fork(&bytes, hello.data.as_ref().unwrap()).unwrap();
+        let data = bytes.decompress(hello.data.as_ref().unwrap()).unwrap();
         assert_eq!(data, b"hello world");
     }
 
@@ -1048,14 +1048,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.files, 3);
-        let raw = std::fs::read(&path).unwrap();
-        let (bytes, archive) = arc_mac::mar::parse(&raw).unwrap();
+        let bytes = arc_mac::data::ArchiveData::Mem(std::fs::read(&path).unwrap());
+        let archive = arc_mac::mar::parse(&bytes).unwrap();
         let hello = archive
             .entries
             .iter()
             .find(|e| e.name == "HELLO.TXT")
             .expect("HELLO.TXT in mar");
-        let data = arc_mac::stuffit::decompress_fork(&bytes, hello.data.as_ref().unwrap()).unwrap();
+        let data = bytes.decompress(hello.data.as_ref().unwrap()).unwrap();
         assert_eq!(data, b"hello world");
     }
 

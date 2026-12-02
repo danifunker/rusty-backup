@@ -26,7 +26,7 @@ pub struct ArchiveRead {
     pub kind: MacArchiveKind,
     /// The file as stored (kept for `Extract` only).
     pub raw: Vec<u8>,
-    pub bytes: Vec<u8>,
+    pub bytes: arc_mac::data::ArchiveData,
     pub archive: StuffItArchive,
 }
 

@@ -26,6 +26,7 @@
 pub mod bitreader_be;
 pub mod compactpro;
 mod crc32;
+pub mod data;
 pub mod detect;
 pub mod extract;
 pub mod macbinary;

@@ -111,7 +111,7 @@ pub struct ArchiveViewer {
     pub rows: Vec<ArchiveRow>,
     pub marked: Vec<bool>,
     pub format: ForkFormat,
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<arc_mac::data::ArchiveData>,
     archive: StuffItArchive,
 }
 
@@ -133,7 +133,7 @@ pub struct ArchiveSave {
     pub kind: MacArchiveKind,
     pub format: ForkFormat,
     raw: Vec<u8>,
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<arc_mac::data::ArchiveData>,
     archive: StuffItArchive,
 }
 
@@ -358,7 +358,7 @@ impl BrowserPaneController {
                     marked: vec![true; rows.len()],
                     rows,
                     format: ForkFormat::BinHex,
-                    bytes: read.bytes,
+                    bytes: std::sync::Arc::new(read.bytes),
                     archive: read.archive,
                 });
             }
@@ -368,7 +368,7 @@ impl BrowserPaneController {
                     kind: read.kind,
                     format: ForkFormat::BinHex,
                     raw: read.raw,
-                    bytes: read.bytes,
+                    bytes: std::sync::Arc::new(read.bytes),
                     archive: read.archive,
                 });
             }

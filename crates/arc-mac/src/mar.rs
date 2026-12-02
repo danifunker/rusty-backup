@@ -42,11 +42,11 @@
 
 use anyhow::{bail, Context, Result};
 
+use crate::data::ArchiveData;
+
 use fs_mac::mac_roman::{decode_mac_filename, utf8_to_mac_roman};
 
-use super::stuffit::{
-    crc16_arc, ForkCodec, ForkInfo, StuffItArchive, StuffItEntry, StuffItInputNode,
-};
+use super::stuffit::{ForkCodec, ForkInfo, StuffItArchive, StuffItEntry, StuffItInputNode};
 
 const MAR_MAGIC: u32 = 0x4d41_5280; // 'MAR\x80'
 const MAR_FILE: u32 = 0x6669_6c65; // 'file'
@@ -124,21 +124,19 @@ pub fn is_mar(data: &[u8]) -> bool {
 // Reader
 // ---------------------------------------------------------------------------
 
-/// Parse a MAR archive. Returns the decoded byte buffer (fork offsets in the
-/// entries are absolute within it) plus the parsed directory — the same
-/// `(Vec<u8>, StuffItArchive)` shape every other Mac-archive parser returns, so
-/// `super::extract` handles it unchanged. Forks are modelled as **stored**
-/// (method 0) over the returned buffer; each fork's MAR CRC-32 is verified here.
-pub fn parse(data: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
-    if !is_mar_header(data) {
-        if data.len() >= 2 && data[..2] == LZW_MAGIC {
+/// Parse a MAR archive in `data`. Forks are stored [`ForkCodec::Mar`] references into `data`,
+/// each checked against its MAR CRC-32 when read (ARC-010).
+pub fn parse(data: &ArchiveData) -> Result<StuffItArchive> {
+    let head = data.bytes_at(0, (data.len() as usize).min(HEADER_LEN))?;
+    if !is_mar_header(&head) {
+        if head.len() >= 2 && head[..2] == LZW_MAGIC {
             bail!(
                 "MAR archive is LZW-compressed (Unix `compress`); only stored MAR is \
                  supported so far. Decompress it first (e.g. `uncompress`) or open it \
                  with the `mar` tool."
             );
         }
-        if data.len() >= 4 && data[..4] == LZ4_MAGIC {
+        if head.len() >= 4 && head[..4] == LZ4_MAGIC {
             bail!(
                 "MAR archive is LZ4-compressed; only stored MAR is supported so far. \
                  Decompress the LZ4 frame first."
@@ -148,25 +146,39 @@ pub fn parse(data: &[u8]) -> Result<(Vec<u8>, StuffItArchive)> {
     }
 
     let mut entries: Vec<StuffItEntry> = Vec::new();
-    let mut pos = 0usize;
+    let mut pos = 0u64;
     parse_record(data, &mut pos, &[], &mut entries).context("parsing MAR archive")?;
+    Ok(StuffItArchive {
+        entries,
+        truncated: None,
+        damage: Vec::new(),
+    })
+}
 
-    Ok((
-        data.to_vec(),
-        StuffItArchive {
-            entries,
-            truncated: None,
-            damage: Vec::new(),
-        },
-    ))
+/// Copy one [`ForkCodec::Mar`] fork out of `archive`, checking its MAR CRC-32.
+pub(crate) fn decompress_fork(archive: &[u8], fork: &ForkInfo) -> Result<Vec<u8>> {
+    let start = fork.offset as usize;
+    let end = start.saturating_add(fork.compressed_len as usize);
+    if end > archive.len() {
+        bail!("MAR fork runs past the end of the archive");
+    }
+    let payload = &archive[start..end];
+    let got = mar_crc32(payload);
+    if got != fork.crc32 {
+        bail!(
+            "MAR fork CRC mismatch (got {got:#010x}, expected {:#010x})",
+            fork.crc32
+        );
+    }
+    Ok(payload.to_vec())
 }
 
 /// Parse one record at `*pos` (advancing it past the record and any fork
 /// blocks / nested children), appending the entry (and, for folders, its
 /// descendants) to `entries`.
 fn parse_record(
-    data: &[u8],
-    pos: &mut usize,
+    data: &ArchiveData,
+    pos: &mut u64,
     parent_path: &[String],
     entries: &mut Vec<StuffItEntry>,
 ) -> Result<()> {
@@ -174,15 +186,16 @@ fn parse_record(
     if parent_path.len() > 256 {
         bail!("MAR folders nested more than 256 deep");
     }
-    if *pos + HEADER_LEN > data.len() {
+    if *pos + HEADER_LEN as u64 > data.len() {
         bail!("truncated MAR record header");
     }
-    let hdr = &data[*pos..*pos + HEADER_LEN];
+    let hdr = data.bytes_at(*pos, HEADER_LEN)?;
+    let hdr: &[u8] = &hdr;
     if !is_mar_header(hdr) {
         bail!("bad MAR record header (magic/CRC)");
     }
     let id = u32_be(hdr, 4);
-    *pos += HEADER_LEN;
+    *pos += HEADER_LEN as u64;
 
     let name = read_name(hdr);
     let mut path = parent_path.to_vec();
@@ -201,8 +214,7 @@ fn parse_record(
             let comment_size = u32_be(hdr, 80);
             let data_fork = read_block(data, pos, data_size, "data")?;
             let rsrc_fork = read_block(data, pos, rsrc_size, "resource")?;
-            // Comments are decoded + CRC-verified for integrity but dropped
-            // (the archive model has nowhere to put a Finder comment).
+            // Skipped: the archive model has nowhere to put a Finder comment.
             let _ = read_block(data, pos, comment_size, "comment")?;
             entries.push(StuffItEntry {
                 path,
@@ -231,15 +243,15 @@ fn parse_record(
                 rsrc: None,
             });
             loop {
-                if *pos + HEADER_LEN > data.len() {
+                if *pos + HEADER_LEN as u64 > data.len() {
                     bail!("MAR folder is not terminated (missing '----' record)");
                 }
-                let child = &data[*pos..*pos + HEADER_LEN];
-                if !is_mar_header(child) {
+                let child = data.bytes_at(*pos, HEADER_LEN)?;
+                if !is_mar_header(&child) {
                     bail!("bad MAR record header inside folder");
                 }
-                if u32_be(child, 4) == MAR_FOLDER_END {
-                    *pos += HEADER_LEN;
+                if u32_be(&child, 4) == MAR_FOLDER_END {
+                    *pos += HEADER_LEN as u64;
                     break;
                 }
                 parse_record(data, pos, &path, entries)?;
@@ -257,40 +269,35 @@ fn read_name(hdr: &[u8]) -> String {
     decode_mac_filename(&hdr[NAME_OFF + 1..NAME_OFF + 1 + len])
 }
 
-/// Read one fork/comment block: `size` payload bytes, a 4-byte big-endian
-/// MAR CRC-32 (verified), then zero padding to a 128-byte boundary. Advances
-/// `*pos` past the whole block. Returns a stored [`ForkInfo`] pointing at the
-/// payload, or `None` for an empty block.
-fn read_block(data: &[u8], pos: &mut usize, size: u32, what: &str) -> Result<Option<ForkInfo>> {
+/// One fork/comment block: `size` payload bytes, a 4-byte big-endian MAR CRC-32, then zero
+/// padding to 128 bytes. Advances `*pos` past it; a lazy [`ForkCodec::Mar`] fork, `None` if empty.
+fn read_block(
+    data: &ArchiveData,
+    pos: &mut u64,
+    size: u32,
+    what: &str,
+) -> Result<Option<ForkInfo>> {
     if size == 0 {
         return Ok(None);
     }
-    let size = size as usize;
     let payload_start = *pos;
-    let crc_at = payload_start + size;
-    let pad = (128 - ((size + 4) & 127)) & 127;
+    let crc_at = payload_start + size as u64;
+    let pad = (128 - ((size as u64 + 4) & 127)) & 127;
     let block_end = crc_at + 4 + pad;
     if block_end > data.len() {
         bail!("MAR {what} block extends past end of archive");
     }
-    let payload = &data[payload_start..crc_at];
-    let want = u32_be(data, crc_at);
-    let got = mar_crc32(payload);
-    if got != want {
-        bail!("MAR {what} fork CRC mismatch (got {got:#010x}, expected {want:#010x})");
-    }
+    let want = u32_be(&data.bytes_at(crc_at, 4)?, 0);
     *pos = block_end;
     Ok(Some(ForkInfo {
         method: 0,
-        codec: ForkCodec::StuffIt,
+        codec: ForkCodec::Mar,
         encrypted: false,
-        uncompressed_len: size as u32,
-        compressed_len: size as u32,
-        // The shared store-path decoder (`stuffit::decompress_fork`) re-checks
-        // CRC-16/ARC, so seed it with the value of the verbatim payload.
-        crc: crc16_arc(payload),
-        crc32: 0,
-        offset: payload_start as u64,
+        uncompressed_len: size,
+        compressed_len: size,
+        crc: 0,
+        crc32: want,
+        offset: payload_start,
     }))
 }
 
@@ -431,6 +438,8 @@ fn put_u32(buf: &mut [u8], i: usize, v: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use crate::data::ArchiveData;
     use crate::stuffit::{decompress_fork, StuffItInput};
 
     fn file_node(
@@ -473,7 +482,8 @@ mod tests {
         let bytes = build_archive("ignored", &[node]).unwrap();
 
         assert!(is_mar(&bytes), "writer output is detected as MAR");
-        let (buf, arc) = parse(&bytes).unwrap();
+        let buf = ArchiveData::Mem(bytes.clone());
+        let arc = parse(&buf).unwrap();
         assert_eq!(arc.entries.len(), 1);
         let e = &arc.entries[0];
         assert_eq!(e.name, "Test File");
@@ -481,9 +491,9 @@ mod tests {
         assert_eq!(&e.type_code, b"APPL");
         assert_eq!(&e.creator_code, b"TEST");
         assert_eq!(e.create_date, 0xA7E1_1134);
-        let df = decompress_fork(&buf, e.data.as_ref().unwrap()).unwrap();
+        let df = buf.decompress(e.data.as_ref().unwrap()).unwrap();
         assert_eq!(df, data, "data fork round-trips byte-exact");
-        let rf = decompress_fork(&buf, e.rsrc.as_ref().unwrap()).unwrap();
+        let rf = buf.decompress(e.rsrc.as_ref().unwrap()).unwrap();
         assert_eq!(rf, rsrc, "resource fork round-trips byte-exact");
     }
 
@@ -495,19 +505,17 @@ mod tests {
             file_node("RsrcOnly", b"rsrc", b"RSED", &[], b"only rsrc"),
         ];
         let bytes = build_archive("Holder", &nodes).unwrap();
-        let (buf, arc) = parse(&bytes).unwrap();
+        let buf = ArchiveData::Mem(bytes.clone());
+        let arc = parse(&buf).unwrap();
         // Two files wrapped in the synthetic "Holder" folder.
         assert!(arc.entries.iter().any(|e| e.is_dir && e.name == "Holder"));
         let d = arc.entries.iter().find(|e| e.name == "DataOnly").unwrap();
         assert!(d.data.is_some() && d.rsrc.is_none());
-        assert_eq!(
-            decompress_fork(&buf, d.data.as_ref().unwrap()).unwrap(),
-            b"hello"
-        );
+        assert_eq!(buf.decompress(d.data.as_ref().unwrap()).unwrap(), b"hello");
         let r = arc.entries.iter().find(|e| e.name == "RsrcOnly").unwrap();
         assert!(r.data.is_none() && r.rsrc.is_some());
         assert_eq!(
-            decompress_fork(&buf, r.rsrc.as_ref().unwrap()).unwrap(),
+            buf.decompress(r.rsrc.as_ref().unwrap()).unwrap(),
             b"only rsrc"
         );
     }
@@ -529,7 +537,8 @@ mod tests {
             children: vec![file_node("Top", b"TEXT", b"ttxt", b"top data", &[]), inner],
         };
         let bytes = build_archive("ignored", &[root]).unwrap();
-        let (_buf, arc) = parse(&bytes).unwrap();
+        let _buf = ArchiveData::Mem(bytes.clone());
+        let arc = parse(&_buf).unwrap();
         let leaf = arc.entries.iter().find(|e| e.name == "Leaf").unwrap();
         assert_eq!(
             leaf.path,
@@ -542,19 +551,23 @@ mod tests {
 
     #[test]
     fn rejects_non_mar() {
-        assert!(parse(b"not a mar at all, definitely not 128 bytes of header....").is_err());
+        assert!(parse(&ArchiveData::Mem(
+            b"not a mar at all, definitely not 128 bytes of header....".to_vec()
+        ))
+        .is_err());
         // LZW/LZ4-wrapped MAR is recognized but reported as unsupported.
-        let lzw = parse(&[0x1f, 0x9d, 0x90, 0x00]).unwrap_err().to_string();
+        let lzw = parse(&ArchiveData::Mem(vec![0x1f, 0x9d, 0x90, 0x00]))
+            .unwrap_err()
+            .to_string();
         assert!(lzw.contains("LZW"), "LZW wrapper reported: {lzw}");
-        let lz4 = parse(&[0x04, 0x22, 0x4d, 0x18, 0x00])
+        let lz4 = parse(&ArchiveData::Mem(vec![0x04, 0x22, 0x4d, 0x18, 0x00]))
             .unwrap_err()
             .to_string();
         assert!(lz4.contains("LZ4"), "LZ4 wrapper reported: {lz4}");
     }
 
-    /// Validate against a real `.mar` if one is present locally (not committed).
-    /// Mirrors `stuffit::parse_real_samples_if_present`. `parse` verifies every
-    /// fork's MAR CRC-32, so a clean parse proves byte-correct decoding.
+    /// Validate against a real `.mar` if one is present locally (not committed); reading each
+    /// fork checks its MAR CRC-32, so clean reads prove byte-correct decoding.
     #[test]
     fn parse_real_mar_if_present() {
         let path = std::path::Path::new("/Users/dani/Downloads/Bumpaint_1.0.mar");
@@ -563,7 +576,8 @@ mod tests {
             return;
         };
         assert!(is_mar(&raw), "real sample detected as MAR");
-        let (buf, arc) = parse(&raw).expect("real MAR parses (all fork CRCs verified)");
+        let buf = ArchiveData::Mem(raw.clone());
+        let arc = parse(&buf).expect("real MAR parses");
         assert_eq!(arc.entries.len(), 1, "Bumpaint is a single application");
         let e = &arc.entries[0];
         assert_eq!(e.name, "Bumpaint 1.0");
@@ -571,10 +585,10 @@ mod tests {
         assert_eq!(&e.creator_code, b"BUMP");
         let data = e.data.as_ref().expect("APPL has a data fork");
         let rsrc = e.rsrc.as_ref().expect("APPL has a resource fork");
-        // 0x0002983a / 0x000143ee from the header (parse already CRC-checked).
+        // 0x0002983a / 0x000143ee from the header.
         assert_eq!(data.uncompressed_len, 170_042);
         assert_eq!(rsrc.uncompressed_len, 82_926);
-        assert_eq!(decompress_fork(&buf, data).unwrap().len(), 170_042);
-        assert_eq!(decompress_fork(&buf, rsrc).unwrap().len(), 82_926);
+        assert_eq!(buf.decompress(data).unwrap().len(), 170_042);
+        assert_eq!(buf.decompress(rsrc).unwrap().len(), 82_926);
     }
 }

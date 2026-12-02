@@ -4,6 +4,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 use fs_mac::binhex;
@@ -11,6 +12,7 @@ use fs_mac::resource_fork::{self, sanitize_filename};
 
 use super::stuffit::{self, StuffItArchive, StuffItEntry};
 use super::stuffit5;
+use crate::data::ArchiveData;
 
 /// Container format for an extracted file's forks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,12 +56,30 @@ pub struct ExtractStats {
     pub names_sanitized: usize,
 }
 
-/// Read an archive file and parse it, transparently BinHex-decoding a
-/// `.sit.hqx` wrapper and routing classic StuffIt (`SIT!`), StuffIt 5, and
-/// `.sea` to the right parser. Returns the decoded archive bytes (offsets in
-/// the entries are relative to these) plus the parsed directory.
-pub fn open(path: &Path) -> Result<(Vec<u8>, StuffItArchive)> {
-    let raw = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+/// Open and parse an archive file. A MacZip or MAR stays on disk and is read a fork at a time
+/// (ARC-010); anything else is read into memory and goes through [`open_bytes`].
+pub fn open(path: &Path) -> Result<(ArchiveData, StuffItArchive)> {
+    let reading = || format!("reading {}", path.display());
+    let mut file = std::fs::File::open(path).with_context(reading)?;
+    if super::maczip::is_maczip_from(&mut file) {
+        let data = ArchiveData::file(file)?;
+        let archive = super::maczip::parse(&data)?;
+        return Ok((data, archive));
+    }
+    let mut head = Vec::with_capacity(128);
+    file.seek(std::io::SeekFrom::Start(0))
+        .with_context(reading)?;
+    (&mut file)
+        .take(128)
+        .read_to_end(&mut head)
+        .with_context(reading)?;
+    if super::mar::is_mar(&head) {
+        let data = ArchiveData::file(file)?;
+        let archive = super::mar::parse(&data)?;
+        return Ok((data, archive));
+    }
+    drop(file);
+    let raw = std::fs::read(path).with_context(reading)?;
     open_bytes(raw)
 }
 
@@ -68,14 +88,16 @@ pub fn open(path: &Path) -> Result<(Vec<u8>, StuffItArchive)> {
 /// magic-driven rather than extension-driven: a loose `.hqx` carrying one
 /// Mac file is synthesized into a single-entry archive so the rest of the
 /// extract / browse path needs no special case.
-pub fn open_bytes(raw: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
+pub fn open_bytes(raw: Vec<u8>) -> Result<(ArchiveData, StuffItArchive)> {
     use super::detect::{detect_mac_archive, detect_mac_archive_decoded, MacArchiveKind};
+    let in_memory =
+        |(bytes, archive): (Vec<u8>, StuffItArchive)| (ArchiveData::Mem(bytes), archive);
 
     let (kind, mut decoded) = match detect_mac_archive_decoded(&raw) {
         Some((kind, decoded)) => (Some(kind), decoded),
         None => (None, None),
     };
-    match kind {
+    let result = match kind {
         Some(MacArchiveKind::BinHexSingleFile) => {
             // BinHex carrying one Mac file with no SIT/SEA inside.
             // Synthesize a single-entry StuffIt archive that points at
@@ -83,7 +105,7 @@ pub fn open_bytes(raw: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
             // out back-to-back in the returned buffer).
             let bh = take_binhex(&mut decoded, &raw)?;
             if super::tome::is_tome(&bh.data_fork) {
-                return parse_tome(bh.data_fork);
+                return parse_tome(bh.data_fork).map(in_memory);
             }
             Ok(synth_single_file_archive(bh))
         }
@@ -102,8 +124,16 @@ pub fn open_bytes(raw: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
             let archive = super::compactpro::parse(&raw)?;
             Ok((raw, archive))
         }
-        Some(MacArchiveKind::Mar) => super::mar::parse(&raw),
-        Some(MacArchiveKind::MacZip) => super::maczip::parse(&raw),
+        Some(MacArchiveKind::Mar) => {
+            let data = ArchiveData::Mem(raw);
+            let archive = super::mar::parse(&data)?;
+            return Ok((data, archive));
+        }
+        Some(MacArchiveKind::MacZip) => {
+            let data = ArchiveData::Mem(raw);
+            let archive = super::maczip::parse(&data)?;
+            return Ok((data, archive));
+        }
         Some(MacArchiveKind::InstallerTome) => parse_tome(raw),
         Some(MacArchiveKind::MacBinary) => {
             let mb = super::macbinary::parse(&raw)?;
@@ -139,7 +169,8 @@ pub fn open_bytes(raw: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
             }
             bail!("not a recognized Mac archive (BinHex / StuffIt / SEA / Installer Tome)");
         }
-    }
+    };
+    result.map(in_memory)
 }
 
 /// Pick the right SIT/SIT5/SEA parser for already-unwrapped bytes.
@@ -309,7 +340,7 @@ pub fn is_stuffitx(data: &[u8]) -> bool {
 /// Extract every file in `archive` to `dest`, rebuilding the directory tree.
 /// `progress(done, total, name)` is called before each file entry.
 pub fn extract_all(
-    bytes: &[u8],
+    bytes: &ArchiveData,
     archive: &StuffItArchive,
     dest: &Path,
     format: ForkFormat,
@@ -326,7 +357,7 @@ pub fn extract_all(
 /// `skipped` and don't show up in the progress callback. Used by the
 /// GUI Archives tab's "Extract Selected..." button (Workflow D.3).
 pub fn extract_filtered(
-    bytes: &[u8],
+    bytes: &ArchiveData,
     archive: &StuffItArchive,
     dest: &Path,
     format: ForkFormat,
@@ -496,13 +527,13 @@ fn compactpro_entry_crc(e: &StuffItEntry) -> Option<u32> {
 }
 
 fn decompress_named(
-    bytes: &[u8],
+    bytes: &ArchiveData,
     fork: Option<&stuffit::ForkInfo>,
     e: &StuffItEntry,
     log: &mut impl FnMut(String),
 ) -> Result<Vec<u8>, ()> {
     match fork {
-        Some(f) if f.uncompressed_len > 0 => match stuffit::decompress_fork(bytes, f) {
+        Some(f) if f.uncompressed_len > 0 => match bytes.decompress(f) {
             Ok(d) => Ok(d),
             Err(err) => {
                 log(format!("Skipped {}: {err}", e.display_path()));
@@ -708,11 +739,13 @@ mod tests {
         assert_eq!(entry.finder_flags, 0x0042);
         assert!(!entry.is_dir);
 
-        let data = stuffit::decompress_fork(&buf, entry.data.as_ref().unwrap())
+        let data = buf
+            .decompress(entry.data.as_ref().unwrap())
             .expect("data fork round-trips through method=0");
         assert_eq!(data, b"hello mac world");
 
-        let rsrc = stuffit::decompress_fork(&buf, entry.rsrc.as_ref().unwrap())
+        let rsrc = buf
+            .decompress(entry.rsrc.as_ref().unwrap())
             .expect("rsrc fork round-trips through method=0");
         assert_eq!(rsrc, b"RSRC");
     }
@@ -953,9 +986,9 @@ mod tests {
         assert_eq!(e.finder_flags, 0x2000, "hasBundle preserved");
         assert_eq!(e.create_date, 0x1111_1111);
         assert_eq!(e.mod_date, 0x2222_2222);
-        let data = stuffit::decompress_fork(&buf, e.data.as_ref().unwrap()).unwrap();
+        let data = buf.decompress(e.data.as_ref().unwrap()).unwrap();
         assert_eq!(data, b"data-fork-bytes");
-        let rsrc = stuffit::decompress_fork(&buf, e.rsrc.as_ref().unwrap()).unwrap();
+        let rsrc = buf.decompress(e.rsrc.as_ref().unwrap()).unwrap();
         assert_eq!(rsrc, b"RSRCDATA");
     }
 
@@ -1026,11 +1059,11 @@ mod tests {
             assert_eq!(names, ["Read Me", "Beep"]);
             let readme = &archive.entries[0];
             assert!(readme.rsrc.is_none());
-            let data = stuffit::decompress_fork(&bytes, readme.data.as_ref().unwrap()).unwrap();
+            let data = bytes.decompress(readme.data.as_ref().unwrap()).unwrap();
             assert_eq!(data, b"SimpleText");
             let beep = &archive.entries[1];
             assert_eq!(&beep.type_code, b"sfil");
-            let rsrc = stuffit::decompress_fork(&bytes, beep.rsrc.as_ref().unwrap()).unwrap();
+            let rsrc = bytes.decompress(beep.rsrc.as_ref().unwrap()).unwrap();
             assert_eq!(rsrc, b"snd resource");
         }
     }
