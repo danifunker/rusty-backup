@@ -99,8 +99,10 @@ pub fn run(args: UntarArgs) -> Result<()> {
         line_endings: args.line_endings,
     };
 
+    let landed = std::cell::Cell::new(0u64);
     let progress = |s: &TarImportStats| {
         let done = s.files + s.dirs_created + s.symlinks;
+        landed.set(done);
         if done > 0 && done.is_multiple_of(200) {
             log_stderr(format!(
                 "  importing... {} files, {} dirs",
@@ -109,8 +111,18 @@ pub fn run(args: UntarArgs) -> Result<()> {
         }
     };
 
-    let stats = import_tar_from_path(&mut *fs, &dest, &args.archive, &opts, &progress)
-        .map_err(|e| anyhow!("importing {}: {e}", args.archive.display()))?;
+    // The import runs in bulk mode, without per-entry rollback, so a failure keeps nothing (LFI-016).
+    let stats =
+        import_tar_from_path(&mut *fs, &dest, &args.archive, &opts, &progress).map_err(|e| {
+            let done = landed.get();
+            let e = anyhow!("importing {}: {e}", args.archive.display());
+            match done {
+                0 => e,
+                n => e.context(format!(
+                    "stopped after {n} entries; none were kept, the image is unchanged"
+                )),
+            }
+        })?;
 
     fs.sync_metadata()
         .map_err(|e| anyhow!("sync_metadata: {e}"))?;

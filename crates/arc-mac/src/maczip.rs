@@ -32,7 +32,7 @@
 //! Format reference: the MacZip 1.06 source (`zip/macos/source/extrafld.c`
 //! writer + `unzip/macos/source/macos.c` reader).
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 
 use anyhow::{bail, Context, Result};
 
@@ -104,6 +104,11 @@ fn find_eocd(bytes: &[u8]) -> Option<(usize, usize)> {
 /// a well-formed ZIP.
 fn read_central_directory(bytes: &[u8]) -> Result<Vec<CentralEntry>> {
     let (cd_offset, count) = find_eocd(bytes).context("not a ZIP archive (no EOCD record)")?;
+    central_entries(bytes, cd_offset, count)
+}
+
+/// The central-directory records starting at `cd_offset` in `bytes`.
+fn central_entries(bytes: &[u8], cd_offset: usize, count: usize) -> Result<Vec<CentralEntry>> {
     const CEN_SIG: &[u8; 4] = b"PK\x01\x02";
     let mut entries = Vec::with_capacity(count.min(4096));
     let mut p = cd_offset;
@@ -284,6 +289,56 @@ pub fn is_maczip(bytes: &[u8]) -> bool {
             .any(|e| find_mac3(&e.extra).is_some() || find_jlee(&e.extra).is_some()),
         Err(_) => false,
     }
+}
+
+/// Largest central directory [`is_maczip_from`] reads; real ones are far smaller.
+const MAX_PROBE_CD: u64 = 64 * 1024 * 1024;
+
+/// [`is_maczip`] from a seekable source, reading only the head, the end record and the central directory.
+pub fn is_maczip_from<R: Read + Seek>(r: &mut R) -> bool {
+    probe_maczip(r).unwrap_or(false)
+}
+
+fn probe_maczip<R: Read + Seek>(r: &mut R) -> std::io::Result<bool> {
+    let len = r.seek(SeekFrom::End(0))?;
+    if len < 22 {
+        return Ok(false);
+    }
+    let mut head = [0u8; 4];
+    r.seek(SeekFrom::Start(0))?;
+    r.read_exact(&mut head)?;
+    if &head != b"PK\x03\x04" && &head != b"PK\x05\x06" {
+        return Ok(false);
+    }
+    let tail_len = len.min(22 + 0xFFFF);
+    let tail_start = len - tail_len;
+    let mut tail = vec![0u8; tail_len as usize];
+    r.seek(SeekFrom::Start(tail_start))?;
+    r.read_exact(&mut tail)?;
+    // The last end record whose directory fits before it, as `find_eocd` does on a whole buffer.
+    let found = (0..=tail.len() - 22).rev().find_map(|i| {
+        if &tail[i..i + 4] != b"PK\x05\x06" {
+            return None;
+        }
+        let count = le16(&tail, i + 10)? as usize;
+        let cd_offset = le32(&tail, i + 16)? as u64;
+        let eocd = tail_start + i as u64;
+        // The directory runs to the end record; its size field is not trusted, as `find_eocd` doesn't.
+        (cd_offset <= eocd).then_some((cd_offset, eocd - cd_offset, count))
+    });
+    let Some((cd_offset, cd_size, count)) = found else {
+        return Ok(false);
+    };
+    let cd_size = cd_size.min(MAX_PROBE_CD);
+    let mut cd = vec![0u8; cd_size as usize];
+    r.seek(SeekFrom::Start(cd_offset))?;
+    r.read_exact(&mut cd)?;
+    Ok(match central_entries(&cd, 0, count) {
+        Ok(entries) => entries
+            .iter()
+            .any(|e| find_mac3(&e.extra).is_some() || find_jlee(&e.extra).is_some()),
+        Err(_) => false,
+    })
 }
 
 /// Per-file accumulator while pairing data + resource forks.
@@ -662,6 +717,13 @@ mod tests {
         let zip = zb.finish();
 
         assert!(is_maczip(&zip), "should detect MacZip via Mac3 field");
+        assert!(is_maczip_from(&mut std::io::Cursor::new(&zip)));
+        // A trailing archive comment moves the end record; the probe still finds it.
+        let mut commented = zip.clone();
+        let n = commented.len();
+        commented[n - 2..].copy_from_slice(&5u16.to_le_bytes());
+        commented.extend_from_slice(b"hello");
+        assert!(is_maczip_from(&mut std::io::Cursor::new(&commented)));
         let (buf, archive) = parse(&zip).expect("parse MacZip");
         // One merged file entry (forks paired), no separate XtraStuf entry.
         let files: Vec<_> = archive.entries.iter().filter(|e| !e.is_dir).collect();
@@ -688,6 +750,10 @@ mod tests {
         zb.add("backup.img", b"\x00\x01\x02 not a mac file", &[], &[]);
         let zip = zb.finish();
         assert!(!is_maczip(&zip), "plain disk-image zip must not be MacZip");
+        assert!(!is_maczip_from(&mut std::io::Cursor::new(&zip)));
+        assert!(!is_maczip_from(&mut std::io::Cursor::new(
+            b"PK\x03\x04 short"
+        )));
     }
 
     #[test]

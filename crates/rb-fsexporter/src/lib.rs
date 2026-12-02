@@ -264,6 +264,26 @@ fn output_paths(
     out
 }
 
+/// The name a host folder sees: on macOS HFS+ decomposition (NFC and NFD as one) plus its case folding (FEX-008).
+fn collision_key(name: &str, folds_case: bool) -> String {
+    if !cfg!(target_os = "macos") {
+        return match folds_case {
+            true => name.to_lowercase(),
+            false => name.to_string(),
+        };
+    }
+    let units = fs_mac_unicode::hfs_unicode::decompose_str(name);
+    let units: Vec<u16> = match folds_case {
+        true => units
+            .into_iter()
+            .map(fs_mac_unicode::hfs_unicode::case_fold)
+            .filter(|&u| u != 0)
+            .collect(),
+        false => units,
+    };
+    String::from_utf16_lossy(&units)
+}
+
 /// Whether `dir` (or its nearest existing ancestor) folds case, by a mixed-case probe file;
 /// `false` when it can't tell. Set [`Options::case_folds`] from it (FEX-002).
 pub fn folds_case(dir: &Path) -> bool {
@@ -477,11 +497,7 @@ impl Walker<'_> {
         let Some(policy) = self.opts.case_collision else {
             return Some(name);
         };
-        let fold = |n: &str| match self.opts.case_folds {
-            true => n.to_lowercase(),
-            false => n.to_string(),
-        };
-        if used.insert(fold(&name)) {
+        if used.insert(collision_key(&name, self.opts.case_folds)) {
             return Some(name);
         }
         match policy {
@@ -501,7 +517,7 @@ impl Walker<'_> {
                 };
                 for n in 1..10_000u32 {
                     let candidate = format!("{stem}~{n}{ext}");
-                    if used.insert(fold(&candidate)) {
+                    if used.insert(collision_key(&candidate, self.opts.case_folds)) {
                         self.host
                             .collision(name.as_str(), Collision::Renamed(candidate.as_str()));
                         return Some(candidate);

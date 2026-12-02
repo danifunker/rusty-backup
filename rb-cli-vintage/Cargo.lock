@@ -139,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "arc-mac"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1942,11 +1942,12 @@ dependencies = [
 
 [[package]]
 name = "rb-fsexporter"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "disk-core",
  "fs-mac",
+ "fs-mac-unicode",
 ]
 
 [[package]]

@@ -76,3 +76,27 @@ pub mod untar;
 pub mod update;
 pub mod write;
 pub mod xattr;
+
+/// After a multi-item write fails: keep what landed by syncing then committing, or with nothing done, leave the image untouched (LFI-016).
+pub(crate) fn keep_partial(
+    err: anyhow::Error,
+    done: u64,
+    what: &str,
+    sync: impl FnOnce() -> Result<(), String>,
+    commit: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Error {
+    if done == 0 {
+        return err;
+    }
+    if let Err(e) = sync() {
+        return err.context(format!(
+            "stopped after {done} {what}; saving them failed ({e}), so none were kept"
+        ));
+    }
+    if let Err(e) = commit() {
+        return err.context(format!(
+            "stopped after {done} {what}; writing the image back failed ({e:#})"
+        ));
+    }
+    err.context(format!("stopped after {done} {what}; those were kept"))
+}
