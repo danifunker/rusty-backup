@@ -132,7 +132,7 @@ pub struct ArchiveSave {
     pub entry_name: String,
     pub kind: MacArchiveKind,
     pub format: ForkFormat,
-    raw: Vec<u8>,
+    raw: Option<std::sync::Arc<arc_mac::data::ArchiveData>>,
     bytes: std::sync::Arc<arc_mac::data::ArchiveData>,
     archive: StuffItArchive,
 }
@@ -142,7 +142,6 @@ struct PendingImport {
     path: PathBuf,
     folder: String,
     kind: MacArchiveKind,
-    raw: Vec<u8>,
 }
 
 /// Decoding a picked Mac archive into the temp folder: what to stage.
@@ -367,7 +366,7 @@ impl BrowserPaneController {
                     entry_name: entry.name,
                     kind: read.kind,
                     format: ForkFormat::BinHex,
-                    raw: read.raw,
+                    raw: read.raw.map(std::sync::Arc::new),
                     bytes: std::sync::Arc::new(read.bytes),
                     archive: read.archive,
                 });
@@ -414,11 +413,10 @@ impl BrowserPaneController {
             match pick {
                 HostPick::Plain(p) => plain.push(p),
                 HostPick::Tar(p) => self.arc.tar = Some((p, folder.clone())),
-                HostPick::Mac { path, kind, raw } => self.arc.imports.push_back(PendingImport {
+                HostPick::Mac { path, kind } => self.arc.imports.push_back(PendingImport {
                     path,
                     folder: folder.clone(),
                     kind,
-                    raw,
                 }),
             }
         }
@@ -456,16 +454,16 @@ impl BrowserPaneController {
         };
         self.arc.imported += 1;
         let dir = root.join(format!("import-{}", self.arc.imported));
-        let raw = p.raw;
+        let from = p.path.clone();
         let label = format!("Decoding {name}");
         let (said, body): (String, Decode) = match choice {
             ImportChoice::ConvertOnly => (
                 format!("Imported inner archive from {name}"),
-                Box::new(move || archive_import::unwrap_binhex(&raw, &dir).map(|p| vec![p])),
+                Box::new(move || archive_import::unwrap_binhex(&from, &dir).map(|p| vec![p])),
             ),
             _ => (
                 format!("Imported contents of {name}"),
-                Box::new(move || archive_import::expand_mac_archive(raw, &dir)),
+                Box::new(move || archive_import::expand_mac_archive(&from, &dir)),
             ),
         };
         let (jobs, notify) = self.job_services();
@@ -608,9 +606,13 @@ impl BrowserPaneController {
         if raw {
             let folder = dest.parent().map(|p| p.to_path_buf()).unwrap_or_default();
             return self.spawn_host_write("Saving the archive", folder, move || {
-                let n = s.raw.len() as u64;
-                match std::fs::write(&dest, &s.raw) {
-                    Ok(()) => Ok(format!(
+                let Some(stored) = s.raw else {
+                    return Err("the archive as stored was not kept".to_string());
+                };
+                let copied = std::fs::File::create(&dest)
+                    .and_then(|mut out| std::io::copy(&mut stored.reader(), &mut out));
+                match copied {
+                    Ok(n) => Ok(format!(
                         "Wrote {} ({})",
                         dest.display(),
                         disk_core::display::format_size(n)

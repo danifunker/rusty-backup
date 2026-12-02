@@ -44,9 +44,14 @@ pub struct ArchiveFilesystem {
 impl ArchiveFilesystem {
     /// Open an archive file from disk.
     pub fn open_path(path: &Path) -> Result<Self, FilesystemError> {
+        let label = path.file_name().and_then(|n| n.to_str()).map(String::from);
+        Self::open_path_labeled(path, label)
+    }
+
+    /// [`Self::open_path`] with the volume label the caller shows.
+    pub fn open_path_labeled(path: &Path, label: Option<String>) -> Result<Self, FilesystemError> {
         let (bytes, archive) = extract::open(path)
             .map_err(|e| FilesystemError::Parse(format!("open archive: {e:#}")))?;
-        let label = path.file_name().and_then(|n| n.to_str()).map(String::from);
         Ok(Self::from_parts(bytes, archive, label))
     }
 

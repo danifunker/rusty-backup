@@ -127,7 +127,12 @@ fn finder_flags_of(bytes: &[u8], version: MacBinaryVersion) -> u16 {
 /// (certain); otherwise accept as I only when the padded size matches exactly
 /// (conservative, to avoid hijacking an unrelated `.bin`).
 pub fn is_macbinary(bytes: &[u8]) -> Option<MacBinaryVersion> {
-    if bytes.len() < 128 {
+    is_macbinary_sized(bytes, bytes.len() as u64)
+}
+
+/// [`is_macbinary`] for a file of `total` bytes whose first bytes (at least the header) are `bytes`.
+pub fn is_macbinary_sized(bytes: &[u8], total: u64) -> Option<MacBinaryVersion> {
+    if bytes.len() < 128 || total < 128 {
         return None;
     }
     // --- Floor checks -----------------------------------------------------
@@ -171,9 +176,9 @@ pub fn is_macbinary(bytes: &[u8]) -> Option<MacBinaryVersion> {
     // the header plus both 128-padded forks, allowing the final block to be
     // left unpadded by some writers. Be conservative to avoid hijacking an
     // unrelated `.bin`.
-    let min = 128usize + data_len as usize + rsrc_len as usize;
-    let max = 128usize + pad128(data_len as usize) + pad128(rsrc_len as usize);
-    if (min..=max).contains(&bytes.len()) {
+    let min = 128u64 + data_len as u64 + rsrc_len as u64;
+    let max = 128u64 + pad128(data_len as usize) as u64 + pad128(rsrc_len as usize) as u64;
+    if (min..=max).contains(&total) {
         Some(version_of(bytes))
     } else {
         None
@@ -184,6 +189,45 @@ pub fn is_macbinary(bytes: &[u8]) -> Option<MacBinaryVersion> {
 /// printable (`>= 0x20`) character.
 fn fourcc_plausible(b: &[u8]) -> bool {
     b == [0u8; 4] || b.iter().all(|&c| c >= 0x20)
+}
+
+/// Where a MacBinary file's forks sit, and its Finder info, read from the header alone.
+#[derive(Debug, Clone)]
+pub struct MacBinaryLayout {
+    pub filename: String,
+    pub type_code: [u8; 4],
+    pub creator_code: [u8; 4],
+    pub finder_flags: u16,
+    pub create_date: u32,
+    pub modify_date: u32,
+    /// Offset and length of the data fork in the file.
+    pub data_fork: (u64, u64),
+    /// Offset and length of the resource fork in the file.
+    pub rsrc_fork: (u64, u64),
+}
+
+/// The layout of a MacBinary file of `total` bytes from its first bytes, when they are one.
+pub fn layout(bytes: &[u8], total: u64) -> Option<MacBinaryLayout> {
+    let version = is_macbinary_sized(bytes, total)?;
+    let name_len = bytes[1] as usize;
+    let data_len = BigEndian::read_u32(&bytes[83..87]) as u64;
+    let rsrc_len = BigEndian::read_u32(&bytes[87..91]) as u64;
+    let sec_hdr_len = BigEndian::read_u16(&bytes[120..122]) as usize;
+    let data_start = 128 + pad128(sec_hdr_len) as u64;
+    let rsrc_start = data_start + pad128(data_len as usize) as u64;
+    if data_start + data_len > total || rsrc_start + rsrc_len > total {
+        return None;
+    }
+    Some(MacBinaryLayout {
+        filename: fs_mac::mac_roman::decode_mac_filename(&bytes[2..2 + name_len]),
+        type_code: bytes[65..69].try_into().ok()?,
+        creator_code: bytes[69..73].try_into().ok()?,
+        finder_flags: finder_flags_of(bytes, version),
+        create_date: BigEndian::read_u32(&bytes[91..95]),
+        modify_date: BigEndian::read_u32(&bytes[95..99]),
+        data_fork: (data_start, data_len),
+        rsrc_fork: (rsrc_start, rsrc_len),
+    })
 }
 
 /// Parse a buffer believed to be MacBinary into a [`MacBinaryFile`]. Lenient:

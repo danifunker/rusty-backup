@@ -24,7 +24,6 @@ use anyhow::{anyhow, Context, Result};
 use super::archive_fs::ArchiveFilesystem;
 use super::copy::{copy_into, ConflictMode, CopyOptions, CopyStats};
 use crate::model::file_types::MAC_ARCHIVE_EXTS;
-use arc_mac::detect::detect_mac_archive;
 use disk_core::entry::{EntryType, FileEntry};
 use disk_core::filesystem::{EditableFilesystem, Filesystem};
 use fs_tar::import_sink::{ImportConflict, ImportOptions, ImportStats};
@@ -41,14 +40,11 @@ pub fn looks_like_mac_archive(path: &Path) -> bool {
     if !MAC_ARCHIVE_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
         return false;
     }
-    // BinHex detection decodes the whole file, so a huge one is not read to sniff it (FSX-014).
+    // Detection reads in place, but BinHex decodes the whole file to a temp; a huge one is not sniffed (FSX-014).
     if std::fs::metadata(path).map_or(true, |m| m.len() > 256 << 20) {
         return false;
     }
-    match std::fs::read(path) {
-        Ok(bytes) => detect_mac_archive(&bytes).is_some(),
-        Err(_) => false,
-    }
+    arc_mac::extract::detect_path(path).is_some()
 }
 
 /// What the archive expands to: `(files, dirs, bytes)`, with **both forks**

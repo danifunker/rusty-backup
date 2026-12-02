@@ -34,6 +34,8 @@
 //! start/end of a folder. The low nibble is the compression method.
 
 use anyhow::{bail, Context, Result};
+
+use crate::data::{find_window, for_each_chunk, ArchiveBytes};
 use byteorder::{BigEndian, ByteOrder};
 
 use fs_mac::binhex;
@@ -227,7 +229,11 @@ fn method_name(method: u8) -> &'static str {
 
 /// CRC-16/ARC (reflected, poly 0xA001, init 0) — StuffIt's header and fork CRC.
 pub(crate) fn crc16_arc(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0;
+    crc16_arc_update(0, data)
+}
+
+/// [`crc16_arc`] continued from `crc` over `data`, for bytes that arrive in chunks.
+pub(crate) fn crc16_arc_update(mut crc: u16, data: &[u8]) -> u16 {
     for &b in data {
         crc ^= b as u16;
         for _ in 0..8 {
@@ -258,38 +264,48 @@ pub fn find_sea_archive(data: &[u8]) -> Option<usize> {
         .position(|w| &w[0..4] == b"SIT!" && &w[10..14] == b"rLau")
 }
 
-/// Parse a StuffIt archive (or the `.sit` stream embedded in a `.sea`).
-pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
-    let base = find_sea_archive(data)
+/// The offset of a classic StuffIt archive in `src` (0, or inside a `.sea`), read a chunk at a time.
+pub fn find_sea_archive_in<B: ArchiveBytes + ?Sized>(src: &B) -> Result<Option<u64>> {
+    find_window(src, 0, src.total(), 14, |w| {
+        &w[0..4] == b"SIT!" && &w[10..14] == b"rLau"
+    })
+}
+
+/// Parse a StuffIt archive (or the `.sit` stream embedded in a `.sea`), reading only its
+/// headers; fork offsets are absolute in `data`.
+pub fn parse<B: ArchiveBytes + ?Sized>(data: &B) -> Result<StuffItArchive> {
+    let base = find_sea_archive_in(data)?
         .ok_or_else(|| anyhow::anyhow!("not a StuffIt archive (no SIT!/rLau signature)"))?;
-    let archive = &data[base..];
-    if archive.len() < ARCHIVE_HEADER_LEN {
+    let available = data.total() - base;
+    if available < ARCHIVE_HEADER_LEN as u64 {
         bail!("StuffIt: truncated archive header");
     }
+    let head = data.bytes_at(base, ARCHIVE_HEADER_LEN)?;
 
-    let declared_total = BigEndian::read_u32(&archive[6..10]) as usize;
+    let declared_total = BigEndian::read_u32(&head[6..10]) as u64;
     // Clamp to what we actually have (some SEAs over-report) so the entry walk
     // stays in bounds, but remember the shortfall: it's the difference between
     // "this archive is complete" and "this is disk 1 of an InstallerMaker set".
-    let total_size = declared_total.min(archive.len());
-    let truncated = (declared_total > archive.len()).then_some(SitTruncation {
-        declared: declared_total as u64,
-        available: archive.len() as u64,
+    let total_size = declared_total.min(available);
+    let truncated = (declared_total > available).then_some(SitTruncation {
+        declared: declared_total,
+        available,
     });
 
     let mut entries = Vec::new();
     let mut damage = Vec::new();
     let mut currdir: Vec<String> = Vec::new();
-    let mut pos = ARCHIVE_HEADER_LEN;
+    let mut pos = ARCHIVE_HEADER_LEN as u64;
 
-    while pos + ENTRY_HEADER_LEN <= total_size {
-        let h = &archive[pos..pos + ENTRY_HEADER_LEN];
+    while pos + ENTRY_HEADER_LEN as u64 <= total_size {
+        let h = data.bytes_at(base + pos, ENTRY_HEADER_LEN)?;
+        let h: &[u8] = &h;
 
         if !entry_header_valid(h) {
-            if let Some(next) = find_next_entry_header(archive, pos + 1, total_size) {
+            if let Some(next) = find_next_entry_header(data, base, pos + 1, total_size)? {
                 damage.push(SitDamage {
-                    offset: pos as u64,
-                    skipped: (next - pos) as u64,
+                    offset: pos,
+                    skipped: next - pos,
                 });
                 pos = next;
                 continue;
@@ -313,7 +329,7 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
         }
         let name = fs_mac::mac_roman::decode_mac_filename(&h[3..3 + namelen]);
 
-        let data_start = (base + pos + ENTRY_HEADER_LEN) as u64;
+        let data_start = base + pos + ENTRY_HEADER_LEN as u64;
 
         if (dmethod & FOLDER_MASK) == START_FOLDER || (rmethod & FOLDER_MASK) == START_FOLDER {
             currdir.push(name.clone());
@@ -330,13 +346,13 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
                 data: None,
                 rsrc: None,
             });
-            pos += ENTRY_HEADER_LEN; // folder marker carries no fork data
+            pos += ENTRY_HEADER_LEN as u64; // folder marker carries no fork data
             continue;
         }
 
         if (dmethod & FOLDER_MASK) == END_FOLDER || (rmethod & FOLDER_MASK) == END_FOLDER {
             currdir.pop();
-            pos += ENTRY_HEADER_LEN;
+            pos += ENTRY_HEADER_LEN as u64;
             continue;
         }
 
@@ -394,9 +410,9 @@ pub fn parse(data: &[u8]) -> Result<StuffItArchive> {
         });
 
         pos = pos
-            .checked_add(ENTRY_HEADER_LEN)
-            .and_then(|p| p.checked_add(rsrc_clen as usize))
-            .and_then(|p| p.checked_add(data_clen as usize))
+            .checked_add(ENTRY_HEADER_LEN as u64)
+            .and_then(|p| p.checked_add(rsrc_clen as u64))
+            .and_then(|p| p.checked_add(data_clen as u64))
             .ok_or_else(|| anyhow::anyhow!("StuffIt: fork sizes overflow"))?;
     }
 
@@ -412,27 +428,41 @@ fn entry_header_valid(h: &[u8]) -> bool {
     BigEndian::read_u16(&h[110..112]) == crc16_arc(&h[0..110]) && h[..110].iter().any(|&b| b != 0)
 }
 
-/// Offset of the next plausible, CRC-valid entry header in `from..`, if any.
-fn find_next_entry_header(archive: &[u8], from: usize, total_size: usize) -> Option<usize> {
+/// Offset (from `base`) of the next plausible, CRC-valid entry header in `from..total_size`.
+fn find_next_entry_header<B: ArchiveBytes + ?Sized>(
+    data: &B,
+    base: u64,
+    from: u64,
+    total_size: u64,
+) -> Result<Option<u64>> {
     let method_ok = |m: u8| {
         let f = m & FOLDER_MASK;
         f == START_FOLDER || f == END_FOLDER || (m & !ENCRYPTED_FLAG) <= 0x0f
     };
-    (from..(total_size + 1).saturating_sub(ENTRY_HEADER_LEN)).find(|&q| {
-        let h = &archive[q..q + ENTRY_HEADER_LEN];
-        h[2] <= 31 && method_ok(h[0]) && method_ok(h[1]) && entry_header_valid(h)
-    })
+    let hit = find_window(
+        data,
+        base + from,
+        base + total_size,
+        ENTRY_HEADER_LEN,
+        |h| h[2] <= 31 && method_ok(h[0]) && method_ok(h[1]) && entry_header_valid(h),
+    )?;
+    Ok(hit.map(|q| q - base))
 }
 
 /// A hint naming the damage when the file shows the marks of a text conversion.
 /// See `docs/native_mac_archives.md` section 6a for why each signature is conclusive.
-pub(crate) fn damage_hint(data: &[u8]) -> &'static str {
-    if data.len() < 4096 {
+pub(crate) fn damage_hint<B: ArchiveBytes + ?Sized>(data: &B) -> &'static str {
+    if data.total() < 4096 {
         return "";
     }
     let mut seen = [false; 256];
-    for &b in data {
-        seen[b as usize] = true;
+    let scanned = for_each_chunk(data, |chunk| {
+        for &b in chunk {
+            seen[b as usize] = true;
+        }
+    });
+    if scanned.is_err() {
+        return "";
     }
     if !seen[0x0d] {
         return " - the file holds no CR (0x0d) bytes at all, so it went through a text-mode \

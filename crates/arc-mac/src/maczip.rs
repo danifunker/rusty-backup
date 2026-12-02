@@ -292,6 +292,21 @@ pub fn is_maczip(bytes: &[u8]) -> bool {
     }
 }
 
+/// [`is_maczip`] reading only the head and central directory of `data`.
+pub fn is_maczip_in(data: &ArchiveData) -> bool {
+    let Ok(head) = data.bytes_at(0, (data.len() as usize).min(4)) else {
+        return false;
+    };
+    if !(head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06")) {
+        return false;
+    }
+    central_directory(data).is_ok_and(|entries| {
+        entries
+            .iter()
+            .any(|e| find_mac3(&e.extra).is_some() || find_jlee(&e.extra).is_some())
+    })
+}
+
 /// Largest central directory [`is_maczip_from`] reads; real ones are far smaller.
 const MAX_PROBE_CD: u64 = 64 * 1024 * 1024;
 

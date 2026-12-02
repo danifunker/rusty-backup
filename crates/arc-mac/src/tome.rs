@@ -20,6 +20,7 @@
 //! The per-fork checksum is not understood yet, so a decode is checked by the stream ending
 //! exactly at the stated compressed length ([`DecodedFork::consumed`]).
 
+use crate::data::ArchiveBytes;
 use anyhow::{bail, Context, Result};
 use byteorder::{BigEndian, ByteOrder};
 use fs_mac::mac_roman::decode_mac_filename;
@@ -110,16 +111,37 @@ pub fn is_tome(bytes: &[u8]) -> bool {
     count > 0 && HEADER_LEN + count * RECORD_LEN <= bytes.len()
 }
 
-/// Read the record table.
-pub fn parse(bytes: &[u8]) -> Result<Vec<TomeEntry>> {
-    if bytes.len() < HEADER_LEN || bytes[0..4] != TOME_MAGIC {
+/// [`is_tome`] reading only the header of `data`.
+pub fn is_tome_in<B: ArchiveBytes + ?Sized>(data: &B) -> bool {
+    if data.total() < HEADER_LEN as u64 {
+        return false;
+    }
+    let Ok(header) = data.bytes_at(0, HEADER_LEN) else {
+        return false;
+    };
+    if header[0..4] != TOME_MAGIC {
+        return false;
+    }
+    let count = BigEndian::read_u16(&header[0x1a..0x1c]) as u64;
+    count > 0 && HEADER_LEN as u64 + count * RECORD_LEN as u64 <= data.total()
+}
+
+/// Read the record table, and only it.
+pub fn parse<B: ArchiveBytes + ?Sized>(data: &B) -> Result<Vec<TomeEntry>> {
+    if data.total() < HEADER_LEN as u64 {
         bail!("not an Installer Tome (no kc 00 01 magic)");
     }
-    let count = BigEndian::read_u16(&bytes[0x1a..0x1c]) as usize;
+    let header = data.bytes_at(0, HEADER_LEN)?;
+    if header[0..4] != TOME_MAGIC {
+        bail!("not an Installer Tome (no kc 00 01 magic)");
+    }
+    let count = BigEndian::read_u16(&header[0x1a..0x1c]) as usize;
     let table_end = HEADER_LEN + count * RECORD_LEN;
-    if table_end > bytes.len() {
+    if table_end as u64 > data.total() {
         bail!("Tome record table ({count} records) runs past the end of the file");
     }
+    let table = data.bytes_at(0, table_end)?;
+    let bytes: &[u8] = &table;
     let mut entries = Vec::with_capacity(count);
     for index in 0..count {
         let r = &bytes[HEADER_LEN + index * RECORD_LEN..HEADER_LEN + (index + 1) * RECORD_LEN];

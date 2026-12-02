@@ -4,7 +4,6 @@
 
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
-use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 use fs_mac::binhex;
@@ -56,137 +55,241 @@ pub struct ExtractStats {
     pub names_sanitized: usize,
 }
 
-/// Open and parse an archive file. A MacZip or MAR stays on disk and is read a fork at a time
-/// (ARC-010); anything else is read into memory and goes through [`open_bytes`].
+/// How much of an archive's start detection reads; a BinHex banner must fall within it.
+const HEAD_PEEK: u64 = 64 * 1024;
+
+/// Open and parse an archive file, reading it from disk as it goes: headers where they sit, each
+/// fork only when extracted, a MacBinary's payload as a window of the file and BinHex decoded
+/// into a temp file (ARC-010). Detection is magic-driven, not extension-driven.
 pub fn open(path: &Path) -> Result<(ArchiveData, StuffItArchive)> {
-    let reading = || format!("reading {}", path.display());
-    let mut file = std::fs::File::open(path).with_context(reading)?;
-    if super::maczip::is_maczip_from(&mut file) {
-        let data = ArchiveData::file(file)?;
-        let archive = super::maczip::parse(&data)?;
-        return Ok((data, archive));
-    }
-    let mut head = Vec::with_capacity(128);
-    file.seek(std::io::SeekFrom::Start(0))
-        .with_context(reading)?;
-    (&mut file)
-        .take(128)
-        .read_to_end(&mut head)
-        .with_context(reading)?;
+    let file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    open_data(ArchiveData::file(file)?)
+}
+
+/// Like [`open`] but from in-memory bytes (a file pulled out of a disk image or another archive).
+pub fn open_bytes(raw: Vec<u8>) -> Result<(ArchiveData, StuffItArchive)> {
+    open_data(ArchiveData::Mem(raw))
+}
+
+/// Detect and parse the archive in `data`, in [`super::detect::detect_mac_archive`]'s order. A loose
+/// `.hqx` or `.bin` carrying one Mac file becomes a single-entry archive, so the rest of the
+/// extract / browse path needs no special case.
+pub fn open_data(data: ArchiveData) -> Result<(ArchiveData, StuffItArchive)> {
+    let head = data
+        .bytes_at(0, data.len().min(HEAD_PEEK) as usize)?
+        .into_owned();
     if super::mar::is_mar(&head) {
-        let data = ArchiveData::file(file)?;
         let archive = super::mar::parse(&data)?;
         return Ok((data, archive));
     }
-    drop(file);
-    let raw = std::fs::read(path).with_context(reading)?;
-    open_bytes(raw)
+    if super::maczip::is_maczip_in(&data) {
+        let archive = super::maczip::parse(&data)?;
+        return Ok((data, archive));
+    }
+    if super::binhex_file::has_banner(&head) {
+        // A banner over something that does not decode is left to the other formats, as before.
+        if let Ok(bh) = super::binhex_file::decode(data.reader()) {
+            return open_binhex(bh);
+        }
+    }
+    if let Some(opened) = open_plain(data, &head)? {
+        return Ok(opened);
+    }
+    if is_stuffitx(&head) {
+        bail!(
+            "StuffIt X (.sitx) recognized, but native extraction is not yet \
+             implemented (its catalog + data streams use the Brimstone / \
+             PPMd-variant-G codec). Use `unar` for now."
+        );
+    }
+    bail!("not a recognized Mac archive (BinHex / StuffIt / SEA / Installer Tome)");
 }
 
-/// Like [`open`] but from in-memory bytes (already-read file contents).
-/// Routes through [`super::detect::detect_mac_archive`] so detection is
-/// magic-driven rather than extension-driven: a loose `.hqx` carrying one
-/// Mac file is synthesized into a single-entry archive so the rest of the
-/// extract / browse path needs no special case.
-pub fn open_bytes(raw: Vec<u8>) -> Result<(ArchiveData, StuffItArchive)> {
-    use super::detect::{detect_mac_archive, detect_mac_archive_decoded, MacArchiveKind};
-    let in_memory =
-        |(bytes, archive): (Vec<u8>, StuffItArchive)| (ArchiveData::Mem(bytes), archive);
-
-    let (kind, mut decoded) = match detect_mac_archive_decoded(&raw) {
-        Some((kind, decoded)) => (Some(kind), decoded),
-        None => (None, None),
-    };
-    let result = match kind {
-        Some(MacArchiveKind::BinHexSingleFile) => {
-            // BinHex carrying one Mac file with no SIT/SEA inside.
-            // Synthesize a single-entry StuffIt archive that points at
-            // the decoded forks (method = 0 / store, fork bytes laid
-            // out back-to-back in the returned buffer).
-            let bh = take_binhex(&mut decoded, &raw)?;
-            if super::tome::is_tome(&bh.data_fork) {
-                return parse_tome(bh.data_fork).map(in_memory);
-            }
-            Ok(synth_single_file_archive(bh))
+/// What kind of Mac archive `data` is, in [`open_data`]'s order, reading only what detection needs.
+pub fn detect_data(data: &ArchiveData) -> Option<super::detect::MacArchiveKind> {
+    use super::detect::MacArchiveKind as K;
+    let head = data
+        .bytes_at(0, data.len().min(HEAD_PEEK) as usize)
+        .ok()?
+        .into_owned();
+    if super::mar::is_mar(&head) {
+        return Some(K::Mar);
+    }
+    if super::maczip::is_maczip_in(data) {
+        return Some(K::MacZip);
+    }
+    if super::binhex_file::has_banner(&head) {
+        if let Ok(bh) = super::binhex_file::decode(data.reader()) {
+            let (at, len) = bh.data_fork;
+            let inner = bh.data.sub(at, len).ok()?;
+            let ihead = inner.bytes_at(0, len.min(HEAD_PEEK) as usize).ok()?;
+            return Some(
+                if stuffit::is_stuffit(&ihead) || super::stuffit5::is_stuffit5(&ihead) {
+                    K::BinHexOverSit
+                } else if super::compactpro::is_compactpro_in(&inner) {
+                    K::BinHexOverCompactPro
+                } else if stuffit::find_sea_archive_in(&inner).ok()?.is_some() {
+                    K::BinHexOverSea
+                } else {
+                    K::BinHexSingleFile
+                },
+            );
         }
-        Some(MacArchiveKind::BinHexOverSit) | Some(MacArchiveKind::BinHexOverSea) => {
-            // Peel the HQX, then parse the inner SIT / SIT5 / SEA.
-            let bh = take_binhex(&mut decoded, &raw)?;
-            parse_sit_family(bh.data_fork)
-        }
-        Some(MacArchiveKind::BinHexOverCompactPro) => {
-            // Peel the HQX, then parse the inner Compact Pro archive.
-            let bh = take_binhex(&mut decoded, &raw)?;
-            let archive = super::compactpro::parse(&bh.data_fork)?;
-            Ok((bh.data_fork, archive))
-        }
-        Some(MacArchiveKind::CompactPro) => {
-            let archive = super::compactpro::parse(&raw)?;
-            Ok((raw, archive))
-        }
-        Some(MacArchiveKind::Mar) => {
-            let data = ArchiveData::Mem(raw);
-            let archive = super::mar::parse(&data)?;
-            return Ok((data, archive));
-        }
-        Some(MacArchiveKind::MacZip) => {
-            let data = ArchiveData::Mem(raw);
-            let archive = super::maczip::parse(&data)?;
-            return Ok((data, archive));
-        }
-        Some(MacArchiveKind::InstallerTome) => parse_tome(raw),
-        Some(MacArchiveKind::MacBinary) => {
-            let mb = super::macbinary::parse(&raw)?;
-            // Peel: a MacBinary's data fork is frequently itself an archive we
-            // can go deeper on (e.g. a MacBinary III wrapping a StuffIt 5
-            // archive). Mirror the BinHex-over-SIT behavior so the entries the
-            // user sees are the inner archive's, not one opaque blob.
-            match detect_mac_archive(&mb.data_fork) {
-                Some(MacArchiveKind::Sit)
-                | Some(MacArchiveKind::Sit5)
-                | Some(MacArchiveKind::Sea) => parse_sit_family(mb.data_fork),
-                Some(MacArchiveKind::CompactPro) => {
-                    let archive = super::compactpro::parse(&mb.data_fork)?;
-                    Ok((mb.data_fork, archive))
-                }
-                Some(MacArchiveKind::InstallerTome) => parse_tome(mb.data_fork),
-                // Plain Mac file (app, document, wrapped disk image): one entry.
-                // A wrapped disk image is surfaced via detect_mountable_image on
-                // the single entry's data fork, exactly like other archives.
-                _ => Ok(synth_from_macbinary(mb)),
-            }
-        }
-        Some(MacArchiveKind::Sit) | Some(MacArchiveKind::Sit5) | Some(MacArchiveKind::Sea) => {
-            parse_sit_family(raw)
-        }
-        None => {
-            if is_stuffitx(&raw) {
-                bail!(
-                    "StuffIt X (.sitx) recognized, but native extraction is not yet \
-                     implemented (its catalog + data streams use the Brimstone / \
-                     PPMd-variant-G codec). Use `unar` for now."
-                );
-            }
-            bail!("not a recognized Mac archive (BinHex / StuffIt / SEA / Installer Tome)");
-        }
-    };
-    result.map(in_memory)
+    }
+    if stuffit::is_stuffit(&head) {
+        return Some(K::Sit);
+    }
+    if super::stuffit5::is_stuffit5(&head) {
+        return Some(K::Sit5);
+    }
+    if is_stuffitx(&head) {
+        return None;
+    }
+    if super::compactpro::is_compactpro_in(data) {
+        return Some(K::CompactPro);
+    }
+    if super::tome::is_tome_in(data) {
+        return Some(K::InstallerTome);
+    }
+    if super::macbinary::layout(&head, data.len()).is_some() {
+        return Some(K::MacBinary);
+    }
+    if stuffit::find_sea_archive_in(data).ok()?.is_some() {
+        return Some(K::Sea);
+    }
+    None
 }
 
-/// Pick the right SIT/SIT5/SEA parser for already-unwrapped bytes.
-fn parse_sit_family(bytes: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
-    let archive = if stuffit5::is_stuffit5(&bytes) {
-        stuffit5::parse(&bytes)?
-    } else if stuffit::find_sea_archive(&bytes).is_some() {
-        stuffit::parse(&bytes)?
+/// [`detect_data`] for the file at `path`.
+pub fn detect_path(path: &Path) -> Option<super::detect::MacArchiveKind> {
+    let file = std::fs::File::open(path).ok()?;
+    detect_data(&ArchiveData::file(file).ok()?)
+}
+
+/// The formats without a text wrapper, in detection order; `None` when `data` is none of them.
+fn open_plain(data: ArchiveData, head: &[u8]) -> Result<Option<(ArchiveData, StuffItArchive)>> {
+    use super::stuffit5::is_stuffit5;
+    if stuffit::is_stuffit(head) || is_stuffit5(head) {
+        return parse_sit_family(data).map(Some);
+    }
+    if is_stuffitx(head) {
+        return Ok(None);
+    }
+    if super::compactpro::is_compactpro_in(&data) {
+        let archive = super::compactpro::parse(&data)?;
+        return Ok(Some((data, archive)));
+    }
+    if super::tome::is_tome_in(&data) {
+        return parse_tome(data).map(Some);
+    }
+    if let Some(mb) = super::macbinary::layout(head, data.len()) {
+        return open_macbinary(data, mb).map(Some);
+    }
+    if stuffit::find_sea_archive_in(&data)?.is_some() {
+        return parse_sit_family(data).map(Some);
+    }
+    Ok(None)
+}
+
+/// A decoded BinHex: the archive its data fork holds (SIT, SIT5, Compact Pro, SEA, Tome), else
+/// the one file it carries.
+fn open_binhex(bh: super::binhex_file::DecodedBinHex) -> Result<(ArchiveData, StuffItArchive)> {
+    let (at, len) = bh.data_fork;
+    let inner = bh.data.sub(at, len)?;
+    let ihead = inner.bytes_at(0, len.min(HEAD_PEEK) as usize)?.into_owned();
+    if stuffit::is_stuffit(&ihead) || super::stuffit5::is_stuffit5(&ihead) {
+        return parse_sit_family(inner);
+    }
+    if super::compactpro::is_compactpro_in(&inner) {
+        let archive = super::compactpro::parse(&inner)?;
+        return Ok((inner, archive));
+    }
+    if stuffit::find_sea_archive_in(&inner)?.is_some() {
+        return parse_sit_family(inner);
+    }
+    if super::tome::is_tome_in(&inner) {
+        return parse_tome(inner);
+    }
+    let entry = synth_entry(
+        &bh.data,
+        SingleFile {
+            name: bh.name,
+            type_code: bh.type_code,
+            creator_code: bh.creator_code,
+            finder_flags: bh.flags,
+            create_date: 0,
+            mod_date: 0,
+            data_fork: bh.data_fork,
+            rsrc_fork: bh.rsrc_fork,
+        },
+    )?;
+    Ok((bh.data, single(entry)))
+}
+
+/// A MacBinary file: the archive its data fork holds, else the one file it carries.
+fn open_macbinary(
+    data: ArchiveData,
+    mb: super::macbinary::MacBinaryLayout,
+) -> Result<(ArchiveData, StuffItArchive)> {
+    let (at, len) = mb.data_fork;
+    let inner = data.sub(at, len)?;
+    let ihead = inner.bytes_at(0, len.min(HEAD_PEEK) as usize)?.into_owned();
+    // Inner archives in the order detection classified them; anything else is the file itself.
+    let wrapped = !(super::mar::is_mar(&ihead)
+        || super::maczip::is_maczip_in(&inner)
+        || super::binhex_file::has_banner(&ihead));
+    if wrapped {
+        if stuffit::is_stuffit(&ihead) || super::stuffit5::is_stuffit5(&ihead) {
+            return parse_sit_family(inner);
+        }
+        if !is_stuffitx(&ihead) {
+            if super::compactpro::is_compactpro_in(&inner) {
+                let archive = super::compactpro::parse(&inner)?;
+                return Ok((inner, archive));
+            }
+            if super::tome::is_tome_in(&inner) {
+                return parse_tome(inner);
+            }
+            let nested_macbinary = super::macbinary::is_macbinary_sized(&ihead, len).is_some();
+            if !nested_macbinary && stuffit::find_sea_archive_in(&inner)?.is_some() {
+                return parse_sit_family(inner);
+            }
+        }
+    }
+    drop(inner);
+    let entry = synth_entry(
+        &data,
+        SingleFile {
+            name: mb.filename,
+            type_code: mb.type_code,
+            creator_code: mb.creator_code,
+            finder_flags: mb.finder_flags,
+            create_date: mb.create_date,
+            mod_date: mb.modify_date,
+            data_fork: mb.data_fork,
+            rsrc_fork: mb.rsrc_fork,
+        },
+    )?;
+    Ok((data, single(entry)))
+}
+
+/// Pick the right SIT/SIT5/SEA parser for an unwrapped archive.
+fn parse_sit_family(data: ArchiveData) -> Result<(ArchiveData, StuffItArchive)> {
+    let head = data
+        .bytes_at(0, data.len().min(HEAD_PEEK) as usize)?
+        .into_owned();
+    let archive = if stuffit5::is_stuffit5(&head) {
+        stuffit5::parse(&data)?
+    } else if stuffit::find_sea_archive_in(&data)?.is_some() {
+        stuffit::parse(&data)?
     } else {
         bail!("not a recognized StuffIt archive (classic SIT! / StuffIt 5)");
     };
-    Ok((bytes, archive))
+    Ok((data, archive))
 }
 
 /// An Installer Tome's records as a flat archive whose forks decode through [`stuffit::ForkCodec::Tome`].
-fn parse_tome(bytes: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
+fn parse_tome(data: ArchiveData) -> Result<(ArchiveData, StuffItArchive)> {
     let fork = |f: &super::tome::TomeFork| {
         (!f.is_empty()).then(|| stuffit::ForkInfo {
             method: 0,
@@ -199,7 +302,7 @@ fn parse_tome(bytes: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
             offset: u64::from(f.offset),
         })
     };
-    let entries = super::tome::parse(&bytes)?
+    let entries = super::tome::parse(&data)?
         .iter()
         .map(|e| StuffItEntry {
             path: vec![e.name.clone()],
@@ -219,116 +322,66 @@ fn parse_tome(bytes: Vec<u8>) -> Result<(Vec<u8>, StuffItArchive)> {
         truncated: None,
         damage: Vec::new(),
     };
-    Ok((bytes, archive))
+    Ok((data, archive))
 }
 
-/// The BinHex decode detection already did, or a fresh one.
-fn take_binhex(decoded: &mut Option<binhex::BinHexFile>, raw: &[u8]) -> Result<binhex::BinHexFile> {
-    match decoded.take() {
-        Some(bh) => Ok(bh),
-        None => Ok(binhex::parse_binhex(raw)?),
-    }
-}
-
-/// Manufacture a one-entry `StuffItArchive` from a BinHex file that
-/// doesn't wrap a SIT/SEA. The returned bytes hold the data fork
-/// followed by the resource fork; the entry's `ForkInfo` uses
-/// method = 0 (store) so [`stuffit::decompress_fork`] returns them
-/// verbatim. Keeps the Archives tab / Extract All path unchanged.
-fn synth_single_file_archive(bh: binhex::BinHexFile) -> (Vec<u8>, StuffItArchive) {
-    synth_single_entry(
-        bh.name,
-        bh.type_code,
-        bh.creator_code,
-        bh.flags,
-        0,
-        0,
-        &bh.data_fork,
-        &bh.resource_fork,
-    )
-}
-
-/// Manufacture a one-entry archive from a parsed MacBinary file. MacBinary
-/// holds exactly one Mac file's two forks plus Finder info, so it slots into
-/// the family the same way a single-file BinHex does — but it also carries
-/// real create/modify dates, which are preserved here.
-fn synth_from_macbinary(mb: super::macbinary::MacBinaryFile) -> (Vec<u8>, StuffItArchive) {
-    synth_single_entry(
-        mb.filename,
-        mb.type_code,
-        mb.creator_code,
-        mb.finder_flags,
-        mb.create_date,
-        mb.modify_date,
-        &mb.data_fork,
-        &mb.resource_fork,
-    )
-}
-
-/// Shared single-entry archive builder: lays the data fork then the resource
-/// fork back-to-back in the returned buffer and points a method-0 (store)
-/// entry at them, so [`stuffit::decompress_fork`] returns each verbatim. Used
-/// by the loose-BinHex and MacBinary single-file paths.
-#[allow(clippy::too_many_arguments)]
-fn synth_single_entry(
+/// One Mac file a wrapper (BinHex, MacBinary) carries, with its forks' places in the wrapper's data.
+struct SingleFile {
     name: String,
     type_code: [u8; 4],
     creator_code: [u8; 4],
     finder_flags: u16,
     create_date: u32,
     mod_date: u32,
-    data_fork: &[u8],
-    resource_fork: &[u8],
-) -> (Vec<u8>, StuffItArchive) {
-    let data_len = data_fork.len() as u32;
-    let rsrc_len = resource_fork.len() as u32;
-    let data_crc = stuffit::crc16_arc(data_fork);
-    let rsrc_crc = stuffit::crc16_arc(resource_fork);
-    let mut buf = Vec::with_capacity(data_fork.len() + resource_fork.len());
-    buf.extend_from_slice(data_fork);
-    buf.extend_from_slice(resource_fork);
-    let entry = stuffit::StuffItEntry {
-        path: vec![name.clone()],
-        name,
-        is_dir: false,
-        type_code,
-        creator_code,
-        finder_flags,
-        create_date,
-        mod_date,
-        data: Some(stuffit::ForkInfo {
+    data_fork: (u64, u64),
+    rsrc_fork: (u64, u64),
+}
+
+/// The entry for a [`SingleFile`]: stored forks pointing into `data`, each CRC taken a chunk at a time.
+fn synth_entry(data: &ArchiveData, f: SingleFile) -> Result<StuffItEntry> {
+    let stored = |(at, len): (u64, u64)| -> Result<stuffit::ForkInfo> {
+        let mut crc = 0u16;
+        let mut pos = at;
+        while pos < at + len {
+            let take = ((at + len - pos) as usize).min(1 << 20);
+            crc = stuffit::crc16_arc_update(crc, &data.bytes_at(pos, take)?);
+            pos += take as u64;
+        }
+        Ok(stuffit::ForkInfo {
             method: 0,
             codec: stuffit::ForkCodec::StuffIt,
             encrypted: false,
-            uncompressed_len: data_len,
-            compressed_len: data_len,
-            crc: data_crc,
+            uncompressed_len: len as u32,
+            compressed_len: len as u32,
+            crc,
             crc32: 0,
-            offset: 0,
-        }),
-        rsrc: if rsrc_len > 0 {
-            Some(stuffit::ForkInfo {
-                method: 0,
-                codec: stuffit::ForkCodec::StuffIt,
-                encrypted: false,
-                uncompressed_len: rsrc_len,
-                compressed_len: rsrc_len,
-                crc: rsrc_crc,
-                crc32: 0,
-                offset: data_len as u64,
-            })
-        } else {
-            None
-        },
+            offset: at,
+        })
     };
-    (
-        buf,
-        StuffItArchive {
-            entries: vec![entry],
-            truncated: None,
-            damage: Vec::new(),
+    Ok(StuffItEntry {
+        path: vec![f.name.clone()],
+        name: f.name,
+        is_dir: false,
+        type_code: f.type_code,
+        creator_code: f.creator_code,
+        finder_flags: f.finder_flags,
+        create_date: f.create_date,
+        mod_date: f.mod_date,
+        data: Some(stored(f.data_fork)?),
+        rsrc: match f.rsrc_fork.1 {
+            0 => None,
+            _ => Some(stored(f.rsrc_fork)?),
         },
-    )
+    })
+}
+
+/// A one-entry archive.
+fn single(entry: StuffItEntry) -> StuffItArchive {
+    StuffItArchive {
+        entries: vec![entry],
+        truncated: None,
+        damage: Vec::new(),
+    }
 }
 
 /// Detect the StuffIt X container ("StuffIt!" / "StuffIt?"). Distinct from
