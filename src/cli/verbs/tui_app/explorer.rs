@@ -806,7 +806,8 @@ impl CommanderView {
                 ed.shape.ending = match ed.shape.ending {
                     LineEnding::Lf => LineEnding::CrLf,
                     LineEnding::CrLf => LineEnding::Cr,
-                    LineEnding::Cr => LineEnding::Lf,
+                    LineEnding::Cr => LineEnding::Rs,
+                    LineEnding::Rs => LineEnding::Lf,
                 };
                 ed.dirty = true;
                 ed.status = Some(format!(

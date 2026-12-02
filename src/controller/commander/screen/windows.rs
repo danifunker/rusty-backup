@@ -141,10 +141,11 @@ pub enum Form {
 }
 
 /// The line endings the editor offers, in its choice's order.
-const ENDINGS: [(LineEnding, &str); 3] = [
+const ENDINGS: [(LineEnding, &str); 4] = [
     (LineEnding::Lf, "LF (Unix)"),
     (LineEnding::CrLf, "CRLF (DOS)"),
     (LineEnding::Cr, "CR (classic Mac)"),
+    (LineEnding::Rs, "RS (QNX 2)"),
 ];
 
 /// What a live field's text sends; `None` while it does not parse.

@@ -1647,6 +1647,7 @@ pub fn present_editor(doc: TextDoc, host: &EffectHost, save: SaveText) {
         (LineEnding::Lf, "LF (Unix)"),
         (LineEnding::CrLf, "CRLF (DOS)"),
         (LineEnding::Cr, "CR (classic Mac)"),
+        (LineEnding::Rs, "RS (QNX 2)"),
     ];
     let mut group: Option<gtk::CheckButton> = None;
     for (ending, label) in endings {
