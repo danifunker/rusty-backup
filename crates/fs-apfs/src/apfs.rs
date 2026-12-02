@@ -129,10 +129,8 @@ const RESOURCE_FORK_XATTR_NAME: &[u8] = b"com.apple.ResourceFork";
 /// the type/creator `OSType`s and Finder flags come from its first 10 bytes.
 const FINDER_INFO_XATTR_NAME: &[u8] = b"com.apple.FinderInfo";
 
-/// Cap a single file read/extract so a corrupt extent list can't make us
-/// allocate or stream absurd amounts. 64 GiB is far above any real vintage-Mac
-/// APFS file yet bounds the damage.
 /// Upper bound on a keybag's PBKDF2 iteration count.
+#[cfg(feature = "crypto")]
 const MAX_PBKDF2_ITERATIONS: u32 = 10_000_000;
 
 // --- FileVault encryption ---
@@ -352,21 +350,14 @@ impl BtreeNode {
 // omap_phys + omap resolution
 // ---------------------------------------------------------------------------
 
-/// A container/volume object map, flattened to `oid -> physical block address`.
-///
-/// The omap B-tree is keyed by `(oid, xid)`; for a single-state (no-snapshot)
-/// read we keep, per oid, the mapping with the highest xid. Volumes here are
-/// tiny, so collecting the whole tree up front is cheaper and simpler than a
-/// per-lookup descent.
-struct Omap {
-    map: std::collections::HashMap<u64, u64>,
-}
+/// The most tree nodes a lookup cache holds before it starts over (about 4 MiB at 4 KiB blocks).
+const NODE_CACHE_MAX: usize = 1024;
 
-impl Omap {
-    fn resolve(&self, oid: u64) -> Option<u64> {
-        self.map.get(&oid).copied()
-    }
-}
+/// The most resolved oids the object-map cache holds before it starts over.
+const OMAP_CACHE_MAX: usize = 65_536;
+
+/// The deepest B-tree a lookup descends before calling the tree damaged.
+const MAX_BTREE_DEPTH: usize = 64;
 
 // ---------------------------------------------------------------------------
 // A volume (APSB) within the container
@@ -487,43 +478,20 @@ pub struct ApfsFilesystem<R: Read + Seek + Send> {
     volumes: Vec<VolumeInfo>,
     /// Index into `volumes` of the volume currently being browsed.
     active_vol: usize,
-    /// Lazily-built catalog for the active volume (parsed on first browse).
-    catalog: Option<Catalog>,
+    /// Recently read tree nodes, by physical block; cleared on a volume switch (decryption is per volume).
+    nodes: std::collections::HashMap<u64, std::sync::Arc<BtreeNode>>,
+    /// Resolved `(omap tree root, oid) -> paddr` lookups.
+    omap_cache: std::collections::HashMap<(u64, u64), Option<u64>>,
+    /// The active volume's object-map tree root and catalog root, once resolved.
+    roots: Option<(u64, u64)>,
     /// Volume encryption key for the active volume, once unlocked. `None` for
     /// unencrypted volumes and for encrypted volumes opened without a
     /// passphrase (which then browse as "locked").
     vek: Option<[u8; 32]>,
     /// Volumes the container lists that could not be read, with the reason.
     skipped_volumes: Vec<String>,
-    /// The catalog and VEK of each volume not being browsed right now, kept for switching back.
-    parked: Vec<(Option<Catalog>, Option<[u8; 32]>)>,
-}
-
-/// The active volume's decoded catalog, cached after the first browse.
-///
-/// Built by a single walk of the FS (catalog) tree. `children` powers
-/// `list_directory` (a parent-inode oid maps to its directory entries) and
-/// `inodes` supplies per-file metadata (size, plus the data-stream id used to
-/// gather file extents).
-#[derive(Default)]
-struct Catalog {
-    /// parent inode oid -> its directory entries.
-    children: std::collections::HashMap<u64, Vec<ChildRec>>,
-    /// inode oid -> inode metadata.
-    inodes: std::collections::HashMap<u64, InodeRec>,
-    /// data-stream id (`j_inode_val.private_id`) -> file extents. Sorted by
-    /// logical address at read time.
-    extents: std::collections::HashMap<u64, Vec<Extent>>,
-    /// inode oid -> symlink target path (from the `com.apple.fs.symlink`
-    /// extended attribute).
-    symlinks: std::collections::HashMap<u64, String>,
-    /// inode oid -> resource fork (from the `com.apple.ResourceFork` extended
-    /// attribute). Only present for files that actually carry a non-empty
-    /// resource fork.
-    resource_forks: std::collections::HashMap<u64, ResourceFork>,
-    /// inode oid -> Mac type/creator/flags (from the `com.apple.FinderInfo`
-    /// extended attribute). Only present for files that carry one.
-    finder_info: std::collections::HashMap<u64, FinderInfo>,
+    /// The VEK of each volume not being browsed right now, kept for switching back.
+    parked: Vec<Option<[u8; 32]>>,
 }
 
 /// Type/creator `OSType`s and Finder flags decoded from a `com.apple.FinderInfo`
@@ -534,13 +502,26 @@ struct FinderInfo {
     flags: u16,
 }
 
+/// One FS-tree record: its key and value bytes.
+type Record = (Vec<u8>, Vec<u8>);
+
+/// The extended attributes of one inode this driver reads.
+#[derive(Default)]
+struct Xattrs {
+    /// `com.apple.fs.symlink`: the link target.
+    symlink: Option<String>,
+    /// `com.apple.ResourceFork`, when non-empty.
+    resource_fork: Option<ResourceFork>,
+    /// `com.apple.FinderInfo`.
+    finder_info: Option<FinderInfo>,
+}
+
 /// A file's resource fork, as stored in its `com.apple.ResourceFork` xattr.
 enum ResourceFork {
     /// Small fork stored inline in the xattr value — the bytes verbatim.
     Embedded(Vec<u8>),
     /// Larger fork stored as its own data stream (`j_xattr_dstream`). The
-    /// bytes live in `FILE_EXTENT` records keyed by `stream_id` (already in
-    /// `Catalog::extents`); `size` is the logical length.
+    /// bytes live in `FILE_EXTENT` records keyed by `stream_id`; `size` is the logical length.
     Stream { stream_id: u64, size: u64 },
 }
 
@@ -626,7 +607,9 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
             nxsb: sb0,
             volumes: Vec::new(),
             active_vol: 0,
-            catalog: None,
+            nodes: std::collections::HashMap::new(),
+            omap_cache: std::collections::HashMap::new(),
+            roots: None,
             vek: None,
             skipped_volumes: Vec::new(),
             parked: Vec::new(),
@@ -639,10 +622,10 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
         }
 
         // Resolve the container object map, then walk each volume's superblock.
-        let container_omap = fs.load_omap(fs.nxsb.omap_oid)?;
+        let container_omap = fs.omap_root(fs.nxsb.omap_oid)?;
         let fs_oids = fs.nxsb.fs_oids.clone();
         for vol_oid in fs_oids {
-            let Some(apsb_paddr) = container_omap.resolve(vol_oid) else {
+            let Some(apsb_paddr) = fs.omap_lookup(container_omap, vol_oid)? else {
                 continue;
             };
             match fs.parse_volume(apsb_paddr) {
@@ -654,7 +637,7 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
             }
         }
 
-        fs.parked = fs.volumes.iter().map(|_| (None, None)).collect();
+        fs.parked = fs.volumes.iter().map(|_| None).collect();
 
         // Unlock every encrypted volume the passphrase opens; an error only when it opens none.
         // Unlock needs the `crypto` feature; without it encrypted volumes stay locked.
@@ -776,52 +759,87 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
         Ok(parse_keybag(&block))
     }
 
-    /// Load an object map (`omap_phys_t` at `omap_oid`) and flatten its B-tree
-    /// into an `oid -> paddr` table.
-    fn load_omap(&mut self, omap_oid: u64) -> Result<Omap, FilesystemError> {
+    /// The object-map B-tree root named by the `omap_phys` at physical block `omap_oid`.
+    fn omap_root(&mut self, omap_oid: u64) -> Result<u64, FilesystemError> {
         let omap_block = self.read_block(omap_oid)?;
         if omap_block.len() < 56 {
             return Err(FilesystemError::Parse("omap_phys too small".into()));
         }
         // omap_phys.om_tree_oid @48 — physical block of the omap B-tree root.
-        let tree_root = rd_u64(&omap_block, 48);
-        let mut map = std::collections::HashMap::new();
-        let mut best_xid: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
-        let mut stack = vec![tree_root];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(paddr) = stack.pop() {
-            // A node pointing back at itself or an ancestor is visited once.
-            if !seen.insert(paddr) {
-                continue;
-            }
-            if seen.len() > MAX_BTREE_NODES {
-                return Err(FilesystemError::Parse("omap B-tree too large".into()));
-            }
-            let node = BtreeNode::parse(self.read_block(paddr)?)?;
+        Ok(rd_u64(&omap_block, 48))
+    }
+
+    /// A tree node by physical block, decrypted with the VEK when `decrypt`, through the node cache.
+    fn node(
+        &mut self,
+        paddr: u64,
+        decrypt: bool,
+    ) -> Result<std::sync::Arc<BtreeNode>, FilesystemError> {
+        if let Some(n) = self.nodes.get(&paddr) {
+            return Ok(n.clone());
+        }
+        let block = match decrypt {
+            true => self.read_block_decrypted(paddr)?,
+            false => self.read_block(paddr)?,
+        };
+        let node = std::sync::Arc::new(BtreeNode::parse(block)?);
+        if self.nodes.len() >= NODE_CACHE_MAX {
+            self.nodes.clear();
+        }
+        self.nodes.insert(paddr, node.clone());
+        Ok(node)
+    }
+
+    /// Resolve virtual `oid` through the object map rooted at `tree_root`: its newest mapping.
+    ///
+    /// The omap is keyed by `(oid, xid)`. Each level takes the last entry whose oid is at most
+    /// `oid`; at the leaf the last entry with this oid has the highest xid.
+    fn omap_lookup(&mut self, tree_root: u64, oid: u64) -> Result<Option<u64>, FilesystemError> {
+        if let Some(hit) = self.omap_cache.get(&(tree_root, oid)) {
+            return Ok(*hit);
+        }
+        let mut paddr = tree_root;
+        let mut found = None;
+        let mut settled = false;
+        for _ in 0..MAX_BTREE_DEPTH {
+            let node = self.node(paddr, false)?;
             if !node.fixed {
                 return Err(FilesystemError::Parse("omap node is not fixed-KV".into()));
             }
             let leaf = node.is_leaf();
             let val_size = if leaf { OMAP_VAL_SIZE } else { 8 };
+            let mut pick = None;
             for i in 0..node.nkeys {
                 let (k, v) = node.entry_fixed(i, OMAP_KEY_SIZE, val_size)?;
-                if leaf {
-                    let oid = rd_u64(k, 0);
-                    let xid = rd_u64(k, 8);
-                    // omap_val.ov_paddr @8.
-                    let paddr = rd_u64(v, 8);
-                    let slot = best_xid.entry(oid).or_insert(0);
-                    if xid >= *slot {
-                        *slot = xid;
-                        map.insert(oid, paddr);
-                    }
-                } else {
-                    // Index node: value is the child node's physical block.
-                    stack.push(rd_u64(v, 0));
+                let key_oid = rd_u64(k, 0);
+                if key_oid > oid {
+                    break;
+                }
+                if !leaf || key_oid == oid {
+                    pick = Some(rd_u64(v, if leaf { 8 } else { 0 }));
                 }
             }
+            match (leaf, pick) {
+                // omap_val.ov_paddr @8.
+                (true, p) => found = p,
+                (false, Some(child)) => {
+                    paddr = child;
+                    continue;
+                }
+                (false, None) => {}
+            }
+            settled = true;
+            break;
         }
-        Ok(Omap { map })
+        // A tree deeper than any real one, or one whose index points back up, ends here.
+        if !settled {
+            return Err(FilesystemError::Parse("omap B-tree too deep".into()));
+        }
+        if self.omap_cache.len() >= OMAP_CACHE_MAX {
+            self.omap_cache.clear();
+        }
+        self.omap_cache.insert((tree_root, oid), found);
+        Ok(found)
     }
 
     /// Parse a volume superblock (APSB) at `apsb_paddr`.
@@ -869,17 +887,17 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
         self.volumes.len() > 1
     }
 
-    /// Browse volume `vi`, parking the current one's catalog and VEK for later.
+    /// Browse volume `vi`, parking the current one's VEK for later.
     fn activate(&mut self, vi: usize) {
         if vi == self.active_vol || vi >= self.volumes.len() {
             return;
         }
-        let cur = (self.catalog.take(), self.vek.take());
-        self.parked[self.active_vol] = cur;
-        let (cat, vek) = std::mem::take(&mut self.parked[vi]);
-        self.catalog = cat;
-        self.vek = vek;
+        self.parked[self.active_vol] = self.vek.take();
+        self.vek = self.parked[vi].take();
         self.active_vol = vi;
+        // Cached nodes were decrypted with the other volume's key.
+        self.nodes.clear();
+        self.roots = None;
     }
 
     /// The inode a location names, with its volume made the active one.
@@ -926,8 +944,8 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
         self.active_volume().map(|v| v.encrypted).unwrap_or(false) && self.vek.is_none()
     }
 
-    /// Ensure the active volume's catalog is built and return a reference to it.
-    fn catalog(&mut self) -> Result<&Catalog, FilesystemError> {
+    /// The active volume's object-map root and catalog root, refusing a locked volume.
+    fn roots(&mut self) -> Result<(u64, u64), FilesystemError> {
         if self.active_locked() {
             return Err(FilesystemError::Unsupported(
                 "APFS volume is encrypted (FileVault) — a passphrase or personal \
@@ -935,108 +953,155 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
                     .into(),
             ));
         }
-        if self.catalog.is_none() {
-            let cat = self.build_catalog()?;
-            self.catalog = Some(cat);
+        if let Some(r) = self.roots {
+            return Ok(r);
         }
-        Ok(self.catalog.as_ref().unwrap())
-    }
-
-    /// Walk the active volume's FS (catalog) tree once, decoding inode and
-    /// directory-record entries into a [`Catalog`].
-    ///
-    /// The FS tree is a *virtual* B-tree: its root and every index child are
-    /// virtual oids resolved through the volume's own object map. Leaf nodes
-    /// hold the `j_*` records we care about.
-    fn build_catalog(&mut self) -> Result<Catalog, FilesystemError> {
         let vol = self
             .active_volume()
             .ok_or_else(|| FilesystemError::Unsupported("APFS container has no volume".into()))?;
-        let root_tree_oid = vol.root_tree_oid;
-        let vol_omap_oid = vol.omap_oid;
-        let hashed = vol.drec_hashed;
-
-        let vol_omap = self.load_omap(vol_omap_oid)?;
-        let root_paddr = vol_omap
-            .resolve(root_tree_oid)
+        let (root_tree_oid, vol_omap_oid) = (vol.root_tree_oid, vol.omap_oid);
+        let omap = self.omap_root(vol_omap_oid)?;
+        let root = self
+            .omap_lookup(omap, root_tree_oid)?
             .ok_or_else(|| FilesystemError::Parse("root FS tree oid unresolved in omap".into()))?;
-
-        let mut cat = Catalog::default();
-        let mut stack = vec![root_paddr];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(paddr) = stack.pop() {
-            if !seen.insert(paddr) {
-                continue;
-            }
-            if seen.len() > MAX_BTREE_NODES {
-                return Err(FilesystemError::Parse("FS B-tree too large".into()));
-            }
-            // FS-tree nodes are VEK-encrypted on FileVault volumes (the omap,
-            // read above, is not); read_block_decrypted no-ops when unencrypted.
-            let node = BtreeNode::parse(self.read_block_decrypted(paddr)?)?;
-            let leaf = node.is_leaf();
-            for i in 0..node.nkeys {
-                let (key, val) = node.entry_var(i)?;
-                if leaf {
-                    Self::decode_record(&mut cat, key, val, hashed);
-                } else {
-                    // Index node: value is an 8-byte virtual child oid.
-                    if val.len() >= 8 {
-                        if let Some(child) = vol_omap.resolve(rd_u64(val, 0)) {
-                            stack.push(child);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(cat)
+        self.roots = Some((omap, root));
+        Ok((omap, root))
     }
 
-    /// Decode one FS-tree leaf record into the catalog. Record kinds we don't
-    /// consume (sibling links, dir-stats, crypto-state, …) are skipped.
-    fn decode_record(cat: &mut Catalog, key: &[u8], val: &[u8], hashed: bool) {
-        if key.len() < 8 {
-            return;
-        }
-        let id_and_type = rd_u64(key, 0);
-        let kind = (id_and_type >> OBJ_TYPE_SHIFT) as u8;
-        let obj_id = id_and_type & OBJ_ID_MASK;
-        match kind {
-            APFS_TYPE_INODE => {
-                if let Some(rec) = decode_inode(val) {
-                    cat.inodes.insert(obj_id, rec);
+    /// Every FS-tree record of `kind` for `obj_id`, as owned `(key, value)` pairs in key order.
+    ///
+    /// The catalog is keyed by `(obj_id, kind)` first, so these records sit in one key range.
+    /// The descent follows only the children whose range can hold that prefix (APF-009).
+    fn records(&mut self, obj_id: u64, kind: u8) -> Result<Vec<Record>, FilesystemError> {
+        self.records_in(obj_id, kind, kind)
+    }
+
+    /// Every FS-tree record for `obj_id` whose kind is in `first..=last`, in key order.
+    fn records_in(
+        &mut self,
+        obj_id: u64,
+        first_kind: u8,
+        last_kind: u8,
+    ) -> Result<Vec<Record>, FilesystemError> {
+        let (omap, root) = self.roots()?;
+        let (lo, hi) = ((obj_id, first_kind), (obj_id, last_kind));
+        let prefix = |key: &[u8]| -> (u64, u8) {
+            match key.len() >= 8 {
+                true => {
+                    let v = rd_u64(key, 0);
+                    (v & OBJ_ID_MASK, (v >> OBJ_TYPE_SHIFT) as u8)
                 }
+                false => (0, 0),
             }
-            APFS_TYPE_DIR_REC => {
-                if let Some(child) = decode_drec(key, val, hashed) {
-                    cat.children.entry(obj_id).or_default().push(child);
-                }
+        };
+        let mut out = Vec::new();
+        // Depth-first, children pushed in reverse so records come out in key order.
+        let mut stack = vec![(root, 0usize)];
+        let mut visited = 0usize;
+        while let Some((paddr, depth)) = stack.pop() {
+            visited += 1;
+            if depth > MAX_BTREE_DEPTH || visited > MAX_BTREE_NODES {
+                return Err(FilesystemError::Parse(
+                    "FS B-tree too deep or too large".into(),
+                ));
             }
-            // key: j_key(8) + logical_addr u64 @8; obj_id == the file's
-            // data-stream id (private_id).
-            APFS_TYPE_FILE_EXTENT if key.len() >= 16 && val.len() >= 16 => {
-                let logical_addr = rd_u64(key, 8);
-                let length = rd_u64(val, 0) & J_FILE_EXTENT_LEN_MASK;
-                let phys_block = rd_u64(val, 8);
-                cat.extents.entry(obj_id).or_default().push(Extent {
-                    logical_addr,
-                    length,
-                    phys_block,
-                });
-            }
-            APFS_TYPE_XATTR => {
-                if let Some(target) = decode_symlink_xattr(key, val) {
-                    cat.symlinks.insert(obj_id, target);
-                } else if let Some(rf) = decode_resource_fork_xattr(key, val) {
-                    if rf.size() > 0 {
-                        cat.resource_forks.insert(obj_id, rf);
+            // FS-tree nodes are VEK-encrypted on FileVault volumes (the omap is not).
+            let node = self.node(paddr, true)?;
+            if node.is_leaf() {
+                for i in 0..node.nkeys {
+                    let (k, v) = node.entry_var(i)?;
+                    let p = prefix(k);
+                    if p > hi {
+                        break;
                     }
-                } else if let Some(fi) = decode_finder_info_xattr(key, val) {
-                    cat.finder_info.insert(obj_id, fi);
+                    if p >= lo {
+                        out.push((k.to_vec(), v.to_vec()));
+                    }
+                }
+                continue;
+            }
+            let mut keys = Vec::with_capacity(node.nkeys);
+            for i in 0..node.nkeys {
+                let (k, v) = node.entry_var(i)?;
+                keys.push((prefix(k), (v.len() >= 8).then(|| rd_u64(v, 0))));
+            }
+            let mut children = Vec::new();
+            for (i, (first, child)) in keys.iter().enumerate() {
+                // Child i holds keys from its own first key up to the next child's first key.
+                let next_from = keys.get(i + 1).map(|(k, _)| *k);
+                if *first > hi {
+                    break;
+                }
+                if next_from.is_some_and(|n| n < lo) {
+                    continue;
+                }
+                if let Some(oid) = child {
+                    // Index values are virtual oids, resolved through the volume's object map.
+                    if let Some(c) = self.omap_lookup(omap, *oid)? {
+                        children.push(c);
+                    }
                 }
             }
-            _ => {}
+            stack.extend(children.into_iter().rev().map(|c| (c, depth + 1)));
         }
+        Ok(out)
+    }
+
+    /// The directory entries under inode `parent`.
+    fn children(&mut self, parent: u64) -> Result<Vec<ChildRec>, FilesystemError> {
+        let hashed = self.active_volume().map(|v| v.drec_hashed).unwrap_or(false);
+        let recs = self.records(parent, APFS_TYPE_DIR_REC)?;
+        Ok(recs
+            .iter()
+            .filter_map(|(k, v)| decode_drec(k, v, hashed))
+            .collect())
+    }
+
+    /// Inode `oid`'s metadata, if the catalog has it.
+    fn inode(&mut self, oid: u64) -> Result<Option<InodeRec>, FilesystemError> {
+        let recs = self.records(oid, APFS_TYPE_INODE)?;
+        Ok(recs.first().and_then(|(_, v)| decode_inode(v)))
+    }
+
+    /// The extended attributes this driver reads for inode `oid`.
+    fn xattrs(&mut self, oid: u64) -> Result<Xattrs, FilesystemError> {
+        let recs = self.records(oid, APFS_TYPE_XATTR)?;
+        Ok(decode_xattrs(&recs))
+    }
+
+    /// Inode `oid`'s metadata and extended attributes, in one descent (the two kinds are adjacent).
+    fn inode_and_xattrs(
+        &mut self,
+        oid: u64,
+    ) -> Result<(Option<InodeRec>, Xattrs), FilesystemError> {
+        let recs = self.records_in(oid, APFS_TYPE_INODE, APFS_TYPE_XATTR)?;
+        let kind = |k: &[u8]| (rd_u64(k, 0) >> OBJ_TYPE_SHIFT) as u8;
+        let inode = recs
+            .iter()
+            .find(|(k, _)| kind(k) == APFS_TYPE_INODE)
+            .and_then(|(_, v)| decode_inode(v));
+        let xattrs: Vec<Record> = recs
+            .into_iter()
+            .filter(|(k, _)| kind(k) == APFS_TYPE_XATTR)
+            .collect();
+        Ok((inode, decode_xattrs(&xattrs)))
+    }
+
+    /// Data stream `id`'s extents, sorted by logical address.
+    fn extents(&mut self, id: u64) -> Result<Vec<Extent>, FilesystemError> {
+        let mut extents: Vec<Extent> = self
+            .records(id, APFS_TYPE_FILE_EXTENT)?
+            .iter()
+            .filter(|(k, v)| k.len() >= 16 && v.len() >= 16)
+            // key: j_key(8) + logical_addr u64 @8; obj_id == the data-stream id (private_id).
+            .map(|(k, v)| Extent {
+                logical_addr: rd_u64(k, 8),
+                length: rd_u64(v, 0) & J_FILE_EXTENT_LEN_MASK,
+                phys_block: rd_u64(v, 8),
+            })
+            .collect();
+        extents.sort_by_key(|e| e.logical_addr);
+        Ok(extents)
     }
 
     /// One-line summary of the container's headline fields (block geometry,
@@ -1066,16 +1131,11 @@ impl<R: Read + Seek + Send> ApfsFilesystem<R> {
     /// Resolve a file inode to its logical size and logical-address-sorted
     /// extent list, ready for streaming.
     fn gather_file(&mut self, oid: u64) -> Result<(u64, Vec<Extent>), FilesystemError> {
-        let cat = self.catalog()?;
-        let inode = cat
-            .inodes
-            .get(&oid)
+        let inode = self
+            .inode(oid)?
             .ok_or_else(|| FilesystemError::NotFound(format!("APFS inode {oid}")))?;
-        let size = inode.size;
-        let pid = inode.private_id;
-        let mut extents = cat.extents.get(&pid).cloned().unwrap_or_default();
-        extents.sort_by_key(|e| e.logical_addr);
-        Ok((size, extents))
+        let extents = self.extents(inode.private_id)?;
+        Ok((inode.size, extents))
     }
 
     /// Stream up to `limit` bytes of a file's data (bounded by `size`) to
@@ -1480,6 +1540,23 @@ fn write_zeros(writer: &mut dyn Write, count: u64) -> Result<u64, FilesystemErro
     Ok(count)
 }
 
+/// The symlink target, resource fork and Finder info among an inode's xattr records.
+fn decode_xattrs(recs: &[Record]) -> Xattrs {
+    let mut out = Xattrs::default();
+    for (k, v) in recs {
+        if let Some(target) = decode_symlink_xattr(k, v) {
+            out.symlink = Some(target);
+        } else if let Some(rf) = decode_resource_fork_xattr(k, v) {
+            if rf.size() > 0 {
+                out.resource_fork = Some(rf);
+            }
+        } else if let Some(fi) = decode_finder_info_xattr(k, v) {
+            out.finder_info = Some(fi);
+        }
+    }
+    out
+}
+
 /// Decode a `com.apple.fs.symlink` extended-attribute record into its target
 /// path. Returns `None` for any other xattr or a non-embedded value.
 fn decode_symlink_xattr(key: &[u8], val: &[u8]) -> Option<String> {
@@ -1618,41 +1695,30 @@ impl<R: Read + Seek + Send> Filesystem for ApfsFilesystem<R> {
         } else {
             0
         };
-        let cat = self.catalog()?;
         let mut out = Vec::new();
-        if let Some(children) = cat.children.get(&parent_oid) {
-            for child in children {
-                let path = format!("{parent_path}/{}", child.name);
-                let fe = if child.dtype == DT_DIR {
-                    FileEntry::new_directory(child.name.clone(), path, vol_bits | child.oid)
-                } else if child.dtype == DT_LNK {
-                    let target = cat.symlinks.get(&child.oid).cloned().unwrap_or_default();
-                    let size = target.len() as u64;
-                    FileEntry::new_symlink(
-                        child.name.clone(),
-                        path,
-                        size,
-                        vol_bits | child.oid,
-                        target,
-                    )
-                } else {
-                    let size = cat.inodes.get(&child.oid).map(|i| i.size).unwrap_or(0);
-                    let mut fe =
-                        FileEntry::new_file(child.name.clone(), path, size, vol_bits | child.oid);
-                    // Classic-Mac resource fork, stored as the
-                    // `com.apple.ResourceFork` xattr (read via
-                    // `write_resource_fork_to`).
-                    fe.resource_fork_size = cat.resource_forks.get(&child.oid).map(|rf| rf.size());
-                    // Mac type/creator/flags from the `com.apple.FinderInfo` xattr.
-                    if let Some(fi) = cat.finder_info.get(&child.oid) {
-                        fe.type_code = Some(fi.type_code);
-                        fe.creator_code = Some(fi.creator);
-                        fe.finder_flags = Some(fi.flags);
-                    }
-                    fe
-                };
-                out.push(fe);
-            }
+        for child in self.children(parent_oid)? {
+            let path = format!("{parent_path}/{}", child.name);
+            let fe = if child.dtype == DT_DIR {
+                FileEntry::new_directory(child.name, path, vol_bits | child.oid)
+            } else if child.dtype == DT_LNK {
+                let target = self.xattrs(child.oid)?.symlink.unwrap_or_default();
+                let size = target.len() as u64;
+                FileEntry::new_symlink(child.name, path, size, vol_bits | child.oid, target)
+            } else {
+                let (inode, x) = self.inode_and_xattrs(child.oid)?;
+                let size = inode.map(|i| i.size).unwrap_or(0);
+                let mut fe = FileEntry::new_file(child.name, path, size, vol_bits | child.oid);
+                // Classic-Mac resource fork, the `com.apple.ResourceFork` xattr.
+                fe.resource_fork_size = x.resource_fork.as_ref().map(|rf| rf.size());
+                // Mac type/creator/flags from the `com.apple.FinderInfo` xattr.
+                if let Some(fi) = x.finder_info {
+                    fe.type_code = Some(fi.type_code);
+                    fe.creator_code = Some(fi.creator);
+                    fe.finder_flags = Some(fi.flags);
+                }
+                fe
+            };
+            out.push(fe);
         }
         out.sort_by_key(|e| e.name.to_lowercase());
         Ok(out)
@@ -1666,8 +1732,7 @@ impl<R: Read + Seek + Send> Filesystem for ApfsFilesystem<R> {
         let oid = self.split(entry.location)?;
         if entry.is_symlink() {
             // A symlink's "contents" is its target path.
-            let cat = self.catalog()?;
-            let target = cat.symlinks.get(&oid).cloned().unwrap_or_default();
+            let target = self.xattrs(oid)?.symlink.unwrap_or_default();
             let mut bytes = target.into_bytes();
             bytes.truncate(max_bytes);
             return Ok(bytes);
@@ -1686,8 +1751,7 @@ impl<R: Read + Seek + Send> Filesystem for ApfsFilesystem<R> {
     ) -> Result<u64, FilesystemError> {
         let oid = self.split(entry.location)?;
         if entry.is_symlink() {
-            let cat = self.catalog()?;
-            let target = cat.symlinks.get(&oid).cloned().unwrap_or_default();
+            let target = self.xattrs(oid)?.symlink.unwrap_or_default();
             writer.write_all(target.as_bytes())?;
             return Ok(target.len() as u64);
         }
@@ -1699,12 +1763,8 @@ impl<R: Read + Seek + Send> Filesystem for ApfsFilesystem<R> {
         let Ok(oid) = self.split(entry.location) else {
             return 0;
         };
-        match self.catalog() {
-            Ok(cat) => cat
-                .resource_forks
-                .get(&oid)
-                .map(|rf| rf.size())
-                .unwrap_or(0),
+        match self.xattrs(oid) {
+            Ok(x) => x.resource_fork.map(|rf| rf.size()).unwrap_or(0),
             Err(_) => 0,
         }
     }
@@ -1719,27 +1779,17 @@ impl<R: Read + Seek + Send> Filesystem for ApfsFilesystem<R> {
         entry: &FileEntry,
         writer: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
-        // Pull what we need out of the (borrowed) catalog into owned locals so
-        // the later `&mut self` stream call doesn't overlap the borrow.
         let oid = self.split(entry.location)?;
-        let plan = {
-            let cat = self.catalog()?;
-            match cat.resource_forks.get(&oid) {
-                None => return Ok(0),
-                Some(ResourceFork::Embedded(bytes)) => Ok(bytes.clone()),
-                Some(ResourceFork::Stream { stream_id, size }) => {
-                    let mut extents = cat.extents.get(stream_id).cloned().unwrap_or_default();
-                    extents.sort_by_key(|e| e.logical_addr);
-                    Err((extents, *size))
-                }
-            }
-        };
-        match plan {
-            Ok(bytes) => {
+        match self.xattrs(oid)?.resource_fork {
+            None => Ok(0),
+            Some(ResourceFork::Embedded(bytes)) => {
                 writer.write_all(&bytes)?;
                 Ok(bytes.len() as u64)
             }
-            Err((extents, size)) => self.stream_extents(&extents, size, size, writer),
+            Some(ResourceFork::Stream { stream_id, size }) => {
+                let extents = self.extents(stream_id)?;
+                self.stream_extents(&extents, size, size, writer)
+            }
         }
     }
 
