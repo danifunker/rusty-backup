@@ -385,4 +385,22 @@ fn get_copies_the_resource_fork_in_the_mode_asked() {
     run(&[&tree[..], &["--resource-forks", "macbinary"]].concat());
     assert!(mb.join("app.bin").is_file(), "MacBinary writes app.bin");
     assert!(!mb.join("app").exists());
+
+    // A real `app.bin` beside the forked `app`: neither overwrites the other.
+    let real = dir.path().join("real.bin");
+    std::fs::write(&real, b"plain bin").unwrap();
+    run(&["put", img_s, real.to_str().unwrap(), "/app.bin"]);
+    let both = dir.path().join("both");
+    let tree = ["get", img_s, "/", both.to_str().unwrap(), "-r"];
+    run(&[&tree[..], &["--resource-forks", "macbinary"]].concat());
+    let mut names: Vec<_> = std::fs::read_dir(&both)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let plain = names
+        .iter()
+        .filter(|n| std::fs::read(both.join(n)).unwrap() == b"plain bin");
+    assert_eq!(plain.count(), 1, "the real app.bin survives: {names:?}");
 }

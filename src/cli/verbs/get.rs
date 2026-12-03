@@ -465,6 +465,7 @@ fn extract_entry_to_host(
 ) -> Result<bool> {
     match entry.entry_type {
         disk_core::entry::EntryType::File => {
+            let host_target = &claim_host_name(entry, host_target, opts, stats);
             let wrote = extract_file_to_host(fs, entry, host_target, opts)?;
             let data_only = opts.forks == fs_mac::resource_fork::ResourceForkMode::DataForkOnly;
             if wrote && data_only && entry.resource_fork_size.is_some_and(|n| n > 0) {
@@ -488,6 +489,7 @@ fn extract_entry_to_host(
             } else {
                 format!("{target}\n")
             };
+            let host_target = &claim_host_name(entry, host_target, opts, stats);
             let wrote = write_bytes_to_host(host_target, body.as_bytes(), opts.conflict)?;
             if wrote {
                 stats.symlinks += 1;
@@ -551,6 +553,44 @@ fn extract_file_to_host(
             .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))
     })?;
     Ok(true)
+}
+
+/// `target`, or `name~N` beside it when a file this run already wrote there takes one of its
+/// outputs (`a` as MacBinary is `a.bin`, as a real `a.bin` is), the way the shared extractor names it.
+fn claim_host_name(
+    entry: &FileEntry,
+    target: &Path,
+    opts: ExtractOpts,
+    stats: &mut ExtractStats,
+) -> PathBuf {
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return target.to_path_buf();
+    };
+    let mode = match carries_mac_info(entry, opts.forks) {
+        true => opts.forks,
+        false => fs_mac::resource_fork::ResourceForkMode::DataForkOnly,
+    };
+    let (folds, used) = stats
+        .claims
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| (rb_fsexporter::folds_case(dir), Default::default()));
+    if rb_fsexporter::claim_outputs(entry, dir, &name, mode, *folds, used) {
+        return target.to_path_buf();
+    }
+    match rb_fsexporter::free_name(entry, dir, &name, mode, *folds, used) {
+        Some(free) => {
+            log_stderr(format!(
+                "  renamed: {} -> {free} (another file here writes that name)",
+                entry.path
+            ));
+            dir.join(free)
+        }
+        None => target.to_path_buf(),
+    }
 }
 
 /// Whether `mode` writes more than the data fork for `entry`.
@@ -746,6 +786,8 @@ struct ExtractStats {
     skipped_dirs: u64,
     skipped_existing: u64,
     skipped_special: u64,
+    /// Per host folder: whether it folds case, and the outputs this run wrote there.
+    claims: std::collections::HashMap<PathBuf, (bool, std::collections::HashSet<String>)>,
 }
 
 fn summarize(stats: &ExtractStats) {

@@ -10,6 +10,10 @@ All notable changes to this crate are documented here. This project follows
   MacBinary export, `._a` for AppleDouble), not on its name alone, so an entry
   `a` exported as `a.bin` no longer overwrites a real file `a.bin` beside it.
 
+### Added
+- `claim_outputs` and `free_name`, the collision bookkeeping the extractor uses,
+  for a caller with its own walker (`rb-cli get`).
+
 ## 0.2.2
 
 ### Fixed
