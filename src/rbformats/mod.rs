@@ -648,32 +648,18 @@ fn reconstruct_disk_inner(
 
             if let Some(end_lba) = last_end_lba {
                 let new_total_sectors = (end_lba - extended_start) as u32;
-                // Find and patch the extended container entry in the MBR
-                for i in 0..4 {
-                    let off = 446 + i * 16;
-                    let type_byte = mbr_buf[off + 4];
-                    if type_byte == 0x05 || type_byte == 0x0F || type_byte == 0x85 {
-                        let entry_start = u32::from_le_bytes([
-                            mbr_buf[off + 8],
-                            mbr_buf[off + 9],
-                            mbr_buf[off + 10],
-                            mbr_buf[off + 11],
-                        ]);
-                        if entry_start == extended_start as u32 {
-                            mbr_buf[off + 12..off + 16]
-                                .copy_from_slice(&new_total_sectors.to_le_bytes());
-                            log_cb(&format!(
-                                "Patched MBR extended container: total_sectors = {}",
-                                new_total_sectors,
-                            ));
-                            // Rewrite the MBR with the updated extended container
-                            writer.seek(SeekFrom::Start(0))?;
-                            writer
-                                .write_all(&mbr_buf)
-                                .context("failed to rewrite MBR with extended container patch")?;
-                            break;
-                        }
-                    }
+                if crate::partition::set_extended_total_sectors(
+                    &mut mbr_buf,
+                    extended_start,
+                    new_total_sectors,
+                ) {
+                    log_cb(&format!(
+                        "Patched MBR extended container: total_sectors = {new_total_sectors}"
+                    ));
+                    writer.seek(SeekFrom::Start(0))?;
+                    writer
+                        .write_all(&mbr_buf)
+                        .context("failed to rewrite MBR with extended container patch")?;
                 }
             }
         }

@@ -1289,6 +1289,51 @@ fn convert_from_vhd_temp(
     Ok(())
 }
 
+/// Hand `encode` the flat disk and its length: a backup rebuilt in a temp file (sized by the file,
+/// RBF-010), else the raw source unwrapped; shared by the VHD, QCOW2 and VMDK exports (RBF-021).
+#[allow(clippy::too_many_arguments)]
+fn with_flat_disk(
+    source_path: &Path,
+    backup_metadata: Option<&BackupMetadata>,
+    mbr_bytes: Option<&[u8; 512]>,
+    partition_sizes: &[PartitionSizeOverride],
+    what: &str,
+    progress_cb: &mut dyn FnMut(u64),
+    cancel_check: &dyn Fn() -> bool,
+    log_cb: &mut dyn FnMut(&str),
+    encode: impl FnOnce(&mut dyn Read, u64, &mut dyn FnMut(u64), &dyn Fn() -> bool) -> Result<()>,
+) -> Result<u64> {
+    let Some(meta) = backup_metadata else {
+        let (mut reader, size) = open_export_source(source_path, progress_cb, cancel_check)?;
+        encode(&mut reader, size, progress_cb, cancel_check)?;
+        return Ok(size);
+    };
+    let mut tmp = tempfile::tempfile()
+        .with_context(|| format!("create tempfile for {what} reconstruction"))?;
+    let (gpt_sidecar, apm_sidecar) =
+        super::load_table_sidecars(source_path, &meta.partition_table_type, &mut &mut *log_cb)?;
+    let written = reconstruct_disk_for_export(
+        source_path,
+        meta,
+        mbr_bytes,
+        partition_sizes,
+        meta.source_size_bytes,
+        &mut tmp,
+        false,
+        false,
+        gpt_sidecar.as_ref(),
+        apm_sidecar.as_ref(),
+        &mut &mut *progress_cb,
+        &cancel_check,
+        &mut &mut *log_cb,
+    )?;
+    tmp.flush()?;
+    let written = written.max(tmp.seek(SeekFrom::End(0))?);
+    tmp.seek(SeekFrom::Start(0))?;
+    encode(&mut tmp, written, progress_cb, cancel_check)?;
+    Ok(written)
+}
+
 /// Export a whole disk as a dynamic (sparse) VHD.
 ///
 /// For backup folders the disk is first reconstructed into a tempfile (the
@@ -1314,54 +1359,19 @@ fn export_whole_disk_vhd_dynamic(
         .open(dest_path)
         .with_context(|| format!("failed to create {}", dest_path.display()))?;
 
-    let disk_size = if let Some(meta) = backup_metadata {
-        // Reconstruct the flat disk into a tempfile, then convert to dynamic VHD.
-        let mut tmp =
-            tempfile::tempfile().context("create tempfile for dynamic VHD reconstruction")?;
-        let (gpt_sidecar, apm_sidecar) =
-            super::load_table_sidecars(source_path, &meta.partition_table_type, &mut log_cb)?;
-        let written = reconstruct_disk_for_export(
-            source_path,
-            meta,
-            mbr_bytes,
-            partition_sizes,
-            meta.source_size_bytes,
-            &mut tmp,
-            false,
-            false,
-            gpt_sidecar.as_ref(),
-            apm_sidecar.as_ref(),
-            &mut progress_cb,
-            &cancel_check,
-            &mut log_cb,
-        )?;
-        tmp.flush()?;
-        // The backup GPT sits past the last partition, so the disk is the whole temp file (RBF-010).
-        let written = written.max(tmp.seek(SeekFrom::End(0))?);
-        tmp.seek(SeekFrom::Start(0))?;
-        super::vhd::export_whole_disk_vhd_dynamic(
-            &mut tmp,
-            &mut out,
-            written,
-            0,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        written
-    } else {
-        // Raw image/device: unwrap any container, then stream.
-        let (mut reader, source_data_size) =
-            open_export_source(source_path, &mut progress_cb, &cancel_check)?;
-        super::vhd::export_whole_disk_vhd_dynamic(
-            &mut reader,
-            &mut out,
-            source_data_size,
-            0,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        source_data_size
-    };
+    let disk_size = with_flat_disk(
+        source_path,
+        backup_metadata,
+        mbr_bytes,
+        partition_sizes,
+        "dynamic VHD",
+        &mut progress_cb,
+        &cancel_check,
+        &mut log_cb,
+        |mut r, len, p, c| {
+            super::vhd::export_whole_disk_vhd_dynamic(&mut r, &mut out, len, 0, p, c)
+        },
+    )?;
 
     log_cb(&format!(
         "Dynamic VHD export complete: {} ({} logical bytes)",
@@ -1397,51 +1407,17 @@ fn export_whole_disk_qcow2(
         .open(dest_path)
         .with_context(|| format!("failed to create {}", dest_path.display()))?;
 
-    let disk_size = if let Some(meta) = backup_metadata {
-        let mut tmp = tempfile::tempfile().context("create tempfile for QCOW2 reconstruction")?;
-        let (gpt_sidecar, apm_sidecar) =
-            super::load_table_sidecars(source_path, &meta.partition_table_type, &mut log_cb)?;
-        let written = reconstruct_disk_for_export(
-            source_path,
-            meta,
-            mbr_bytes,
-            partition_sizes,
-            meta.source_size_bytes,
-            &mut tmp,
-            false,
-            false,
-            gpt_sidecar.as_ref(),
-            apm_sidecar.as_ref(),
-            &mut progress_cb,
-            &cancel_check,
-            &mut log_cb,
-        )?;
-        tmp.flush()?;
-        // The backup GPT sits past the last partition, so the disk is the whole temp file (RBF-010).
-        let written = written.max(tmp.seek(SeekFrom::End(0))?);
-        tmp.seek(SeekFrom::Start(0))?;
-        dsk_vm::qcow2::export_qcow2(
-            &mut tmp,
-            &mut out,
-            written,
-            0,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        written
-    } else {
-        let (mut reader, source_data_size) =
-            open_export_source(source_path, &mut progress_cb, &cancel_check)?;
-        dsk_vm::qcow2::export_qcow2(
-            &mut reader,
-            &mut out,
-            source_data_size,
-            0,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        source_data_size
-    };
+    let disk_size = with_flat_disk(
+        source_path,
+        backup_metadata,
+        mbr_bytes,
+        partition_sizes,
+        "QCOW2",
+        &mut progress_cb,
+        &cancel_check,
+        &mut log_cb,
+        |mut r, len, p, c| dsk_vm::qcow2::export_qcow2(&mut r, &mut out, len, 0, p, c),
+    )?;
 
     log_cb(&format!(
         "QCOW2 export complete: {} ({} logical bytes)",
@@ -1466,50 +1442,17 @@ fn export_whole_disk_vmdk_flat(
     cancel_check: impl Fn() -> bool,
     mut log_cb: impl FnMut(&str),
 ) -> Result<()> {
-    let disk_size = if let Some(meta) = backup_metadata {
-        let mut tmp =
-            tempfile::tempfile().context("create tempfile for VMDK flat reconstruction")?;
-        let (gpt_sidecar, apm_sidecar) =
-            super::load_table_sidecars(source_path, &meta.partition_table_type, &mut log_cb)?;
-        let written = reconstruct_disk_for_export(
-            source_path,
-            meta,
-            mbr_bytes,
-            partition_sizes,
-            meta.source_size_bytes,
-            &mut tmp,
-            false,
-            false,
-            gpt_sidecar.as_ref(),
-            apm_sidecar.as_ref(),
-            &mut progress_cb,
-            &cancel_check,
-            &mut log_cb,
-        )?;
-        tmp.flush()?;
-        // The backup GPT sits past the last partition, so the disk is the whole temp file (RBF-010).
-        let written = written.max(tmp.seek(SeekFrom::End(0))?);
-        tmp.seek(SeekFrom::Start(0))?;
-        dsk_vm::vmdk::export_vmdk_flat(
-            &mut tmp,
-            dest_path,
-            written,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        written
-    } else {
-        let (mut reader, source_data_size) =
-            open_export_source(source_path, &mut progress_cb, &cancel_check)?;
-        dsk_vm::vmdk::export_vmdk_flat(
-            &mut reader,
-            dest_path,
-            source_data_size,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        source_data_size
-    };
+    let disk_size = with_flat_disk(
+        source_path,
+        backup_metadata,
+        mbr_bytes,
+        partition_sizes,
+        "VMDK flat",
+        &mut progress_cb,
+        &cancel_check,
+        &mut log_cb,
+        |mut r, len, p, c| dsk_vm::vmdk::export_vmdk_flat(&mut r, dest_path, len, p, c),
+    )?;
 
     log_cb(&format!(
         "VMDK flat export complete: {} ({} logical bytes)",
@@ -1542,52 +1485,17 @@ fn export_whole_disk_vmdk_sparse(
         .open(dest_path)
         .with_context(|| format!("failed to create {}", dest_path.display()))?;
 
-    let disk_size = if let Some(meta) = backup_metadata {
-        let mut tmp =
-            tempfile::tempfile().context("create tempfile for VMDK sparse reconstruction")?;
-        let (gpt_sidecar, apm_sidecar) =
-            super::load_table_sidecars(source_path, &meta.partition_table_type, &mut log_cb)?;
-        let written = reconstruct_disk_for_export(
-            source_path,
-            meta,
-            mbr_bytes,
-            partition_sizes,
-            meta.source_size_bytes,
-            &mut tmp,
-            false,
-            false,
-            gpt_sidecar.as_ref(),
-            apm_sidecar.as_ref(),
-            &mut progress_cb,
-            &cancel_check,
-            &mut log_cb,
-        )?;
-        tmp.flush()?;
-        // The backup GPT sits past the last partition, so the disk is the whole temp file (RBF-010).
-        let written = written.max(tmp.seek(SeekFrom::End(0))?);
-        tmp.seek(SeekFrom::Start(0))?;
-        dsk_vm::vmdk_sparse::export_vmdk_sparse(
-            &mut tmp,
-            &mut out,
-            written,
-            0,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        written
-    } else {
-        let (mut reader, source_data_size) =
-            open_export_source(source_path, &mut progress_cb, &cancel_check)?;
-        dsk_vm::vmdk_sparse::export_vmdk_sparse(
-            &mut reader,
-            &mut out,
-            source_data_size,
-            0,
-            &mut progress_cb,
-            &cancel_check,
-        )?;
-        source_data_size
-    };
+    let disk_size = with_flat_disk(
+        source_path,
+        backup_metadata,
+        mbr_bytes,
+        partition_sizes,
+        "VMDK sparse",
+        &mut progress_cb,
+        &cancel_check,
+        &mut log_cb,
+        |mut r, len, p, c| dsk_vm::vmdk_sparse::export_vmdk_sparse(&mut r, &mut out, len, 0, p, c),
+    )?;
 
     log_cb(&format!(
         "VMDK sparse export complete: {} ({} logical bytes)",

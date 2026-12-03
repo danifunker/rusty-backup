@@ -257,6 +257,8 @@ pub fn resize_filesystem_for(
     // not the 512-byte unit the FAT path assumes. No-op for non-SHARP/KG BPBs.
     human68k::resize_human68k_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     ntfs::resize_ntfs_in_place(file, partition_offset, new_sectors_u64, log_cb)?;
+    // A packed stream ends before the sector after the volume, where NTFS keeps its spare boot sector.
+    ntfs::ensure_backup_boot_sector(file, partition_offset, log_cb)?;
     exfat::resize_exfat_in_place(file, partition_offset, exfat_sectors, log_cb)?;
     grow_exfat_past_its_fat(file, partition_offset, new_size_bytes, log_cb)?;
     // The classic resizer would rewrite a wrapper's MDB and leave the HFS+ inside untouched.

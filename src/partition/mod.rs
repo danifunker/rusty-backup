@@ -44,6 +44,25 @@ use x68k::X68kPartitionTable;
 
 pub use alignment::{detect_alignment, AlignmentType, PartitionAlignment};
 
+/// The byte offset of the MBR entry for the extended container starting at `start_lba`.
+pub(crate) fn extended_entry_offset(mbr: &[u8; 512], start_lba: u64) -> Option<usize> {
+    (0..4).map(|i| 446 + i * 16).find(|&off| {
+        let entry_start =
+            u32::from_le_bytes([mbr[off + 8], mbr[off + 9], mbr[off + 10], mbr[off + 11]]);
+        matches!(mbr[off + 4], 0x05 | 0x0F | 0x85) && entry_start as u64 == start_lba
+    })
+}
+
+/// Set the sector count of the extended container at `start_lba`; `false` when the MBR has none
+/// there. The restore, raw export and VHD export each patched it with their own copy (RST-023).
+pub(crate) fn set_extended_total_sectors(mbr: &mut [u8; 512], start_lba: u64, total: u32) -> bool {
+    let Some(off) = extended_entry_offset(mbr, start_lba) else {
+        return false;
+    };
+    mbr[off + 12..off + 16].copy_from_slice(&total.to_le_bytes());
+    true
+}
+
 /// Detected partition table type with parsed data.
 #[derive(Debug, Clone)]
 pub enum PartitionTable {
@@ -2347,6 +2366,26 @@ mod tests {
     use super::*;
     use disk_core::display::format_size;
     use std::io::Cursor;
+
+    #[test]
+    fn only_the_extended_entry_at_that_start_is_resized() {
+        let mut mbr = [0u8; 512];
+        let entry = |mbr: &mut [u8; 512], i: usize, ty: u8, start: u32| {
+            let off = 446 + i * 16;
+            mbr[off + 4] = ty;
+            mbr[off + 8..off + 12].copy_from_slice(&start.to_le_bytes());
+        };
+        entry(&mut mbr, 0, 0x06, 2048);
+        entry(&mut mbr, 1, 0x0F, 4096);
+        assert!(
+            !set_extended_total_sectors(&mut mbr, 2048, 9),
+            "a FAT entry is not extended"
+        );
+        assert!(!set_extended_total_sectors(&mut mbr, 8192, 9));
+        assert!(set_extended_total_sectors(&mut mbr, 4096, 777));
+        assert_eq!(&mbr[446 + 16 + 12..446 + 32], &777u32.to_le_bytes());
+        assert_eq!(&mbr[446 + 12..446 + 16], &[0; 4]);
+    }
 
     fn part(index: usize, start_lba: u64, size_bytes: u64) -> PartitionInfo {
         PartitionInfo {
