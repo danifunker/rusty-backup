@@ -357,8 +357,15 @@ pub fn reconstruct_disk_for_export(
         if p.defragmented_clone || (p.export_size == p.original_size && !p.compacted) {
             continue;
         }
-        crate::fs::resize_filesystem_from(writer, p.offset, p.original_size, p.export_size, log_cb)
-            .with_context(|| format!("resize partition-{} filesystem", p.index))?;
+        crate::fs::resize_filesystem_from(
+            writer,
+            p.offset,
+            p.type_string.as_deref(),
+            p.original_size,
+            p.export_size,
+            log_cb,
+        )
+        .with_context(|| format!("resize partition-{} filesystem", p.index))?;
     }
     writer.seek(SeekFrom::Start(written))?;
     Ok(written)
@@ -372,6 +379,7 @@ struct PlacedVolume {
     export_size: u64,
     compacted: bool,
     defragmented_clone: bool,
+    type_string: Option<String>,
 }
 
 fn reconstruct_disk_inner(
@@ -895,6 +903,7 @@ fn reconstruct_disk_inner(
             export_size,
             compacted: pm.compacted,
             defragmented_clone: pm.defragmented_clone,
+            type_string: pm.partition_type_string.clone(),
         });
         // Update hidden sectors / partition offset to match the new start LBA
         {
@@ -1027,6 +1036,7 @@ pub fn reconstruct_raw_apm_disk(
         copy_size: u64,
         export_size: u64,
         name: String,
+        type_string: String,
     }
     let mut plans: Vec<PartPlan> = Vec::new();
     for entry in &apm.entries {
@@ -1049,6 +1059,7 @@ pub fn reconstruct_raw_apm_disk(
             copy_size: original_size.min(export_size),
             export_size,
             name: entry.name.clone(),
+            type_string: entry.partition_type.clone(),
         });
     }
     plans.sort_by_key(|p| p.dest_lba);
@@ -1115,6 +1126,7 @@ pub fn reconstruct_raw_apm_disk(
             crate::fs::resize_filesystem_from(
                 writer,
                 part_offset,
+                Some(plan.type_string.as_str()),
                 plan.original_size,
                 plan.export_size,
                 &mut |m| log_cb(&format!("  [{}] {m}", plan.name)),
@@ -1448,6 +1460,7 @@ pub fn reconstruct_raw_rdb_disk(
         crate::fs::resize_filesystem_from(
             writer,
             part_offset,
+            Some(p.dos_type_string.as_str()),
             p.original_size,
             p.export_size,
             &mut local_log,
@@ -2336,8 +2349,15 @@ pub fn reconstruct_raw_label_disk(
         };
         let off = o.effective_start_lba() * 512;
         if o.export_size != p.size_bytes {
-            resize_filesystem_from(writer, off, p.size_bytes, o.export_size, log_cb)
-                .with_context(|| format!("resize partition-{} filesystem", p.index))?;
+            resize_filesystem_from(
+                writer,
+                off,
+                p.partition_type_string.as_deref(),
+                p.size_bytes,
+                o.export_size,
+                log_cb,
+            )
+            .with_context(|| format!("resize partition-{} filesystem", p.index))?;
         }
         patch_hidden_sectors_for(writer, off, o.effective_start_lba(), log_cb)
             .with_context(|| format!("patch hidden sectors for partition-{}", p.index))?;

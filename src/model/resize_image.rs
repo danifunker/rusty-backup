@@ -484,6 +484,7 @@ fn rehearse<R: Read + Seek>(
         crate::fs::resize_filesystem_from(
             &mut overlay,
             offset,
+            None,
             p.old_size_bytes,
             p.new_size_bytes,
             &mut quiet,

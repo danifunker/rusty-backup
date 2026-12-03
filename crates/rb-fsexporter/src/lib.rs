@@ -264,6 +264,47 @@ fn output_paths(
     out
 }
 
+/// Claim in `used` every host file `entry` writes as `name` under `mode`; `false` (claiming
+/// nothing) when one is taken: `a` sent as MacBinary is `a.bin`, as a real `a.bin` is (FEX-002).
+pub fn claim_outputs(
+    entry: &FileEntry,
+    dest: &Path,
+    name: &str,
+    mode: ResourceForkMode,
+    folds_case: bool,
+    used: &mut HashSet<String>,
+) -> bool {
+    let keys: Vec<String> = output_paths(entry, dest, name, mode, true)
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|f| collision_key(&f.to_string_lossy(), folds_case))
+        .collect();
+    if keys.iter().any(|k| used.contains(k)) {
+        return false;
+    }
+    used.extend(keys);
+    true
+}
+
+/// The first `stem~N.ext` after `name` whose outputs [`claim_outputs`] can claim, claimed.
+pub fn free_name(
+    entry: &FileEntry,
+    dest: &Path,
+    name: &str,
+    mode: ResourceForkMode,
+    folds_case: bool,
+    used: &mut HashSet<String>,
+) -> Option<String> {
+    // Before the extension, so the host still knows the type (FEX-010).
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (1..10_000u32)
+        .map(|n| format!("{stem}~{n}{ext}"))
+        .find(|c| claim_outputs(entry, dest, c, mode, folds_case, used))
+}
+
 /// The name a host folder sees: on macOS HFS+ decomposition (NFC and NFD as one) plus its case folding (FEX-008).
 fn collision_key(name: &str, folds_case: bool) -> String {
     if !cfg!(target_os = "macos") {
@@ -475,7 +516,7 @@ impl Walker<'_> {
         self.cancel_point()?;
         let base = sanitize_filename(entry.name.as_str());
         let name = self.host.host_name(entry, base);
-        let Some(name) = self.resolve_case(name, used) else {
+        let Some(name) = self.resolve_case(entry, dest, name, used) else {
             return Ok(());
         };
         match entry.entry_type {
@@ -493,11 +534,20 @@ impl Walker<'_> {
         }
     }
 
-    fn resolve_case(&mut self, name: String, used: &mut HashSet<String>) -> Option<String> {
+    /// `name`, or a renamed one, whose outputs (the file and its fork sidecars, FEX-002) no earlier
+    /// entry of this folder took; `None` when the entry is skipped or refused.
+    fn resolve_case(
+        &mut self,
+        entry: &FileEntry,
+        dest: &Path,
+        name: String,
+        used: &mut HashSet<String>,
+    ) -> Option<String> {
         let Some(policy) = self.opts.case_collision else {
             return Some(name);
         };
-        if used.insert(collision_key(&name, self.opts.case_folds)) {
+        let (mode, folds) = (self.opts.fork_mode, self.opts.case_folds);
+        if claim_outputs(entry, dest, &name, mode, folds, used) {
             return Some(name);
         }
         match policy {
@@ -509,23 +559,17 @@ impl Walker<'_> {
                 self.host.collision(name.as_str(), Collision::Skipped);
                 None
             }
-            CaseCollision::Rename => {
-                // Before the extension, so the host still knows the type (FEX-010).
-                let (stem, ext) = match name.rfind('.') {
-                    Some(i) if i > 0 => (&name[..i], &name[i..]),
-                    _ => (name.as_str(), ""),
-                };
-                for n in 1..10_000u32 {
-                    let candidate = format!("{stem}~{n}{ext}");
-                    if used.insert(collision_key(&candidate, self.opts.case_folds)) {
-                        self.host
-                            .collision(name.as_str(), Collision::Renamed(candidate.as_str()));
-                        return Some(candidate);
-                    }
+            CaseCollision::Rename => match free_name(entry, dest, &name, mode, folds, used) {
+                Some(candidate) => {
+                    self.host
+                        .collision(name.as_str(), Collision::Renamed(candidate.as_str()));
+                    Some(candidate)
                 }
-                self.host.collision(name.as_str(), Collision::Skipped);
-                None
-            }
+                None => {
+                    self.host.collision(name.as_str(), Collision::Skipped);
+                    None
+                }
+            },
         }
     }
 

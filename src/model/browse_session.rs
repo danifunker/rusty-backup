@@ -200,10 +200,8 @@ impl BrowseSession {
             );
         }
 
-        // Pre-opened device handle (already elevated, e.g. macOS raw disk).
-        // try_clone() gives an independent fd so each open() call can seek
-        // freely. Wrapped in SectorAlignedReader because macOS raw character
-        // devices (/dev/rdiskN) require sector-aligned seeks/reads.
+        // Pre-opened device handle (already elevated, e.g. macOS raw disk), sector-aligned for /dev/rdiskN.
+        // A clone shares the kernel offset with every other user of the device, so it reads positionally (OSD-005).
         if let Some(arc) = &self.preopen_file {
             let file = arc.try_clone().map_err(FilesystemError::Io)?;
             #[cfg(target_os = "macos")]
@@ -219,7 +217,7 @@ impl BrowseSession {
                     }
                 }
             }
-            let reader = crate::os::SectorAlignedReader::new(file);
+            let reader = crate::os::SectorAlignedReader::new(crate::os::PositionalFile::new(file));
             return fs::open_filesystem_with_passphrase(
                 reader,
                 self.partition_offset,
@@ -989,6 +987,35 @@ mod tests {
         assert!(!looks_like_password_error(
             "unsupported partition type 0x42"
         ));
+    }
+
+    // Windows `seek_read` moves the handle's pointer; the shared-descriptor cache is macOS-only anyway.
+    #[cfg(unix)]
+    #[test]
+    fn a_preopened_handle_is_read_without_moving_the_shared_offset() {
+        use std::io::{Seek, SeekFrom};
+        let mut flat = fs_pc::fat::create_blank_fat(1_474_560, Some("TEST")).unwrap();
+        flat.resize(flat.len() + 4096, 0);
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut tmp, &flat).unwrap();
+        let file = Arc::new(std::fs::File::open(tmp.path()).unwrap());
+        // Another user of the same description (a backup) is mid-read at 777.
+        let mut other = file.try_clone().unwrap();
+        other.seek(SeekFrom::Start(777)).unwrap();
+        let session = BrowseSession {
+            source_path: Some(tmp.path().to_path_buf()),
+            partition_type: 0x01,
+            preopen_file: Some(Arc::clone(&file)),
+            ..Default::default()
+        };
+        let mut fs = session.open().expect("open through the preopened handle");
+        let root = fs.root().unwrap();
+        fs.list_directory(&root).unwrap();
+        assert_eq!(
+            other.stream_position().unwrap(),
+            777,
+            "browse moved the offset (OSD-005)"
+        );
     }
 
     /// GUI edit-mode write path: opening a floppy container for editing, adding

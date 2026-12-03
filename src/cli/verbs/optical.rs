@@ -1896,32 +1896,7 @@ fn emit_info(format: OutputFormat, payload: InfoPayload) -> Result<()> {
 
 // ---------------- extract ----------------
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum CliResourceForkMode {
-    /// Drop resource forks entirely; write data forks only.
-    DataOnly,
-    /// macOS native: write the resource fork to `<file>/..namedfork/rsrc`.
-    Native,
-    /// AppleDouble sidecar: `._<filename>` next to each file.
-    Appledouble,
-    /// Separate `<filename>.rsrc` file alongside the data fork.
-    SeparateRsrc,
-    /// MacBinary: single `<filename>.bin` containing data + resource fork.
-    Macbinary,
-}
-
-impl From<CliResourceForkMode> for fs_mac::resource_fork::ResourceForkMode {
-    fn from(m: CliResourceForkMode) -> Self {
-        use fs_mac::resource_fork::ResourceForkMode as M;
-        match m {
-            CliResourceForkMode::DataOnly => M::DataForkOnly,
-            CliResourceForkMode::Native => M::Native,
-            CliResourceForkMode::Appledouble => M::AppleDouble,
-            CliResourceForkMode::SeparateRsrc => M::SeparateRsrc,
-            CliResourceForkMode::Macbinary => M::MacBinary,
-        }
-    }
-}
+pub use super::get::CliResourceForkMode;
 
 #[derive(Debug, Args)]
 pub struct ExtractArgs {

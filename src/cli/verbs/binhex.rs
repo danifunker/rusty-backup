@@ -19,7 +19,6 @@ use crate::cli::img_at::ImageRef;
 use crate::cli::logging::log_stderr;
 use crate::cli::resolve::{resolve_partition_rw, resolve_partition_streaming_with_password};
 use disk_core::filesystem::{CreateFileOptions, ResourceForkSource};
-use fs_mac::binhex;
 
 #[derive(Debug, Args)]
 pub struct PutBinHexArgs {
@@ -82,10 +81,21 @@ pub struct GetBinHexArgs {
     pub literal: bool,
 }
 
+/// Copy a `len`-byte resource fork from `src` into a temp file the driver streams from.
+pub(crate) fn fork_to_temp(src: impl std::io::Read, len: u64) -> Result<tempfile::TempPath> {
+    let mut tmp = tempfile::NamedTempFile::new().context("creating a temporary file")?;
+    let copied = std::io::copy(&mut src.take(len), tmp.as_file_mut())?;
+    if copied != len {
+        bail!("the resource fork ends after {copied} of {len} bytes");
+    }
+    Ok(tmp.into_temp_path())
+}
+
 pub fn run_put(args: PutBinHexArgs) -> Result<()> {
-    let raw = std::fs::read(&args.host_file)
+    // Decoded to a temp file, then each fork is read from it as it is written (LFI-017).
+    let host = std::fs::File::open(&args.host_file)
         .with_context(|| format!("reading {}", args.host_file.display()))?;
-    let decoded = binhex::parse_binhex(&raw)
+    let decoded = arc_mac::binhex_file::decode(std::io::BufReader::new(host))
         .with_context(|| format!("decoding {}", args.host_file.display()))?;
 
     let target_name = args.rename.clone().unwrap_or_else(|| decoded.name.clone());
@@ -111,11 +121,14 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
     let type_str = fs_mac::mac_roman::mac_roman_to_utf8(&decoded.type_code);
     let creator_str = fs_mac::mac_roman::mac_roman_to_utf8(&decoded.creator_code);
 
-    let resource_fork = if decoded.resource_fork.is_empty() {
-        None
-    } else {
-        Some(ResourceForkSource::Data(decoded.resource_fork.clone()))
+    let (rsrc_at, rsrc_len) = decoded.rsrc_fork;
+    let rsrc_temp = match rsrc_len {
+        0 => None,
+        n => Some(fork_to_temp(decoded.data.sub(rsrc_at, n)?.reader(), n)?),
     };
+    let resource_fork = rsrc_temp
+        .as_ref()
+        .map(|p| ResourceForkSource::File(p.to_path_buf()));
     let options = CreateFileOptions {
         // The raw OSType, so a high-bit code (`Po\xC4P`) is stored as it is; text only for others (LFI-019).
         type_code: decoded.type_code.is_ascii().then(|| type_str.clone()),
@@ -126,8 +139,9 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
         ..Default::default()
     };
 
-    let data_len = decoded.data_fork.len() as u64;
-    let mut reader: &[u8] = &decoded.data_fork;
+    let (data_at, data_len) = decoded.data_fork;
+    let data = decoded.data.sub(data_at, data_len)?;
+    let mut reader = data.reader();
     // Found the way the replace will find it: case-folded where the filesystem folds.
     let fold = fs.case_insensitive_lookup();
     let siblings = fs
@@ -194,12 +208,7 @@ pub fn run_put(args: PutBinHexArgs) -> Result<()> {
 
     log_stderr(format!(
         "put-binhex: {} ({} data, {} rsrc, type={} creator={} flags=0x{:04x})",
-        target_name,
-        data_len,
-        decoded.resource_fork.len(),
-        type_str,
-        creator_str,
-        decoded.flags,
+        target_name, data_len, rsrc_len, type_str, creator_str, decoded.flags,
     ));
     Ok(())
 }

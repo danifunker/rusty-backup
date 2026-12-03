@@ -14,6 +14,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use byteorder::{BigEndian, ByteOrder};
 use clap::Args;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use crate::cli::img_at::ImageRef;
@@ -44,18 +45,37 @@ pub struct PutMacBinaryArgs {
 }
 
 pub fn run(args: PutMacBinaryArgs) -> Result<()> {
-    let bytes = std::fs::read(&args.host_file)
+    // The header says where the forks are; each is then read from the file as it is written (LFI-017).
+    let mut host = std::fs::File::open(&args.host_file)
         .with_context(|| format!("reading {}", args.host_file.display()))?;
-    // One canonical full-fidelity parser (src/macarchive/macbinary.rs) handles
-    // I/II/III and returns both forks already sliced. It is lenient (no CRC
-    // enforcement) — put-macbinary is an explicit "this is a MacBinary file"
-    // command, so we don't gate it behind the stricter is_macbinary heuristic.
-    let hdr = arc_mac::macbinary::parse(&bytes)
-        .with_context(|| format!("parsing {}", args.host_file.display()))?;
-    let data_fork = hdr.data_fork.clone();
-    let rsrc_fork = hdr.resource_fork.clone();
-    let data_length = data_fork.len() as u64;
-    let rsrc_length = rsrc_fork.len();
+    let total = host.metadata()?.len();
+    let mut head = [0u8; 128];
+    host.read_exact(&mut head)
+        .map_err(|_| anyhow!("MacBinary: {} is too short", args.host_file.display()))?;
+    // Lenient (no CRC check): put-macbinary is an explicit "this is MacBinary" command.
+    let hdr = arc_mac::macbinary::layout_lenient(&head, total).ok_or_else(|| {
+        anyhow!(
+            "{} is not a MacBinary file (bad header, or forks past its end)",
+            args.host_file.display()
+        )
+    })?;
+    let version = arc_mac::macbinary::is_macbinary(&head).map_or("MacBinary", |v| v.label());
+    let finder_location = (
+        BigEndian::read_i16(&head[75..77]),
+        BigEndian::read_i16(&head[77..79]),
+    );
+    let finder_folder = BigEndian::read_i16(&head[79..81]);
+    let (data_start, data_length) = hdr.data_fork;
+    let (rsrc_start, rsrc_length) = hdr.rsrc_fork;
+    let rsrc_temp = match rsrc_length {
+        0 => None,
+        n => {
+            host.seek(SeekFrom::Start(rsrc_start))?;
+            Some(super::binhex::fork_to_temp(&mut host, n)?)
+        }
+    };
+    host.seek(SeekFrom::Start(data_start))?;
+    let mut reader = std::io::BufReader::new(host).take(data_length);
 
     let target_name = args.rename.clone().unwrap_or_else(|| hdr.filename.clone());
     if target_name.is_empty() {
@@ -75,26 +95,20 @@ pub fn run(args: PutMacBinaryArgs) -> Result<()> {
         bail!("destination is not a directory: {}", args.dst_dir);
     }
 
-    let type_str = std::str::from_utf8(&hdr.type_code)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|_| "BINA".to_string());
-    let creator_str = std::str::from_utf8(&hdr.creator_code)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|_| "????".to_string());
-
-    let resource_fork = if rsrc_length > 0 {
-        Some(ResourceForkSource::Data(rsrc_fork))
-    } else {
-        None
-    };
+    let type_str = fs_mac::mac_roman::mac_roman_to_utf8(&hdr.type_code);
+    let creator_str = fs_mac::mac_roman::mac_roman_to_utf8(&hdr.creator_code);
     let options = CreateFileOptions {
-        type_code: Some(type_str.clone()),
-        creator_code: Some(creator_str.clone()),
-        resource_fork,
+        // The raw OSType, so a high-bit code is stored as it is; text only for others (LFI-019).
+        type_code: hdr.type_code.is_ascii().then(|| type_str.clone()),
+        creator_code: hdr.creator_code.is_ascii().then(|| creator_str.clone()),
+        os_type: Some(hdr.type_code),
+        os_creator: Some(hdr.creator_code),
+        resource_fork: rsrc_temp
+            .as_ref()
+            .map(|p| ResourceForkSource::File(p.to_path_buf())),
         ..Default::default()
     };
 
-    let mut reader: &[u8] = &data_fork;
     // Found the way the replace will find it: case-folded where the filesystem folds.
     let fold = fs.case_insensitive_lookup();
     let siblings = fs
@@ -146,9 +160,9 @@ pub fn run(args: PutMacBinaryArgs) -> Result<()> {
     finfo[0..4].copy_from_slice(&hdr.type_code);
     finfo[4..8].copy_from_slice(&hdr.creator_code);
     BigEndian::write_u16(&mut finfo[8..10], hdr.finder_flags);
-    BigEndian::write_i16(&mut finfo[10..12], hdr.finder_location.0);
-    BigEndian::write_i16(&mut finfo[12..14], hdr.finder_location.1);
-    BigEndian::write_i16(&mut finfo[14..16], hdr.finder_folder);
+    BigEndian::write_i16(&mut finfo[10..12], finder_location.0);
+    BigEndian::write_i16(&mut finfo[12..14], finder_location.1);
+    BigEndian::write_i16(&mut finfo[14..16], finder_folder);
     // FXInfo stays zero — MacBinary doesn't carry those bits explicitly.
     let fxinfo = [0u8; 16];
 
@@ -173,13 +187,7 @@ pub fn run(args: PutMacBinaryArgs) -> Result<()> {
 
     log_stderr(format!(
         "put-macbinary: {} ({} data, {} rsrc, type={} creator={} fdFlags=0x{:04x}, {})",
-        target_name,
-        data_length,
-        rsrc_length,
-        type_str,
-        creator_str,
-        hdr.finder_flags,
-        hdr.version.label(),
+        target_name, data_length, rsrc_length, type_str, creator_str, hdr.finder_flags, version,
     ));
     Ok(())
 }

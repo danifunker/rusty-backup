@@ -138,12 +138,8 @@ impl SourceHandle {
         }
     }
 
-    /// A concrete `File`, for consumers typed on one (backup's CHD staging).
-    ///
-    /// For a shared device this dups the cached descriptor. That is safe even
-    /// while other handles are live: [`macos::SharedDevice`] reads and writes
-    /// positionally and never moves the description's file offset, so the
-    /// returned `File` is that offset's only user.
+    /// A concrete `File`, for consumers typed on one (backup's CHD staging). A shared device's dups
+    /// share one offset, so a `File` kept alongside another must read through [`PositionalFile`].
     pub fn into_file(self) -> io::Result<File> {
         match self {
             SourceHandle::File(f) => Ok(f),
@@ -1078,9 +1074,14 @@ impl PositionalFile {
     pub fn new(file: File) -> Self {
         // A device has no metadata length, so seek to its end as a plain File would (reads ignore
         // the shared cursor); a macOS raw disk still reports 0 there.
+        // An ioctl first on macOS: seeking would move the offset a cached device's other users share (OSD-005).
+        #[cfg(target_os = "macos")]
+        let ioctl = macos::get_device_size(&file);
+        #[cfg(not(target_os = "macos"))]
+        let ioctl = None;
         let len = match file.metadata().map(|m| m.len()) {
             Ok(n) if n > 0 => n,
-            _ => (&file).seek(SeekFrom::End(0)).unwrap_or(0),
+            _ => ioctl.unwrap_or_else(|| (&file).seek(SeekFrom::End(0)).unwrap_or(0)),
         };
         Self { file, pos: 0, len }
     }

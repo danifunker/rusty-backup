@@ -3,6 +3,17 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.3
+
+### Fixed
+- Case collisions are judged on the files an entry writes (`a.bin` for a
+  MacBinary export, `._a` for AppleDouble), not on its name alone, so an entry
+  `a` exported as `a.bin` no longer overwrites a real file `a.bin` beside it.
+
+### Added
+- `claim_outputs` and `free_name`, the collision bookkeeping the extractor uses,
+  for a caller with its own walker (`rb-cli get`).
+
 ## 0.2.2
 
 ### Fixed

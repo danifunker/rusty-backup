@@ -196,11 +196,23 @@ pub fn run(args: ImportArgs) -> Result<()> {
         ignore_appledouble: args.exclude_appledouble,
     };
 
-    let stats = import_dir(&mut *fs, &dest, &args.dir, &opts, &progress_cb)
-        .map_err(|e| anyhow!("importing {}: {e}", args.dir.display()))?;
+    let imported = import_dir(&mut *fs, &dest, &args.dir, &opts, &progress_cb)
+        .map_err(|e| anyhow!("importing {}: {e}", args.dir.display()));
 
-    fs.sync_metadata()
-        .map_err(|e| anyhow!("sync_metadata: {e}"))?;
+    // Flushed even after a failure, so what landed is on disk with the tables that describe it (LWR-012).
+    let synced = fs
+        .sync_metadata()
+        .map_err(|e| anyhow!("sync_metadata: {e}"));
+    drop(fs);
+    let stats = match (imported, synced) {
+        (Ok(stats), Ok(())) => stats,
+        (Err(e), Ok(())) => {
+            commit.commit()?;
+            return Err(e.context("the files imported before it were kept"));
+        }
+        (Err(e), Err(se)) => return Err(e.context(format!("and flushing failed too ({se})"))),
+        (Ok(_), Err(se)) => return Err(se),
+    };
     commit.commit()?;
 
     summarize(&args.dir, &args.dest, &stats, args.expand_archives);

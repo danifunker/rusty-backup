@@ -858,6 +858,7 @@ Usage: get [OPTIONS] <IMAGE> <SRC> <DST>
 - `--inside` — For a `.zip` holding more than one disk image, the archive entry to open (e.g. `--inside backup.img`). Matched by exact name, then case- insensitively, then by basename. Ignored for non-zip sources
 - `--deleted` — Make deleted entries the filesystem can still read addressable as `NAME [deleted]` (QNX 2; see `ls --deleted`)
 - `--rs-to-lf` — Convert text files' RS (0x1E) line separators to LF (QNX 2). Files that do not look like RS-separated text are extracted unchanged
+- `--resource-forks` — How a file's resource fork and Finder info are written (HFS, HFS+, ProDOS, MFS). The default copies the data fork only and counts what it left behind
 - `--fs-type` — Force a specific filesystem dispatch. The main use is `cpm:<preset>` for CP/M images (which have no on-disk signature). Valid CP/M presets: `amstrad_data`, `amstrad_sys`, `amstrad_pcw`, `einstein`, `svi328_cpm`, `altair_8in`, `ibm_3740` (8" with skew 6), `altair_cf`, `multicomp`, `zxplus3`. Other strings (e.g. `human68k`, `qdos`) are also accepted and forwarded to the partition_type_string dispatch
 - `--carve-full` — Scan the **entire** image for recoverable text in the synthetic carve view (used for disks with no recognized filesystem - e.g. custom bootblock Amiga "NDOS" disks). By default the carve view only scans the first 10 MB. No effect on disks with a real filesystem
 

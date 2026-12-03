@@ -290,10 +290,12 @@ fn populate(args: &NewSgiHddArgs, dir: &std::path::Path, fs_name: &str) -> Resul
         .map_err(|e| anyhow::anyhow!("resolving volume root: {e}"))?;
 
     let opts = import_options(args);
-    let stats = import_dir(&mut *fs, &dest, dir, &opts, &super::import::progress_cb)
-        .map_err(|e| anyhow::anyhow!("importing {}: {e}", dir.display()))?;
-    fs.sync_metadata()
-        .map_err(|e| anyhow::anyhow!("sync_metadata: {e}"))?;
+    let imported = import_dir(&mut *fs, &dest, dir, &opts, &super::import::progress_cb)
+        .map_err(|e| anyhow::anyhow!("importing {}: {e}", dir.display()));
+    // Flushed even after a failure, so the volume's tables describe what landed (LWR-012).
+    let synced = fs.sync_metadata();
+    let stats = imported?;
+    synced.map_err(|e| anyhow::anyhow!("sync_metadata: {e}"))?;
     commit.commit()?;
 
     super::import::summarize(dir, "/", &stats, args.expand_archives);
