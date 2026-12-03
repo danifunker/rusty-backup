@@ -76,7 +76,25 @@ impl Claim {
         }
         Some(Claim { key })
     }
+
+    /// [`Claim::take`], waiting up to `patience` for another holder to let go.
+    fn take_waiting(key: String, holder: u64, patience: std::time::Duration) -> Option<Claim> {
+        let until = std::time::Instant::now() + patience;
+        loop {
+            if let Some(claim) = Claim::take(key.clone(), holder) {
+                return Some(claim);
+            }
+            if std::time::Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 }
+
+/// How long a PUT waits for an earlier one of the same name, whose connection was just dropped
+/// and is still winding down, before it is refused.
+const PUT_CLAIM_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Drop for Claim {
     fn drop(&mut self) {
@@ -447,7 +465,8 @@ fn receive_put(
     let holder = NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as u64;
     // Case-folded: `FOO` and `foo` share a staging dir on a case-insensitive host.
     let key = format!("put:{}", dest.display()).to_lowercase();
-    let _put = Claim::take(key, holder).ok_or_else(|| {
+    // A client that reconnects at once after a crash can arrive before the old connection ends.
+    let _put = Claim::take_waiting(key, holder, PUT_CLAIM_PATIENCE).ok_or_else(|| {
         anyhow!(
             "a PUT of {:?} is already running; an interrupted one lets go within a few minutes",
             hdr.name
