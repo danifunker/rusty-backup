@@ -562,6 +562,7 @@ pub fn run_single_partition_restore(
             crate::fs::resize_filesystem_from(
                 inner_file,
                 config.target_offset_bytes,
+                None,
                 header_size,
                 write_size,
                 &mut log_cb,

@@ -1310,16 +1310,23 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for ProDosFilesystem<R> {
         let eof = file_data.len() as u32;
         let (file_type, aux_type) = parse_file_type(options, &validated_name);
 
-        // Choose storage type and write blocks
-        let (key_ptr, blocks_used, storage_type) = if file_data.len() <= 512 {
-            let kp = self.write_seedling(&file_data)?;
-            (kp, 1u16, 1u8)
+        // Choose storage type and write blocks. A volume that fills part way gets back the blocks
+        // this file took: they were free, and nothing points at them yet (LWR-012).
+        self.ensure_bitmap()?;
+        let saved = (self.bitmap.clone(), self.header.free_blocks);
+        let written = if file_data.len() <= 512 {
+            self.write_seedling(&file_data).map(|kp| (kp, 1u16, 1u8))
         } else if file_data.len() <= 256 * 512 {
-            let (kp, bu) = self.write_sapling(&file_data)?;
-            (kp, bu, 2u8)
+            self.write_sapling(&file_data).map(|(kp, bu)| (kp, bu, 2u8))
         } else {
-            let (kp, bu) = self.write_tree(&file_data)?;
-            (kp, bu, 3u8)
+            self.write_tree(&file_data).map(|(kp, bu)| (kp, bu, 3u8))
+        };
+        let (key_ptr, blocks_used, storage_type) = match written {
+            Ok(w) => w,
+            Err(e) => {
+                (self.bitmap, self.header.free_blocks) = saved;
+                return Err(e);
+            }
         };
 
         // Build directory entry. Cross-fs copy passes source mtime through
@@ -1337,8 +1344,16 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for ProDosFilesystem<R> {
             mtime,
         );
 
-        // Find slot and write
-        let (block_num, slot) = self.find_free_dir_slot(dir_key_block)?;
+        // A full directory (the volume root holds 51) gives the file's blocks back too.
+        let (block_num, slot) = match self.find_free_dir_slot(dir_key_block) {
+            Ok(s) => s,
+            // Only a full one: an I/O error may come after a new directory block was linked in.
+            Err(e @ FilesystemError::DiskFull(_)) => {
+                (self.bitmap, self.header.free_blocks) = saved;
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
         self.write_dir_entry(block_num, slot, &entry_bytes)?;
         self.update_dir_file_count(dir_key_block, 1)?;
 
@@ -2638,6 +2653,30 @@ mod tests {
         // Free it back.
         fs.free_block(block).unwrap();
         assert_eq!(fs.header.free_blocks, initial_free);
+    }
+
+    #[test]
+    fn a_full_volume_directory_gives_back_the_file_blocks() {
+        let mut fs = make_editable_fs();
+        let root = fs.root().unwrap();
+        let opts = CreateFileOptions::default();
+        let data = [7u8; 600];
+        let mut n = 0;
+        let err = loop {
+            let before = fs.header.free_blocks;
+            match fs.create_file(&root, &format!("F{n}"), &mut &data[..], 600, &opts) {
+                Ok(_) => n += 1,
+                Err(e) => {
+                    assert_eq!(
+                        fs.header.free_blocks, before,
+                        "blocks leaked after {n} files"
+                    );
+                    break e;
+                }
+            }
+            assert!(n < 1000, "the volume directory never filled");
+        };
+        assert!(matches!(err, FilesystemError::DiskFull(_)), "{err}");
     }
 
     #[test]

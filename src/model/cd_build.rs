@@ -365,12 +365,14 @@ pub fn fill_cancellable(
         .root()
         .map_err(|e| anyhow::anyhow!("resolving the volume root: {e}"))?;
     let opts = import_options(req.layout, &req.import);
-    let stats = crate::fs::dir_import::import_dir_cancellable(
+    let imported = crate::fs::dir_import::import_dir_cancellable(
         &mut *fs, &root, dir, &opts, progress, cancel,
     )
-    .map_err(|e| anyhow::anyhow!("importing {}: {e}", dir.display()))?;
-    fs.sync_metadata()
-        .map_err(|e| anyhow::anyhow!("writing the volume's metadata: {e}"))?;
+    .map_err(|e| anyhow::anyhow!("importing {}: {e}", dir.display()));
+    // Flushed even after a failure, so the volume's tables describe what landed (LWR-012).
+    let synced = fs.sync_metadata();
+    let stats = imported?;
+    synced.map_err(|e| anyhow::anyhow!("writing the volume's metadata: {e}"))?;
     Ok(stats)
 }
 

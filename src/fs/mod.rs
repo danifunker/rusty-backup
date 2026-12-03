@@ -165,13 +165,14 @@ fn native_sector_sizes(
 pub fn resize_filesystem_from(
     file: &mut (impl Read + Write + Seek),
     partition_offset: u64,
+    partition_type_string: Option<&str>,
     old_size_bytes: u64,
     new_size_bytes: u64,
     log_cb: &mut impl FnMut(&str),
 ) -> anyhow::Result<()> {
     if new_size_bytes < old_size_bytes {
         if let InPlaceResize::Unsupported(name) =
-            in_place_resize_support(file, partition_offset, None)
+            in_place_resize_support(file, partition_offset, partition_type_string)
         {
             anyhow::bail!(
                 "{name} cannot shrink in place from {} to {}; nothing in it would be kept past the cut",
@@ -580,7 +581,23 @@ pub fn in_place_resize_support<R: Read + Seek>(
     }
     let detected = detect_filesystem_type(reader, partition_offset);
     if detected == "unknown" {
-        return InPlaceResize::NoFilesystem;
+        // Only the type string names these (no magic at the partition start), so one is no "nothing" (FSG-003).
+        const TYPE_ONLY: &[&str] = &[
+            "CP/M",
+            "LIF",
+            "Apple Lisa File System",
+            "Alto BFS",
+            "Acorn DFS",
+            "QDOS",
+            "ANDOS",
+        ];
+        let named = partition_type_string
+            .map(|s| fs_name_for(0, Some(s)))
+            .filter(|n| TYPE_ONLY.contains(n));
+        return match named {
+            Some(name) => InPlaceResize::Unsupported(name),
+            None => InPlaceResize::NoFilesystem,
+        };
     }
     if IN_PLACE_RESIZABLE.contains(&detected) {
         // The pretty name if we have one, else the detector's own token.
@@ -1721,6 +1738,7 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
             "Alto BFS" => "Alto BFS",
             "Be_BFS" => "BFS (BeOS)",
             "human68k" => "Human68k",
+            s if s.starts_with("cpm:") => "CP/M",
             "adfs" => "ADFS",
             "acorndfs" => "Acorn DFS",
             "qdos" | "qxlwin" | "QDOS" => "QDOS",
@@ -4925,11 +4943,54 @@ mod tests {
         let mut buf = xfsb_sector();
         buf.resize(1 << 20, 0);
         let mut cursor = Cursor::new(buf);
-        let err = resize_filesystem_from(&mut cursor, 0, 1 << 20, 1 << 19, &mut |_| {})
+        let err = resize_filesystem_from(&mut cursor, 0, None, 1 << 20, 1 << 19, &mut |_| {})
             .expect_err("an XFS shrink must not pass silently");
         assert!(err.to_string().contains("cannot shrink"), "{err}");
         // Growing leaves the old volume intact inside the bigger partition.
-        resize_filesystem_from(&mut cursor, 0, 1 << 19, 1 << 20, &mut |_| {}).unwrap();
+        resize_filesystem_from(&mut cursor, 0, None, 1 << 19, 1 << 20, &mut |_| {}).unwrap();
+    }
+
+    /// A type naming a filesystem detection cannot see is one with no resizer, not "nothing" (FSG-003).
+    #[test]
+    fn a_typed_partition_detection_cannot_see_is_not_empty() {
+        let blank = || Cursor::new(vec![0u8; 1 << 20]);
+        for (ty, name) in [
+            ("lisafs", "Apple Lisa File System"),
+            ("LIF", "LIF"),
+            ("cpm:amstrad_data", "CP/M"),
+        ] {
+            assert!(
+                matches!(in_place_resize_support(&mut blank(), 0, Some(ty)), InPlaceResize::Unsupported(n) if n == name),
+                "{ty}"
+            );
+            let err =
+                resize_filesystem_from(&mut blank(), 0, Some(ty), 1 << 20, 1 << 19, &mut |_| {})
+                    .expect_err("a shrink of an unseen filesystem must not pass");
+            assert!(err.to_string().contains("cannot shrink"), "{err}");
+        }
+        // Nothing recognisable and no type that names a filesystem: a raw region, safe to cut.
+        assert!(matches!(
+            in_place_resize_support(&mut blank(), 0, None),
+            InPlaceResize::NoFilesystem
+        ));
+        assert!(matches!(
+            in_place_resize_support(&mut blank(), 0, Some("Apple_Free")),
+            InPlaceResize::NoFilesystem
+        ));
+        // A generic type (Basic Data, Linux) over nothing detectable stays empty, so a grow still goes.
+        for ty in [
+            "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+            "Linux",
+            "Amiga-NDOS",
+        ] {
+            assert!(
+                matches!(
+                    in_place_resize_support(&mut blank(), 0, Some(ty)),
+                    InPlaceResize::NoFilesystem
+                ),
+                "{ty}"
+            );
+        }
     }
 
     #[test]

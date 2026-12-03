@@ -431,6 +431,37 @@ fn case_collisions_are_renamed_skipped_or_refused() {
     }
 }
 
+/// A file sent as MacBinary is `a.bin`; a real `a.bin` beside it is renamed, not overwritten (FEX-002).
+#[test]
+fn collisions_are_judged_on_the_files_written_not_the_names() {
+    let mut fs = Mem::new(None);
+    let mut app = FileEntry::new_file("a".into(), "/a".into(), 4, 0);
+    app.resource_fork_size = Some(4);
+    fs.add(app, b"data", b"RSRC");
+    fs.file("/a.bin", b"plain");
+    let root = fs.entry("/");
+    let dest = tempfile::tempdir().unwrap();
+    let mut opts = Options::new(ResourceForkMode::MacBinary);
+    opts.case_collision = Some(CaseCollision::Rename);
+    opts.volume_folder = false;
+    let mut log = Log::default();
+    extract(&mut fs, &root, dest.path(), &opts, &mut log).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(dest.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.bin", "a~1.bin"], "{:?}", log.lines);
+    assert_eq!(
+        std::fs::read(dest.path().join("a~1.bin")).unwrap(),
+        b"plain"
+    );
+    assert!(
+        std::fs::read(dest.path().join("a.bin")).unwrap().len() > 128,
+        "the MacBinary"
+    );
+}
+
 #[test]
 fn forks_follow_the_mode_and_the_finder_info_choice() {
     let mut fs = Mem::new(None);

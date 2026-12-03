@@ -770,6 +770,7 @@ pub fn export_whole_disk_vhd(
                     resize_filesystem_from(
                         writer.get_mut(),
                         dest_offset,
+                        None,
                         pw.original_size,
                         pw.export_size,
                         &mut log_cb,
@@ -1035,6 +1036,7 @@ pub fn export_clonezilla_disk_vhd(
                 resize_filesystem_from(
                     &mut file,
                     part_offset,
+                    None,
                     cz_part.size_bytes(),
                     export_size,
                     &mut log_cb,

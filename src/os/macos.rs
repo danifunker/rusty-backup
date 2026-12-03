@@ -797,10 +797,8 @@ impl SharedDevice {
 
     /// Dup the cached descriptor into an owned `File`.
     ///
-    /// The dup shares one file *description* — and therefore one file offset —
-    /// with the cached entry. That's fine because `SharedDevice` itself only
-    /// ever uses `pread` / `pwrite`, which leave that offset untouched, so the
-    /// returned `File` is its sole user.
+    /// Every dup shares one file offset; a `File` kept beside another reads through
+    /// `os::PositionalFile` (browse, min-size), leaving the offset to one seeking user (OSD-005).
     pub fn dup_as_file(&self) -> std::io::Result<File> {
         let fd = unsafe { libc::dup(self.fd.as_raw_fd()) };
         if fd < 0 {

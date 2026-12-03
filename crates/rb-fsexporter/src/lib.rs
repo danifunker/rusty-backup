@@ -475,7 +475,7 @@ impl Walker<'_> {
         self.cancel_point()?;
         let base = sanitize_filename(entry.name.as_str());
         let name = self.host.host_name(entry, base);
-        let Some(name) = self.resolve_case(name, used) else {
+        let Some(name) = self.resolve_case(entry, dest, name, used) else {
             return Ok(());
         };
         match entry.entry_type {
@@ -493,11 +493,33 @@ impl Walker<'_> {
         }
     }
 
-    fn resolve_case(&mut self, name: String, used: &mut HashSet<String>) -> Option<String> {
+    /// `name`, or a renamed one, whose outputs (the file and its fork sidecars, FEX-002) no earlier
+    /// entry of this folder took; `None` when the entry is skipped or refused.
+    fn resolve_case(
+        &mut self,
+        entry: &FileEntry,
+        dest: &Path,
+        name: String,
+        used: &mut HashSet<String>,
+    ) -> Option<String> {
         let Some(policy) = self.opts.case_collision else {
             return Some(name);
         };
-        if used.insert(collision_key(&name, self.opts.case_folds)) {
+        let (mode, folds) = (self.opts.fork_mode, self.opts.case_folds);
+        // Taken when any host file it writes is: `a` sent as MacBinary is `a.bin`, as a real `a.bin` is.
+        let claim = |used: &mut HashSet<String>, n: &str| -> bool {
+            let keys: Vec<String> = output_paths(entry, dest, n, mode, true)
+                .iter()
+                .filter_map(|p| p.file_name())
+                .map(|f| collision_key(&f.to_string_lossy(), folds))
+                .collect();
+            if keys.iter().any(|k| used.contains(k)) {
+                return false;
+            }
+            used.extend(keys);
+            true
+        };
+        if claim(used, &name) {
             return Some(name);
         }
         match policy {
@@ -517,7 +539,7 @@ impl Walker<'_> {
                 };
                 for n in 1..10_000u32 {
                     let candidate = format!("{stem}~{n}{ext}");
-                    if used.insert(collision_key(&candidate, self.opts.case_folds)) {
+                    if claim(used, &candidate) {
                         self.host
                             .collision(name.as_str(), Collision::Renamed(candidate.as_str()));
                         return Some(candidate);

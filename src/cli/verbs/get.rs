@@ -23,12 +23,15 @@
 //!
 //! Conflicts on the host: default is error; `--force` overwrites,
 //! `--skip-existing` skips silently. Symlinks land as plain text files
-//! containing the target — lossy but cross-platform safe; the original
-//! `get-binhex` / `get-applesingle` paths still handle Mac resource
-//! forks.
+//! containing the target — lossy but cross-platform safe.
+//!
+//! Mac resource forks and Finder info are dropped (and counted) unless
+//! `--resource-forks` names a layout; then each file goes through
+//! `fs_mac::fork_export`, the writer the GUI, TUI and Commander use, into a
+//! temporary folder beside the target that is moved into place when done.
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use std::path::{Path, PathBuf};
 
 use crate::cli::copy_paths::{compute_glob_root, has_glob_chars, strip_root_prefix};
@@ -118,8 +121,40 @@ pub struct GetArgs {
     #[arg(long = "rs-to-lf")]
     pub rs_to_lf: bool,
 
+    /// How a file's resource fork and Finder info are written (HFS, HFS+, ProDOS, MFS).
+    /// The default copies the data fork only and counts what it left behind.
+    #[arg(long = "resource-forks", value_enum, default_value = "data-only")]
+    pub resource_forks: CliResourceForkMode,
+
     #[command(flatten)]
     pub fs_override: FsDispatchOverride,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliResourceForkMode {
+    /// Drop resource forks entirely; write data forks only.
+    DataOnly,
+    /// macOS native: write the resource fork to `<file>/..namedfork/rsrc`.
+    Native,
+    /// AppleDouble sidecar: `._<filename>` next to each file.
+    Appledouble,
+    /// Separate `<filename>.rsrc` file alongside the data fork.
+    SeparateRsrc,
+    /// MacBinary: single `<filename>.bin` containing data + resource fork.
+    Macbinary,
+}
+
+impl From<CliResourceForkMode> for fs_mac::resource_fork::ResourceForkMode {
+    fn from(m: CliResourceForkMode) -> Self {
+        use fs_mac::resource_fork::ResourceForkMode as M;
+        match m {
+            CliResourceForkMode::DataOnly => M::DataForkOnly,
+            CliResourceForkMode::Native => M::Native,
+            CliResourceForkMode::Appledouble => M::AppleDouble,
+            CliResourceForkMode::SeparateRsrc => M::SeparateRsrc,
+            CliResourceForkMode::Macbinary => M::MacBinary,
+        }
+    }
 }
 
 /// How to handle a host destination that already exists.
@@ -135,6 +170,7 @@ pub enum ConflictMode {
 struct ExtractOpts {
     conflict: ConflictMode,
     rs_to_lf: bool,
+    forks: fs_mac::resource_fork::ResourceForkMode,
 }
 
 impl ConflictMode {
@@ -150,8 +186,16 @@ impl ConflictMode {
 pub fn run(args: GetArgs) -> Result<()> {
     // Remote source: `rb-cli get rb://host:port/img@N SRC DST`. The daemon
     // streams the file's bytes; the client lands them on the host.
+    // The fork layout writes `name/..namedfork/rsrc`, which only a macOS volume has.
+    if cfg!(not(target_os = "macos")) && matches!(args.resource_forks, CliResourceForkMode::Native)
+    {
+        bail!("--resource-forks native needs macOS; use appledouble, separate-rsrc or macbinary");
+    }
     #[cfg(feature = "remote")]
     if let Some(rref) = crate::remote::RemoteRef::parse(&args.image.path.to_string_lossy()) {
+        if !matches!(args.resource_forks, CliResourceForkMode::DataOnly) {
+            bail!("--resource-forks is not available for an rb:// source yet; it copies data forks only");
+        }
         return remote_get(
             &rref,
             args.image.partition,
@@ -191,6 +235,7 @@ pub fn run(args: GetArgs) -> Result<()> {
     let opts = ExtractOpts {
         conflict: ConflictMode::from_flags(args.force, args.skip_existing),
         rs_to_lf: args.rs_to_lf,
+        forks: args.resource_forks.into(),
     };
 
     // Decide the dispatch shape. Globs and exclude lists always go
@@ -421,7 +466,8 @@ fn extract_entry_to_host(
     match entry.entry_type {
         disk_core::entry::EntryType::File => {
             let wrote = extract_file_to_host(fs, entry, host_target, opts)?;
-            if wrote && entry.resource_fork_size.is_some_and(|n| n > 0) {
+            let data_only = opts.forks == fs_mac::resource_fork::ResourceForkMode::DataForkOnly;
+            if wrote && data_only && entry.resource_fork_size.is_some_and(|n| n > 0) {
                 stats.forks_left += 1;
             }
             if wrote {
@@ -478,18 +524,12 @@ fn extract_file_to_host(
     host_target: &Path,
     opts: ExtractOpts,
 ) -> Result<bool> {
-    if host_target.exists() {
-        match opts.conflict {
-            ConflictMode::Force => {}
-            ConflictMode::SkipExisting => {
-                log_stderr(format!("  skip (exists): {}", host_target.display()));
-                return Ok(false);
-            }
-            ConflictMode::Error => bail!(
-                "destination exists: {} (pass --force or --skip-existing)",
-                host_target.display()
-            ),
-        }
+    let regular = std::fs::symlink_metadata(host_target).map_or(true, |m| m.is_file());
+    if regular && carries_mac_info(entry, opts.forks) {
+        return extract_with_forks(fs, entry, host_target, opts);
+    }
+    if !settle_existing(host_target, opts.conflict)? {
+        return Ok(false);
     }
     if let Some(parent) = host_target.parent() {
         ensure_dir(parent)?;
@@ -510,6 +550,83 @@ fn extract_file_to_host(
             .map(|_| ())
             .map_err(|e| anyhow!("write_file_to({}): {e}", entry.path))
     })?;
+    Ok(true)
+}
+
+/// Whether `mode` writes more than the data fork for `entry`.
+fn carries_mac_info(entry: &FileEntry, mode: fs_mac::resource_fork::ResourceForkMode) -> bool {
+    use fs_mac::resource_fork::ResourceForkMode as M;
+    let rsrc = entry.resource_fork_size.is_some_and(|n| n > 0);
+    let codes = [entry.type_code, entry.creator_code]
+        .iter()
+        .any(|c| c.is_some_and(|c| c != [0; 4]));
+    match mode {
+        M::DataForkOnly => false,
+        M::AppleDouble => rsrc || codes,
+        M::BinHex => true,
+        _ => rsrc,
+    }
+}
+
+/// `false` (after saying so) when `path` exists and is to be skipped; an error when it may not be replaced.
+fn settle_existing(path: &Path, conflict: ConflictMode) -> Result<bool> {
+    if !path.exists() {
+        return Ok(true);
+    }
+    match conflict {
+        ConflictMode::Force => Ok(true),
+        ConflictMode::SkipExisting => {
+            log_stderr(format!("  skip (exists): {}", path.display()));
+            Ok(false)
+        }
+        ConflictMode::Error => bail!(
+            "destination exists: {} (pass --force or --skip-existing)",
+            path.display()
+        ),
+    }
+}
+
+/// Write `entry` with its fork through the shared exporter (LFI-013), staged beside the target
+/// so a failure leaves nothing half-written; `name.bin` replaces `name` under MacBinary.
+fn extract_with_forks(
+    fs: &mut dyn Filesystem,
+    entry: &FileEntry,
+    host_target: &Path,
+    opts: ExtractOpts,
+) -> Result<bool> {
+    let dir = host_target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = host_target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| anyhow!("{} names no file", host_target.display()))?;
+    let primary = fs_mac::fork_export::primary_output_path(entry, dir, &name, opts.forks);
+    if !settle_existing(&primary, opts.conflict)? {
+        return Ok(false);
+    }
+    ensure_dir(dir)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".rb-")
+        .tempdir_in(dir)
+        .with_context(|| format!("creating a temporary folder in {}", dir.display()))?;
+    fs_mac::fork_export::export_file_with_fork(fs, entry, stage.path(), &name, opts.forks)?;
+    let mut made = Vec::new();
+    for f in std::fs::read_dir(stage.path())? {
+        let f = f?;
+        let to = dir.join(f.file_name());
+        if to != primary && !settle_existing(&to, opts.conflict)? {
+            continue;
+        }
+        made.push((f.path(), to));
+    }
+    for (from, to) in made {
+        std::fs::rename(&from, &to).with_context(|| format!("moving it to {}", to.display()))?;
+    }
+    if primary.file_name() != host_target.file_name() {
+        log_stderr(format!("  wrote {}", primary.display()));
+    }
     Ok(true)
 }
 
@@ -664,8 +781,8 @@ fn summarize(stats: &ExtractStats) {
 fn fork_note(forks_left: u64) {
     if forks_left > 0 {
         log_stderr(format!(
-            "Note: {forks_left} file(s) have a resource fork that `get` does not copy; \
-             use `get-binhex` for one file, or the browse view's export, to keep it"
+            "Note: {forks_left} file(s) have a resource fork that was not copied; \
+             pass --resource-forks appledouble (or macbinary, separate-rsrc, native) to keep it"
         ));
     }
 }

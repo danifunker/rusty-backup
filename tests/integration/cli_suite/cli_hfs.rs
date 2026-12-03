@@ -350,3 +350,39 @@ fn binhex_round_trip_keeps_both_forks() {
     );
     run(&["get-binhex", "--overwrite", img_s, "/Forked", out_s]);
 }
+
+#[test]
+fn get_copies_the_resource_fork_in_the_mode_asked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let img = dir.path().join("v.img");
+    let img_s = img.to_str().unwrap();
+    run(&["new", "volume", "hfs", "--size", "4M", img_s]);
+    let host = dir.path().join("app");
+    std::fs::write(&host, b"data fork").unwrap();
+    std::fs::write(dir.path().join("app.rsrc"), b"RSRC-BYTES").unwrap();
+    run(&["put", img_s, host.to_str().unwrap(), "/app"]);
+
+    let out = dir.path().join("plain");
+    let note = run(&["get", img_s, "/app", out.join("app").to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&note.stderr).contains("not copied"));
+
+    let sep = dir.path().join("sep");
+    let sep_app = sep.join("app");
+    let args = ["get", img_s, "/app", sep_app.to_str().unwrap()];
+    run(&[&args[..], &["--resource-forks", "separate-rsrc"]].concat());
+    assert_eq!(std::fs::read(&sep_app).unwrap(), b"data fork");
+    assert_eq!(std::fs::read(sep.join("app.rsrc")).unwrap(), b"RSRC-BYTES");
+    // Nothing staged is left beside the output.
+    let mut names: Vec<_> = std::fs::read_dir(&sep)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["app", "app.rsrc"]);
+
+    let mb = dir.path().join("mb");
+    let tree = ["get", img_s, "/", mb.to_str().unwrap(), "-r"];
+    run(&[&tree[..], &["--resource-forks", "macbinary"]].concat());
+    assert!(mb.join("app.bin").is_file(), "MacBinary writes app.bin");
+    assert!(!mb.join("app").exists());
+}

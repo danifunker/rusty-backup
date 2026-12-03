@@ -2184,6 +2184,7 @@ fn run_single_file_chd_restore_resize(
                 crate::fs::resize_filesystem_from(
                     inner_file,
                     new_offset,
+                    pm.partition_type_string.as_deref(),
                     pm.imaged_size_bytes,
                     export_size,
                     &mut local_log,
@@ -2715,6 +2716,7 @@ fn run_clonezilla_restore(
             crate::fs::resize_filesystem_from(
                 inner_file,
                 part_offset,
+                None,
                 cz_part.size_bytes(),
                 export_size,
                 &mut info,
