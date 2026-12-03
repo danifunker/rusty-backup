@@ -4,7 +4,7 @@
 //! A Macintosh ROM (e.g. Quadra 800) finds a SCSI disk's driver through the
 //! DDR's driver-descriptor map (block 0: `sbDrvrCount` + `ddBlock`/`ddSize`/
 //! `ddType`), which points at an `Apple_Driver43` partition. Disks built
-//! from scratch — e.g. via [`crate::fs::hfs_clone::emit_apm_disk_with_hfs`]
+//! from scratch — e.g. via [`crate::fs::hfs_clone::emit_apm_disk_from`]
 //! from a driverless source — have `sbDrvrCount = 0` and no driver partition,
 //! so the ROM never registers a drive. This module fills that gap.
 //!
@@ -423,7 +423,7 @@ fn find_driver_gap(apm: &Apm, needed_blocks: u32) -> Result<u32, FilesystemError
         Err(FilesystemError::InvalidData(format!(
             "no free space before the first partition (block {first_data}) for a \
              {needed_blocks}-block driver; rebuild the disk with a driver slot \
-             (e.g. emit_apm_disk_with_hfs from a donor that has one)"
+             (e.g. emit_apm_disk_from from a donor that has one)"
         )))
     }
 }

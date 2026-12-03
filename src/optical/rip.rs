@@ -577,10 +577,8 @@ fn generate_cue_sheet(bin_filename: &str, toc: &cd_da_reader::Toc) -> String {
 /// Convert an LBA offset to MSF (minute:second:frame) for CUE sheets.
 /// Note: CUE MSF does NOT use the 150-frame pregap offset that Red Book uses.
 fn lba_to_msf(lba: u32) -> (u8, u8, u8) {
-    let minutes = (lba / 75 / 60) as u8;
-    let seconds = ((lba / 75) % 60) as u8;
-    let frames = (lba % 75) as u8;
-    (minutes, seconds, frames)
+    let (m, s, f) = super::frames_to_msf(lba);
+    (m as u8, s as u8, f as u8)
 }
 
 /// Without `cd-audio` this build reads no drives, so a rip fails at once with the reason.

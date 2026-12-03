@@ -995,14 +995,7 @@ fn fs_token(ft: opticaldiscs::FilesystemType) -> String {
 /// individual file size.
 const HASH_CHUNK: usize = 1 << 20;
 
-fn hex_lower(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
+use crate::model::checksum::hex_lower;
 
 fn hash_data_fork(
     fs: &mut dyn opticaldiscs::browse::filesystem::Filesystem,

@@ -990,13 +990,7 @@ pub fn refresh_metadata_after_edit(
     Ok(())
 }
 
-fn hex_lower(b: &[u8]) -> String {
-    let mut s = String::with_capacity(b.len() * 2);
-    for byte in b {
-        s.push_str(&format!("{:02x}", byte));
-    }
-    s
-}
+use crate::model::checksum::hex_lower;
 
 /// Inputs for [`assemble_from_staging`]. Mirrors the shape of
 /// [`SingleFileChdInputs`] but reads partition bodies from
@@ -1418,36 +1412,6 @@ impl<R: Read> Read for TakeOrPad<R> {
         self.remaining -= cap as u64;
         Ok(cap)
     }
-}
-
-/// Pre-flight check: returns `None` when [`run_via_staging`] can handle
-/// the given inputs, otherwise `Some(reason)` describing why. Today
-/// every supported partition-table shape passes (so the function
-/// always returns `None`), but it's kept as an extension point: if a
-/// future filesystem surfaces a shape the staging path can't handle,
-/// add a gate here and the caller can fall back to a per-shape
-/// alternative.
-///
-/// Kept in sync with the bail-outs at the top of [`run_via_staging`] —
-/// new staging-path gates land here too.
-pub fn staging_path_unsupported_reason(inputs: &SingleFileChdInputs<'_>) -> Option<&'static str> {
-    if !is_supported(inputs.partition_table) {
-        return Some("partition table type not supported");
-    }
-    if inputs.is_dvd {
-        // DVD-profile CHDs (optical media) are produced by the optical
-        // tab's own pipeline. The single-file-CHD staging path is for
-        // hard-disk backups only.
-        return Some("DVD profile handled by the optical tab");
-    }
-    // All resize shapes the staging path knows about are now supported:
-    //   - No size change: read source bytes at old offset, write at new.
-    //   - HFS+ clone target: defrag-clone pipeline emits to target size.
-    //   - Non-clone size change: materialise partition to a .raw temp,
-    //     run resize_filesystem_for + patch_hidden_sectors_for, zstd-stage.
-    // The function is kept so we can re-add a guard if a future
-    // filesystem surfaces a shape this path can't handle.
-    None
 }
 
 /// Two-phase CHD backup: stage each partition into its own zstd file
@@ -2807,9 +2771,9 @@ mod tests {
     /// there is no writer that could rebuild it.
     #[test]
     fn end_to_end_round_trip_sgi_volume_header() {
-        use crate::partition::sgi_hdd_builder::{build_sgi_efs_hdd, SgiHddOptions};
+        use crate::partition::sgi_hdd_builder::{build_sgi_disk, SgiHddOptions};
 
-        let (data, _layout) = build_sgi_efs_hdd(&SgiHddOptions::new(8 * 1024 * 1024, "rbtest"))
+        let (data, _layout) = build_sgi_disk(&SgiHddOptions::new(8 * 1024 * 1024, "rbtest"))
             .expect("build an SGI EFS hard disk");
         let total_bytes = data.len() as u64;
 

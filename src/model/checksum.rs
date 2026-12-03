@@ -136,8 +136,8 @@ pub fn hash_reader<R: Read>(reader: &mut R, progress: &dyn Fn(u64)) -> io::Resul
     Ok(hasher.finalize())
 }
 
-/// Lowercase hex for a byte slice.
-fn hex_lower(bytes: &[u8]) -> String {
+/// Lowercase hex for a byte slice; the one copy the CHD, backup and optical code use (LOP-018).
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         s.push_str(&format!("{b:02x}"));

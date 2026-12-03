@@ -376,7 +376,7 @@ Usage: batch-template [OPTIONS] --target <TARGET> <HOSTDIR>
 
 **Arguments**
 
-- `<SOURCE>` — Host directory to mirror
+- `<HOSTDIR>` — Host directory to mirror
 
 **Options**
 

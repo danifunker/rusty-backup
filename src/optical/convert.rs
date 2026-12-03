@@ -124,12 +124,10 @@ pub fn iso_to_bincue(
         frame[..12].copy_from_slice(&SYNC_PATTERN);
         // Header (bytes 12-15): MSF + mode byte
         let abs_sector = sector + 150; // 2-second pregap offset
-        let minutes = (abs_sector / (75 * 60)) as u8;
-        let seconds = ((abs_sector / 75) % 60) as u8;
-        let frames = (abs_sector % 75) as u8;
-        frame[12] = to_bcd(minutes);
-        frame[13] = to_bcd(seconds);
-        frame[14] = to_bcd(frames);
+        let (minutes, seconds, frames) = super::frames_to_msf(abs_sector as u32);
+        frame[12] = to_bcd(minutes as u8);
+        frame[13] = to_bcd(seconds as u8);
+        frame[14] = to_bcd(frames as u8);
         // Mode byte
         frame[15] = 1;
         // User data (bytes 16-2063)
@@ -670,9 +668,7 @@ pub fn chd_to_bincue_multi(
 /// Format a frame count as `MM:SS:FF` (75 frames/second).
 #[cfg(feature = "chd")]
 fn msf_string(frames: u32) -> String {
-    let m = frames / (75 * 60);
-    let s = (frames / 75) % 60;
-    let f = frames % 75;
+    let (m, s, f) = super::frames_to_msf(frames);
     format!("{:02}:{:02}:{:02}", m, s, f)
 }
 

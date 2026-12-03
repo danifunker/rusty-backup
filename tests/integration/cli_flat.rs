@@ -754,7 +754,7 @@ fn put_boot_apm_writes_at_partition_offset_not_image_zero() {
     // brick the disk for a Mac ROM.
     use fs_mac::hfs::create_blank_hfs;
     use part_tables::apm::build_minimal_apm;
-    use rusty_backup::fs::hfs_clone::emit_apm_disk_with_hfs;
+    use rusty_backup::fs::hfs_clone::emit_apm_disk_from;
     use std::io::Cursor;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -783,8 +783,14 @@ fn put_boot_apm_writes_at_partition_offset_not_image_zero() {
     let mut out: Vec<u8> = Vec::new();
     let mut src_cursor = Cursor::new(source);
     let mut out_cursor = Cursor::new(&mut out);
-    emit_apm_disk_with_hfs(&mut src_cursor, source_len, &hfs_image, &mut out_cursor)
-        .expect("emit APM disk");
+    emit_apm_disk_from(
+        &mut src_cursor,
+        source_len,
+        &mut std::io::Cursor::new(&hfs_image[..]),
+        hfs_image.len() as u64,
+        &mut out_cursor,
+    )
+    .expect("emit APM disk");
     std::fs::write(&img, &out).unwrap();
 
     // Snapshot byte 0 of the image (the DDR's "ER" signature) so we can
@@ -828,7 +834,7 @@ fn locate_returns_absolute_offset_inside_apm_wrapped_image() {
     // layout).
     use fs_mac::hfs::create_blank_hfs;
     use part_tables::apm::build_minimal_apm;
-    use rusty_backup::fs::hfs_clone::emit_apm_disk_with_hfs;
+    use rusty_backup::fs::hfs_clone::emit_apm_disk_from;
     use std::io::Cursor;
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -859,14 +865,15 @@ fn locate_returns_absolute_offset_inside_apm_wrapped_image() {
     let hfs_bytes = (total_blocks - hfs_start) as u64 * 512;
     let hfs_image = create_blank_hfs(hfs_bytes, 4096, "ApmLoc").unwrap();
 
-    // emit_apm_disk_with_hfs writes the final disk.
+    // emit_apm_disk_from writes the final disk.
     let mut out: Vec<u8> = Vec::new();
     let mut src_cursor = Cursor::new(source.clone());
     let mut out_cursor = Cursor::new(&mut out);
-    emit_apm_disk_with_hfs(
+    emit_apm_disk_from(
         &mut src_cursor,
         source.len() as u64,
-        &hfs_image,
+        &mut Cursor::new(&hfs_image[..]),
+        hfs_image.len() as u64,
         &mut out_cursor,
     )
     .expect("emit APM disk");

@@ -3,6 +3,18 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.4
+
+### Added
+- `count_for(fs, entry, opts)`: `count` as `extract` walks with those options
+  (subfolders only when `recursive`, symlinks only when created), so a progress
+  bar built from it reaches its end.
+
+### Fixed
+- An existing sidecar (`._name`, `name.rsrc`) whose data file is gone now counts
+  as an existing output under `Existing::Skip` / `Existing::Fail`, instead of
+  being overwritten unreported.
+
 ## 0.2.3
 
 ### Fixed

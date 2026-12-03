@@ -44,7 +44,6 @@ pub(super) fn analyze_partitions(
     source: &super::SourceFactory,
     partitions: &[PartitionInfo],
     sector_by_sector: bool,
-    is_superfloppy: bool,
     precomputed_min: Option<&[(usize, u64)]>,
     progress: &Arc<Mutex<BackupProgress>>,
 ) -> PartitionSizing {
@@ -81,7 +80,6 @@ pub(super) fn analyze_partitions(
         // filesystem fills the whole image, so the per-fs compact reader packs /
         // zero-fills it exactly as it would a real partition. Filesystems with no
         // compact reader fall back to the raw read below (try_compact returns None).
-        let _ = is_superfloppy;
 
         log(
             progress,

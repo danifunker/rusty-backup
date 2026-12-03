@@ -113,6 +113,11 @@ pub fn format_game_identity(g: &opticaldiscs::GameDiscInfo) -> String {
     s
 }
 
+/// `frames` (75 a second) as minutes, seconds and frames; Red Book addresses add the 150-frame pregap first.
+pub fn frames_to_msf(frames: u32) -> (u32, u32, u32) {
+    (frames / (75 * 60), (frames / 75) % 60, frames % 75)
+}
+
 #[cfg(test)]
 mod tests {
     use super::mac_dates_from;

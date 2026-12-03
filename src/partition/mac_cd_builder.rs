@@ -20,7 +20,7 @@
 //! later mount that directly; only *booting* an older ROM needs the wrapper.
 
 use anyhow::{bail, ensure, Result};
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 
 use part_tables::apm::build_minimal_apm;
 
@@ -240,8 +240,9 @@ pub fn write_mac_hfs_cd<W: Write + Seek>(sink: &mut W, opts: &MacCdOptions) -> R
 /// Only for small sizes: a `Vec` of a realistic disc size fails to allocate on
 /// the 32-bit CI leg, which aborts the whole test binary rather than failing
 /// one test. Anything past a few tens of MiB belongs in a sparse tempfile.
+#[cfg(test)]
 pub fn build_mac_hfs_cd(opts: &MacCdOptions) -> Result<(Vec<u8>, MacCdLayout)> {
-    let mut cursor = Cursor::new(Vec::new());
+    let mut cursor = std::io::Cursor::new(Vec::new());
     let layout = write_mac_hfs_cd(&mut cursor, opts)?;
     let mut image = cursor.into_inner();
     image.resize(layout.disk_bytes as usize, 0);
@@ -253,6 +254,7 @@ mod tests {
     use super::*;
     use crate::partition::PartitionTable;
     use disk_core::filesystem::Filesystem;
+    use std::io::Cursor;
 
     fn open_volume(img: &[u8], layout: &MacCdLayout) -> Box<dyn Filesystem> {
         let table = PartitionTable::detect(&mut Cursor::new(img)).expect("APM detected");
