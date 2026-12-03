@@ -111,24 +111,23 @@ impl RestoreProgress {
     }
 }
 
-fn log(progress: &Arc<Mutex<RestoreProgress>>, level: LogLevel, message: impl Into<String>) {
-    if let Ok(mut p) = progress.lock() {
-        p.log_messages.push_back(LogMessage {
-            level,
-            message: message.into(),
-        });
+impl crate::backup::WorkProgress for RestoreProgress {
+    fn push_log(&mut self, level: LogLevel, message: String) {
+        self.log_messages.push_back(LogMessage { level, message });
+    }
+    fn cancel_requested(&self) -> bool {
+        self.cancel_requested
+    }
+    fn set_operation_label(&mut self, op: String) {
+        self.operation = op;
+    }
+    fn set_bytes(&mut self, current: u64, total: u64) {
+        self.current_bytes = current;
+        self.total_bytes = total;
     }
 }
 
-fn set_operation(progress: &Arc<Mutex<RestoreProgress>>, op: impl Into<String>) {
-    if let Ok(mut p) = progress.lock() {
-        p.operation = op.into();
-    }
-}
-
-fn is_cancelled(progress: &Arc<Mutex<RestoreProgress>>) -> bool {
-    progress.lock().map(|p| p.cancel_requested).unwrap_or(false)
-}
+use crate::backup::{is_cancelled, log, set_operation, set_progress_bytes};
 
 /// Put the bundled Mac driver on `target`; a disk that can't take it still restores.
 pub(crate) fn install_bundled_mac_driver(
@@ -176,13 +175,6 @@ pub(crate) fn rebuild_outgrown_hfs(
         &mut |m| log(progress, LogLevel::Info, m),
     )?;
     Ok(())
-}
-
-fn set_progress_bytes(progress: &Arc<Mutex<RestoreProgress>>, current: u64, total: u64) {
-    if let Ok(mut p) = progress.lock() {
-        p.current_bytes = current;
-        p.total_bytes = total;
-    }
 }
 
 /// Open the restore target for writing: a device through the OS (unmounted and claimed), an

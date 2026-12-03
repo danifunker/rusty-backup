@@ -4274,6 +4274,19 @@ pub enum DefragCloneShape {
     Ntfs,
 }
 
+impl DefragCloneShape {
+    /// The volume kind, for the backup log.
+    pub fn label(self) -> &'static str {
+        match self {
+            DefragCloneShape::Flat => "flat HFS+",
+            DefragCloneShape::Wrapped => "wrapped HFS+",
+            DefragCloneShape::Pfs3 => "PFS3 (Amiga)",
+            DefragCloneShape::Exfat => "exFAT",
+            DefragCloneShape::Ntfs => "NTFS",
+        }
+    }
+}
+
 /// Pre-flight check for the streamed defrag-clone backup path. Returns
 /// `Ok(shape)` describing how the partition should be cloned, or
 /// `Err(reason)` with a human-readable explanation when it cannot.
