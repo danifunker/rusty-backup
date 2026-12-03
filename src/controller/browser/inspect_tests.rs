@@ -368,6 +368,8 @@ fn marks_mix_levels_and_delete_and_export_act_on_all_of_them() {
     pane(&mut ctl, ctrl(deep.clone()));
     pane(&mut ctl, ctrl(deep));
     assert_eq!(ctl.pane(Side::Left).selected_entries().len(), 2);
+    // The clicks start a File Info read; an export started under it is refused as busy.
+    settle(&mut ctl);
 
     let out = dir.path().join("out");
     std::fs::create_dir(&out).unwrap();
