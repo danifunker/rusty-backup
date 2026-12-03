@@ -1008,6 +1008,250 @@ fn materialize_remote_to_temp(
     Ok((file, guard, temp_path))
 }
 
+/// Write the partition table's sidecars (raw MBR / GPT / APM copies beside the JSON unless a
+/// single-file CHD carries the raw sectors); split out of `run_backup_inner` (BKP-018).
+fn export_table_sidecars(
+    table: &PartitionTable,
+    source: &mut (impl Read + Seek),
+    mbr_bytes: &[u8; 512],
+    backup_folder: &std::path::Path,
+    single_file_chd_planned: bool,
+    progress: &Arc<Mutex<BackupProgress>>,
+) -> Result<()> {
+    match table {
+        PartitionTable::Mbr(mbr) => {
+            if single_file_chd_planned {
+                format::export_mbr_json(mbr, backup_folder)?;
+                log(
+                    progress,
+                    LogLevel::Info,
+                    "Exported MBR (mbr.json only - raw bytes live in disk.chd)",
+                );
+            } else {
+                format::export_mbr(mbr, mbr_bytes, backup_folder)?;
+                log(
+                    progress,
+                    LogLevel::Info,
+                    "Exported MBR (mbr.bin + mbr.json)",
+                );
+            }
+        }
+        PartitionTable::Gpt { gpt, .. } => {
+            if single_file_chd_planned {
+                // Raw GPT sectors live inside disk.chd; only emit the JSON
+                // sidecar for fast inspect.
+                let json =
+                    serde_json::to_string_pretty(gpt).context("failed to serialize GPT to JSON")?;
+                std::fs::write(backup_folder.join("gpt.json"), json)
+                    .context("failed to write gpt.json")?;
+                log(
+                    progress,
+                    LogLevel::Info,
+                    "Exported GPT (gpt.json only - raw sectors live in disk.chd)",
+                );
+            } else {
+                format::export_gpt(gpt, mbr_bytes, backup_folder)?;
+                log(
+                    progress,
+                    LogLevel::Info,
+                    "Exported GPT (gpt.json + mbr.bin)",
+                );
+                if let Err(e) = format::export_gpt_bin(source, backup_folder) {
+                    log(
+                        progress,
+                        LogLevel::Warning,
+                        format!("Failed to export gpt.bin: {e}"),
+                    );
+                } else {
+                    log(
+                        progress,
+                        LogLevel::Info,
+                        "Exported raw GPT sectors (gpt.bin)",
+                    );
+                }
+            }
+        }
+        PartitionTable::Apm(apm) => {
+            if single_file_chd_planned {
+                // apm.bin would duplicate the DDR + partition map already
+                // embedded in disk.chd; emit only the JSON sidecar.
+                let json =
+                    serde_json::to_string_pretty(apm).context("failed to serialize APM to JSON")?;
+                std::fs::write(backup_folder.join("apm.json"), json)
+                    .context("failed to write apm.json")?;
+                log(
+                    progress,
+                    LogLevel::Info,
+                    "Exported APM (apm.json only - raw blocks live in disk.chd)",
+                );
+            } else {
+                format::export_apm(apm, backup_folder)?;
+                log(
+                    progress,
+                    LogLevel::Info,
+                    "Exported APM (apm.json + apm.bin)",
+                );
+                match apm_extras::export(source, apm, backup_folder) {
+                    Ok(0) => {}
+                    Ok(bytes) => log(
+                        progress,
+                        LogLevel::Info,
+                        format!(
+                            "Exported {bytes} byte(s) of Mac driver partitions ({})",
+                            apm_extras::FILE_NAME
+                        ),
+                    ),
+                    Err(e) => log(
+                        progress,
+                        LogLevel::Warning,
+                        format!("Could not read the Mac driver partitions: {e:#}"),
+                    ),
+                }
+            }
+        }
+        PartitionTable::Rdb(rdb) => {
+            export_label_sidecar(
+                backup_folder,
+                "rdb.json",
+                "RDB",
+                rdb,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Sgi(vh) => {
+            export_label_sidecar(
+                backup_folder,
+                "sgi.json",
+                "SGI volume header",
+                vh,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Sun(label) => {
+            export_label_sidecar(
+                backup_folder,
+                "sun.json",
+                "Sun disk label",
+                label,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::AixLvm(lvm) => {
+            export_label_sidecar(
+                backup_folder,
+                "aix_lvm.json",
+                "AIX LVM layout",
+                lvm,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::HpuxLvm(lvm) => {
+            export_label_sidecar(
+                backup_folder,
+                "hpux_lvm.json",
+                "HP-UX LVM layout",
+                lvm,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Bsd(label) => {
+            export_label_sidecar(
+                backup_folder,
+                "bsd.json",
+                "BSD disk label",
+                label,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Next(label) => {
+            export_label_sidecar(
+                backup_folder,
+                "next.json",
+                "NeXT disk label",
+                label,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::SolarisX86 { .. } => {
+            // Unreachable: the table was rewritten to its host MBR far above,
+            // with the VTOC already written to solaris_x86.json. Kept so the
+            // match stays exhaustive, and honest about why it cannot fire.
+            bail!("internal: a Solaris x86 table reached the sidecar match unrewritten");
+        }
+        PartitionTable::SgiDkLabel(label) => {
+            export_label_sidecar(
+                backup_folder,
+                "sgi_dklabel.json",
+                "SGI disk label",
+                label,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::ApmTs(map) => {
+            export_label_sidecar(
+                backup_folder,
+                "apm_ts.json",
+                "old Apple TS partition map",
+                map,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Ahdi(table) => {
+            export_label_sidecar(
+                backup_folder,
+                "ahdi.json",
+                "AHDI",
+                table,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::X68k { table, .. } => {
+            // Human68k volumes back up per partition through the FAT path, so no CHD is needed.
+            export_label_sidecar(
+                backup_folder,
+                "x68k.json",
+                "X68k",
+                table,
+                false,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::None { fs_hint, .. } => {
+            log(
+                progress,
+                LogLevel::Info,
+                format!("No partition table (superfloppy, filesystem: {fs_hint})"),
+            );
+        }
+        PartitionTable::Dsd { .. } => {
+            // Unreachable: a .dsd is refused before the folder is created.
+            bail!("internal: a DSD table reached the sidecar match");
+        }
+    }
+    Ok(())
+}
+
 /// The actual backup pipeline, source-agnostic via [`SourceFactory`].
 fn run_backup_inner(
     factory: &SourceFactory,
@@ -1317,237 +1561,14 @@ fn run_backup_inner(
     }
 
     set_operation(&progress, "Exporting partition table...");
-    match &table {
-        PartitionTable::Mbr(mbr) => {
-            if single_file_chd_planned {
-                format::export_mbr_json(mbr, &backup_folder)?;
-                log(
-                    &progress,
-                    LogLevel::Info,
-                    "Exported MBR (mbr.json only - raw bytes live in disk.chd)",
-                );
-            } else {
-                format::export_mbr(mbr, &mbr_bytes, &backup_folder)?;
-                log(
-                    &progress,
-                    LogLevel::Info,
-                    "Exported MBR (mbr.bin + mbr.json)",
-                );
-            }
-        }
-        PartitionTable::Gpt { gpt, .. } => {
-            if single_file_chd_planned {
-                // Raw GPT sectors live inside disk.chd; only emit the JSON
-                // sidecar for fast inspect.
-                let json =
-                    serde_json::to_string_pretty(gpt).context("failed to serialize GPT to JSON")?;
-                std::fs::write(backup_folder.join("gpt.json"), json)
-                    .context("failed to write gpt.json")?;
-                log(
-                    &progress,
-                    LogLevel::Info,
-                    "Exported GPT (gpt.json only - raw sectors live in disk.chd)",
-                );
-            } else {
-                format::export_gpt(gpt, &mbr_bytes, &backup_folder)?;
-                log(
-                    &progress,
-                    LogLevel::Info,
-                    "Exported GPT (gpt.json + mbr.bin)",
-                );
-                if let Err(e) = format::export_gpt_bin(&mut source, &backup_folder) {
-                    log(
-                        &progress,
-                        LogLevel::Warning,
-                        format!("Failed to export gpt.bin: {e}"),
-                    );
-                } else {
-                    log(
-                        &progress,
-                        LogLevel::Info,
-                        "Exported raw GPT sectors (gpt.bin)",
-                    );
-                }
-            }
-        }
-        PartitionTable::Apm(apm) => {
-            if single_file_chd_planned {
-                // apm.bin would duplicate the DDR + partition map already
-                // embedded in disk.chd; emit only the JSON sidecar.
-                let json =
-                    serde_json::to_string_pretty(apm).context("failed to serialize APM to JSON")?;
-                std::fs::write(backup_folder.join("apm.json"), json)
-                    .context("failed to write apm.json")?;
-                log(
-                    &progress,
-                    LogLevel::Info,
-                    "Exported APM (apm.json only - raw blocks live in disk.chd)",
-                );
-            } else {
-                format::export_apm(apm, &backup_folder)?;
-                log(
-                    &progress,
-                    LogLevel::Info,
-                    "Exported APM (apm.json + apm.bin)",
-                );
-                match apm_extras::export(&mut source, apm, &backup_folder) {
-                    Ok(0) => {}
-                    Ok(bytes) => log(
-                        &progress,
-                        LogLevel::Info,
-                        format!(
-                            "Exported {bytes} byte(s) of Mac driver partitions ({})",
-                            apm_extras::FILE_NAME
-                        ),
-                    ),
-                    Err(e) => log(
-                        &progress,
-                        LogLevel::Warning,
-                        format!("Could not read the Mac driver partitions: {e:#}"),
-                    ),
-                }
-            }
-        }
-        PartitionTable::Rdb(rdb) => {
-            export_label_sidecar(
-                &backup_folder,
-                "rdb.json",
-                "RDB",
-                rdb,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::Sgi(vh) => {
-            export_label_sidecar(
-                &backup_folder,
-                "sgi.json",
-                "SGI volume header",
-                vh,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::Sun(label) => {
-            export_label_sidecar(
-                &backup_folder,
-                "sun.json",
-                "Sun disk label",
-                label,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::AixLvm(lvm) => {
-            export_label_sidecar(
-                &backup_folder,
-                "aix_lvm.json",
-                "AIX LVM layout",
-                lvm,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::HpuxLvm(lvm) => {
-            export_label_sidecar(
-                &backup_folder,
-                "hpux_lvm.json",
-                "HP-UX LVM layout",
-                lvm,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::Bsd(label) => {
-            export_label_sidecar(
-                &backup_folder,
-                "bsd.json",
-                "BSD disk label",
-                label,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::Next(label) => {
-            export_label_sidecar(
-                &backup_folder,
-                "next.json",
-                "NeXT disk label",
-                label,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::SolarisX86 { .. } => {
-            // Unreachable: the table was rewritten to its host MBR far above,
-            // with the VTOC already written to solaris_x86.json. Kept so the
-            // match stays exhaustive, and honest about why it cannot fire.
-            bail!("internal: a Solaris x86 table reached the sidecar match unrewritten");
-        }
-        PartitionTable::SgiDkLabel(label) => {
-            export_label_sidecar(
-                &backup_folder,
-                "sgi_dklabel.json",
-                "SGI disk label",
-                label,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::ApmTs(map) => {
-            export_label_sidecar(
-                &backup_folder,
-                "apm_ts.json",
-                "old Apple TS partition map",
-                map,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::Ahdi(table) => {
-            export_label_sidecar(
-                &backup_folder,
-                "ahdi.json",
-                "AHDI",
-                table,
-                true,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::X68k { table, .. } => {
-            // Human68k volumes back up per partition through the FAT path, so no CHD is needed.
-            export_label_sidecar(
-                &backup_folder,
-                "x68k.json",
-                "X68k",
-                table,
-                false,
-                single_file_chd_planned,
-                &progress,
-            )?;
-        }
-        PartitionTable::None { fs_hint, .. } => {
-            log(
-                &progress,
-                LogLevel::Info,
-                format!("No partition table (superfloppy, filesystem: {fs_hint})"),
-            );
-        }
-        PartitionTable::Dsd { .. } => {
-            // Unreachable: a .dsd is refused before the folder is created.
-            bail!("internal: a DSD table reached the sidecar match");
-        }
-    }
+    export_table_sidecars(
+        &table,
+        &mut source,
+        &mbr_bytes,
+        &backup_folder,
+        single_file_chd_planned,
+        &progress,
+    )?;
 
     if is_cancelled(&progress) {
         bail!("backup cancelled");

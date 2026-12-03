@@ -5257,6 +5257,83 @@ fn fat_label_bytes(label: Option<&str>) -> [u8; 11] {
     out
 }
 
+/// A resized FAT32's FSInfo still counts the old free clusters; count them again from the FAT.
+pub fn recount_fat32_free(
+    file: &mut (impl Read + Write + Seek),
+    partition_offset: u64,
+    log_cb: &mut impl FnMut(&str),
+) -> Result<()> {
+    file.seek(SeekFrom::Start(partition_offset))?;
+    let mut bpb = [0u8; 512];
+    file.read_exact(&mut bpb)?;
+    let bps = u64::from(u16::from_le_bytes([bpb[11], bpb[12]]));
+    let fat32 = bpb[22] == 0 && bpb[23] == 0 && bpb[17] == 0 && bpb[18] == 0;
+    if !fat32 || bps < 512 {
+        return Ok(());
+    }
+    let le32 = |at: usize| {
+        u64::from(u32::from_le_bytes([
+            bpb[at],
+            bpb[at + 1],
+            bpb[at + 2],
+            bpb[at + 3],
+        ]))
+    };
+    let (reserved, fats) = (
+        u64::from(u16::from_le_bytes([bpb[14], bpb[15]])),
+        u64::from(bpb[16]),
+    );
+    let (total, spf, spc) = (le32(32), le32(36), u64::from(bpb[13].max(1)));
+    let clusters = total.saturating_sub(reserved + fats * spf) / spc;
+    let mut free: u64 = 0;
+    file.seek(SeekFrom::Start(partition_offset + reserved * bps))?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut entry: u64 = 0;
+    let entries = (clusters + 2).min(spf * bps / 4);
+    while entry < entries {
+        let n = ((entries - entry) * 4).min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])?;
+        for e in buf[..n].chunks_exact(4) {
+            if entry >= 2 && u32::from_le_bytes([e[0], e[1], e[2], e[3]]) & 0x0FFF_FFFF == 0 {
+                free += 1;
+            }
+            entry += 1;
+        }
+    }
+    let info = u64::from(u16::from_le_bytes([bpb[48], bpb[49]]));
+    let backup = u64::from(u16::from_le_bytes([bpb[50], bpb[51]]));
+    let mut sectors = vec![info];
+    if backup != 0 && backup != 0xFFFF {
+        sectors.push(backup + info);
+    }
+    for sector in sectors.into_iter().filter(|&s| s != 0 && s != 0xFFFF) {
+        let at = partition_offset + sector * bps;
+        let mut fsinfo = [0u8; 512];
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut fsinfo)?;
+        if fsinfo[0..4] != *b"RRaA" || fsinfo[484..488] != *b"rrAa" {
+            continue;
+        }
+        fsinfo[488..492].copy_from_slice(&(free as u32).to_le_bytes());
+        fsinfo[492..496].copy_from_slice(&[0xFF; 4]);
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(&fsinfo)?;
+    }
+    log_cb(&format!("FAT32: FSInfo free count set to {free} clusters"));
+    Ok(())
+}
+
+/// The size a FAT boot sector says its volume is.
+pub fn fat_declared_bytes(file: &mut (impl Read + Seek), offset: u64) -> Result<u64> {
+    let mut bpb = [0u8; 36];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut bpb)?;
+    let per_sector = u64::from(u16::from_le_bytes([bpb[11], bpb[12]]));
+    let small = u64::from(u16::from_le_bytes([bpb[19], bpb[20]]));
+    let large = u64::from(u32::from_le_bytes([bpb[32], bpb[33], bpb[34], bpb[35]]));
+    Ok(per_sector * if small != 0 { small } else { large })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

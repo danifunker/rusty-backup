@@ -215,6 +215,166 @@ where
     Ok(report)
 }
 
+/// An exFAT whose FAT capped an in-place grow, rebuilt at `new_size_bytes` by cloning its files.
+/// Files keep their bytes and names; their dates and the volume serial are new. No-op otherwise.
+pub fn grow_exfat_past_its_fat(
+    file: &mut (impl Read + Write + Seek),
+    partition_offset: u64,
+    new_size_bytes: u64,
+    log_cb: &mut impl FnMut(&str),
+) -> anyhow::Result<()> {
+    file.seek(SeekFrom::Start(partition_offset))?;
+    let mut vbr = [0u8; 512];
+    file.read_exact(&mut vbr)?;
+    if &vbr[3..11] != b"EXFAT   " {
+        return Ok(());
+    }
+    let le64 = |at: usize| {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&vbr[at..at + 8]);
+        u64::from_le_bytes(b)
+    };
+    let (hidden, sectors) = (le64(0x40), le64(0x48));
+    let sector = 1u64 << vbr[0x6C];
+    let cluster = sector << vbr[0x6D];
+    let volume = sectors * sector;
+    let target = new_size_bytes - new_size_bytes % sector;
+    if target < volume + 2 * cluster {
+        return Ok(());
+    }
+    log_cb(&format!(
+        "exFAT: its FAT stops the volume at {}; rebuilding it at {} by copying its files \
+         (file dates and the volume serial are reset)",
+        disk_core::display::format_size(volume),
+        disk_core::display::format_size(target),
+    ));
+    let mut src = tempfile::tempfile()?;
+    file.seek(SeekFrom::Start(partition_offset))?;
+    let copied = std::io::copy(&mut Read::take(&mut *file, volume), &mut src)?;
+    anyhow::ensure!(
+        copied == volume,
+        "exFAT: read {copied} of the volume's {volume} bytes"
+    );
+    // Kept to put the old volume back if writing the new one fails part way (FSG-011).
+    let mut original = src.try_clone()?;
+    let mut fs = ExfatFilesystem::open(src, 0)
+        .map_err(|e| anyhow::anyhow!("exFAT: reopening the copy: {e}"))?;
+    // Built in a sparse temp, then only its metadata and used clusters go to the target.
+    let mut built = tempfile::tempfile()?;
+    create_blank_exfat(&mut built, &fs.format_template(), target)
+        .map_err(|e| anyhow::anyhow!("exFAT: formatting the new volume: {e}"))?;
+    let mut handle = built.try_clone()?;
+    let mut rebuilt = ExfatFilesystem::open(built, 0)
+        .map_err(|e| anyhow::anyhow!("exFAT: opening the new volume: {e}"))?;
+    let mut log = |m: &str| log_cb(m);
+    let report = clone_exfat_volume(&mut fs, &mut rebuilt, &mut log)
+        .map_err(|e| anyhow::anyhow!("exFAT: copying the files: {e}"))?;
+    drop(rebuilt);
+    let written = match write_used_exfat(&mut handle, file, partition_offset) {
+        Ok(n) => n,
+        Err(e) => {
+            // The write's own error is kept whatever the write-back does.
+            let back = original
+                .seek(SeekFrom::Start(0))
+                .and_then(|_| file.seek(SeekFrom::Start(partition_offset)))
+                .and_then(|_| std::io::copy(&mut Read::take(&mut original, volume), file));
+            return Err(match back {
+                Ok(_) => e.context("exFAT: writing the rebuilt volume failed; the old one is back"),
+                Err(b) => e.context(format!(
+                    "exFAT: writing failed, and so did putting the old volume back: {b}"
+                )),
+            });
+        }
+    };
+    crate::exfat::patch_exfat_hidden_sectors(file, partition_offset, hidden, log_cb)?;
+    log_cb(&format!(
+        "exFAT: rebuilt at {} with {} file(s) and {} folder(s), writing {}",
+        disk_core::display::format_size(target),
+        report.files_copied,
+        report.dirs_copied,
+        disk_core::display::format_size(written),
+    ));
+    Ok(())
+}
+
+/// Copy a built exFAT from `src` onto `dst` at `base`: all of it before the cluster heap, then
+/// only the clusters its bitmap marks used, since a free cluster's bytes never matter.
+fn write_used_exfat(
+    src: &mut std::fs::File,
+    dst: &mut (impl Write + Seek),
+    base: u64,
+) -> anyhow::Result<u64> {
+    let le32 = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let mut vbr = [0u8; 512];
+    src.seek(SeekFrom::Start(0))?;
+    src.read_exact(&mut vbr)?;
+    let sector = 1u64 << vbr[0x6C];
+    let cluster = sector << vbr[0x6D];
+    let fat_at = u64::from(le32(&vbr, 0x50)) * sector;
+    let heap = u64::from(le32(&vbr, 0x58)) * sector;
+    let count = u64::from(le32(&vbr, 0x5C));
+    let at = |c: u32| heap + (u64::from(c) - 2) * cluster;
+    let mut dir = vec![0u8; cluster as usize];
+    src.seek(SeekFrom::Start(at(le32(&vbr, 0x60))))?;
+    src.read_exact(&mut dir)?;
+    let (first, len) = dir
+        .chunks(32)
+        .find(|e| e[0] == 0x81)
+        .map(|e| {
+            (
+                le32(e, 20),
+                u64::from_le_bytes(e[24..32].try_into().unwrap_or([0; 8])),
+            )
+        })
+        .ok_or_else(|| anyhow::anyhow!("exFAT: the new volume has no allocation bitmap"))?;
+    anyhow::ensure!(
+        len * 8 >= count,
+        "exFAT: the allocation bitmap is too short"
+    );
+    let mut bitmap = vec![0u8; len as usize];
+    let (mut c, mut got) = (first, 0usize);
+    while got < bitmap.len() {
+        anyhow::ensure!(
+            c >= 2 && u64::from(c) < count + 2,
+            "exFAT: bad bitmap chain"
+        );
+        let n = (bitmap.len() - got).min(cluster as usize);
+        src.seek(SeekFrom::Start(at(c)))?;
+        src.read_exact(&mut bitmap[got..got + n])?;
+        got += n;
+        let mut next = [0u8; 4];
+        src.seek(SeekFrom::Start(fat_at + u64::from(c) * 4))?;
+        src.read_exact(&mut next)?;
+        c = match u32::from_le_bytes(next) {
+            0 => c + 1,
+            n => n,
+        };
+    }
+    let mut copy = |from: u64, len: u64| -> anyhow::Result<u64> {
+        src.seek(SeekFrom::Start(from))?;
+        dst.seek(SeekFrom::Start(base + from))?;
+        let copied = std::io::copy(&mut Read::take(&mut *src, len), &mut *dst)?;
+        anyhow::ensure!(copied == len, "exFAT: short read writing the volume");
+        Ok(len)
+    };
+    let mut written = copy(0, heap)?;
+    let used = |i: u64| bitmap[(i / 8) as usize] & (1 << (i % 8)) != 0;
+    let mut i = 0;
+    while i < count {
+        if !used(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < count && used(i) {
+            i += 1;
+        }
+        written += copy(at(start as u32 + 2), (i - start) * cluster)?;
+    }
+    dst.flush()?;
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
