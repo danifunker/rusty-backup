@@ -182,17 +182,24 @@ fn run_create(args: CreateArgs) -> Result<()> {
         stuffit::WriteMethod::Store
     };
 
-    let mut files = Vec::new();
-    for input in &args.inputs {
-        // Skip AppleDouble / .rsrc sidecars — they're consumed with their
-        // primary file.
-        if resource_fork::is_resource_fork_sidecar(input) {
-            continue;
-        }
-        files.push(host_input(input)?);
-    }
-    if files.is_empty() {
+    // AppleDouble / .rsrc sidecars are consumed with their primary file.
+    let inputs: Vec<PathBuf> = args
+        .inputs
+        .iter()
+        .filter(|p| !resource_fork::is_resource_fork_sidecar(p))
+        .cloned()
+        .collect();
+    if inputs.is_empty() {
         bail!("no input files to archive");
+    }
+    // Inputs are read while the output is written, so the output cannot be one of them.
+    if let Ok(out) = std::fs::canonicalize(&args.output) {
+        if inputs
+            .iter()
+            .any(|p| std::fs::canonicalize(p).is_ok_and(|p| p == out))
+        {
+            bail!("{} is also an input", args.output.display());
+        }
     }
 
     let out_ext = args
@@ -201,19 +208,25 @@ fn run_create(args: CreateArgs) -> Result<()> {
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase());
     crate::cli::outputs::check_new_output(&args.output, args.overwrite)?;
+    let mut out = Output {
+        path: &args.output,
+        created: false,
+    };
     let written = match out_ext.as_deref() {
         // MAR holds a single root, so several inputs go in a folder named after the output;
         // MAR is always stored (no `--rle`).
-        Some("mar") => write_mar(&args.output, &mut files).map(|_| "mar"),
+        Some("mar") => write_mar(&mut out, &inputs).map(|_| "mar"),
         // A `.hqx` output BinHex-wraps the archive (the classic `.sit.hqx` distribution format).
-        Some("hqx") => write_sit_hqx(&args.output, &mut files, method).map(|_| "sit.hqx"),
-        _ => write_sit(&args.output, &mut files, method).map(|_| "sit"),
+        Some("hqx") => write_sit_hqx(&mut out, &inputs, method).map(|_| "sit.hqx"),
+        _ => write_sit(&mut out, &inputs, method).map(|_| "sit"),
     };
     let kind = match written {
         Ok(kind) => kind,
         Err(e) => {
             // A half-written archive is not left behind under the name asked for.
-            let _ = std::fs::remove_file(&args.output);
+            if out.created {
+                let _ = std::fs::remove_file(&args.output);
+            }
             return Err(e);
         }
     };
@@ -222,49 +235,57 @@ fn run_create(args: CreateArgs) -> Result<()> {
         .unwrap_or(0);
     log_stderr(format!(
         "archive create: {} file(s) -> {} ({kind} format, {size} bytes)",
-        files.len(),
+        inputs.len(),
         args.output.display(),
     ));
     Ok(())
 }
 
-/// Stream every input into a StuffIt archive written to `out`.
+/// The archive being written, and whether this run has created (truncated) it yet.
+struct Output<'a> {
+    path: &'a Path,
+    created: bool,
+}
+
+impl Output<'_> {
+    fn create(&mut self) -> Result<std::io::BufWriter<std::fs::File>> {
+        let f = std::fs::File::create(self.path)
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        self.created = true;
+        Ok(std::io::BufWriter::new(f))
+    }
+}
+
+/// Stream every input into a StuffIt archive written to `out`, opening each only as it is added.
 fn write_sit_to<W: std::io::Write + std::io::Seek>(
     out: W,
-    files: &mut [HostInput],
+    inputs: &[PathBuf],
     method: stuffit::WriteMethod,
 ) -> Result<W> {
     let mut w = stuffit::SitWriter::new(out, method)?;
-    for f in files.iter_mut() {
+    for path in inputs {
+        let mut f = host_input(path)?;
         w.add_file(&f.meta, f.data.as_mut(), f.rsrc.as_mut())?;
     }
     w.finish()
 }
 
-fn write_sit(path: &Path, files: &mut [HostInput], method: stuffit::WriteMethod) -> Result<()> {
-    let out = std::fs::File::create(path).with_context(|| format!("writing {}", path.display()))?;
-    write_sit_to(std::io::BufWriter::new(out), files, method)?;
+fn write_sit(out: &mut Output, inputs: &[PathBuf], method: stuffit::WriteMethod) -> Result<()> {
+    write_sit_to(out.create()?, inputs, method)?;
     Ok(())
 }
 
-/// The StuffIt archive to a temp file, then BinHex-encoded from it into `path`.
-fn write_sit_hqx(path: &Path, files: &mut [HostInput], method: stuffit::WriteMethod) -> Result<()> {
+/// The StuffIt archive to a temp file, then BinHex-encoded from it into the output.
+fn write_sit_hqx(out: &mut Output, inputs: &[PathBuf], method: stuffit::WriteMethod) -> Result<()> {
     let tmp = tempfile::tempfile().context("creating a temp file for the archive")?;
-    let mut sit = write_sit_to(std::io::BufWriter::new(tmp), files, method)?
+    let mut sit = write_sit_to(std::io::BufWriter::new(tmp), inputs, method)?
         .into_inner()
         .map_err(|e| anyhow::anyhow!("writing the archive: {}", e.error()))?;
     let sit_len = std::io::Seek::seek(&mut sit, std::io::SeekFrom::End(0))?;
     std::io::Seek::rewind(&mut sit)?;
-    let out = std::fs::File::create(path).with_context(|| format!("writing {}", path.display()))?;
-    let mut bh = binhex::BinHexWriter::new(
-        std::io::BufWriter::new(out),
-        &inner_sit_name(path),
-        *b"SITD",
-        *b"SIT!",
-        0,
-        sit_len,
-        0,
-    )?;
+    let name = inner_sit_name(out.path);
+    let mut bh =
+        binhex::BinHexWriter::new(out.create()?, &name, *b"SITD", *b"SIT!", 0, sit_len, 0)?;
     std::io::copy(&mut sit, &mut bh)?;
     bh.end_fork()?;
     bh.end_fork()?;
@@ -272,15 +293,17 @@ fn write_sit_hqx(path: &Path, files: &mut [HostInput], method: stuffit::WriteMet
     Ok(())
 }
 
-fn write_mar(path: &Path, files: &mut [HostInput]) -> Result<()> {
-    let root_name = path
+fn write_mar(out: &mut Output, inputs: &[PathBuf]) -> Result<()> {
+    let root_name = out
+        .path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or("archive");
-    let out = std::fs::File::create(path).with_context(|| format!("writing {}", path.display()))?;
-    let root = (files.len() > 1).then_some(root_name);
-    let mut w = mar::MarWriter::new(std::io::BufWriter::new(out), root)?;
-    for f in files.iter_mut() {
+        .unwrap_or("archive")
+        .to_string();
+    let root = (inputs.len() > 1).then_some(root_name.as_str());
+    let mut w = mar::MarWriter::new(out.create()?, root)?;
+    for path in inputs {
+        let mut f = host_input(path)?;
         w.add_file(&f.meta, f.data.as_mut(), f.rsrc.as_mut())?;
     }
     w.finish()?;
@@ -321,8 +344,12 @@ fn host_input(path: &Path) -> Result<HostInput> {
         .bytes_at(0, data.len().min(INPUT_HEAD) as usize)?
         .into_owned();
 
-    // BinHex: full fidelity (name + both forks + Finder info), decoded into a temp file.
-    if arc_mac::binhex_file::has_banner(&head) {
+    // BinHex: full fidelity (name + both forks + Finder info), decoded into a temp file. A banner
+    // past the head is looked for only in a file named .hqx; decode scans to it.
+    let named_hqx = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("hqx"));
+    if named_hqx || arc_mac::binhex_file::has_banner(&head) {
         if let Ok(bh) = arc_mac::binhex_file::decode(data.reader()) {
             let (dat, rsr) = (
                 bh.data.sub(bh.data_fork.0, bh.data_fork.1)?,
@@ -356,7 +383,7 @@ fn host_input(path: &Path) -> Result<HostInput> {
 
     // MacBinary II / III: the header keeps the Mac name, Finder flags and dates (LFI-025).
     if macbinary_header_ok(&head, data.len()) {
-        if let Some(mb) = arc_mac::macbinary::layout(&head, data.len()) {
+        if let Some(mb) = arc_mac::macbinary::layout_lenient(&head, data.len()) {
             let dat = data.sub(mb.data_fork.0, mb.data_fork.1)?;
             let rsr = data.sub(mb.rsrc_fork.0, mb.rsrc_fork.1)?;
             return Ok(HostInput {
@@ -376,7 +403,7 @@ fn host_input(path: &Path) -> Result<HostInput> {
                 rsrc: Box::new(rsr),
             });
         }
-        // The header checks out but the layout heuristics do not: forks at their plain places.
+        // The header checks out but the forks do not fit where it says: forks at their plain places.
         let data_len = u32::from_be_bytes([head[83], head[84], head[85], head[86]]) as u64;
         let rsrc_len = u32::from_be_bytes([head[87], head[88], head[89], head[90]]) as u64;
         let rsrc_start = 128 + data_len.div_ceil(128) * 128;

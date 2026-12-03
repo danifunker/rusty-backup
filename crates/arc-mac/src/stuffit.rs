@@ -32,6 +32,15 @@
 //! A method byte's high bit (`0x80`) marks an encrypted fork; `0x20`/`0x21`
 //! (after masking the encryption + folder-contains-encrypted bits) mark the
 //! start/end of a folder. The low nibble is the compression method.
+//!
+//! # Writing
+//!
+//! [`SitWriter`] writes an archive as entries arrive, holding no fork whole. Each entry's
+//! header is reserved, its forks streamed, and the header filled in afterwards; the archive
+//! header (whose file count is the top-level count, as classic StuffIt wrote it) is filled in
+//! by [`SitWriter::finish`]. A folder's children sit between its START_FOLDER (0x20) and
+//! END_FOLDER (0x21) markers. With [`WriteMethod::Rle`] a fork is read twice, once to measure
+//! its RLE size and once to write it, and is stored when RLE does not shrink it.
 
 use anyhow::{bail, Context, Result};
 
@@ -638,9 +647,7 @@ pub fn build_archive(files: &[StuffItInput], method: WriteMethod) -> Result<Vec<
 }
 
 /// Build a classic StuffIt (`.sit`) archive in memory from a node tree; [`SitWriter`] writes one
-/// to a file as it goes. Children of a `Folder` node sit between its START_FOLDER (0x20) and
-/// END_FOLDER (0x21) markers, and the header's file count is the top-level count, as classic
-/// StuffIt wrote it.
+/// as it goes, and the module docs say how folders and the header's file count are written.
 pub fn build_archive_tree(tree: &[StuffItInputNode], method: WriteMethod) -> Result<Vec<u8>> {
     let mut w = SitWriter::new(std::io::Cursor::new(Vec::new()), method)?;
     for node in tree {
@@ -679,11 +686,8 @@ fn write_node<W: Write + Seek>(w: &mut SitWriter<W>, node: &StuffItInputNode) ->
     }
 }
 
-/// Writes a classic StuffIt archive to `out` as entries arrive, holding no fork whole (ARC-010).
-///
-/// Each entry's header is reserved, its forks streamed, and the header filled in afterwards;
-/// the archive header is filled in by [`SitWriter::finish`]. With [`WriteMethod::Rle`] a fork is
-/// read twice: once to measure its RLE size, once to write it, stored when RLE does not shrink it.
+/// Writes a classic StuffIt archive to `out` as entries arrive, holding no fork whole (ARC-010);
+/// see "Writing" in the module docs.
 pub struct SitWriter<W: Write + Seek> {
     out: W,
     start: u64,

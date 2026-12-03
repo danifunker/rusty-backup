@@ -364,6 +364,7 @@ pub struct MarWriter<W: Write> {
     out: W,
     depth: usize,
     root: bool,
+    entries: usize,
 }
 
 impl<W: Write> MarWriter<W> {
@@ -373,6 +374,7 @@ impl<W: Write> MarWriter<W> {
             out,
             depth: 0,
             root: root.is_some(),
+            entries: 0,
         };
         if let Some(name) = root {
             w.folder_header(name, 0, 0, 0)?;
@@ -390,6 +392,7 @@ impl<W: Write> MarWriter<W> {
     ) -> Result<()> {
         self.folder_header(name, finder_flags, create_date, mod_date)?;
         self.depth += 1;
+        self.entries += 1;
         Ok(())
     }
 
@@ -429,6 +432,7 @@ impl<W: Write> MarWriter<W> {
         put_u16(&mut hdr, 104, meta.finder_flags);
         seal_header(&mut hdr);
         self.out.write_all(&hdr)?;
+        self.entries += 1;
         self.block(&meta.name, data)?;
         self.block(&meta.name, rsrc)?;
         // No comment block (size 0 -> omitted, matching the mar encoder).
@@ -439,6 +443,9 @@ impl<W: Write> MarWriter<W> {
     pub fn finish(mut self) -> Result<W> {
         if self.depth != 0 {
             bail!("MAR: {} folder(s) left open", self.depth);
+        }
+        if self.entries == 0 {
+            bail!("cannot build an empty MAR archive");
         }
         if self.root {
             self.end_marker()?;

@@ -208,7 +208,20 @@ pub struct MacBinaryLayout {
 
 /// The layout of a MacBinary file of `total` bytes from its first bytes, when they are one.
 pub fn layout(bytes: &[u8], total: u64) -> Option<MacBinaryLayout> {
-    let version = is_macbinary_sized(bytes, total)?;
+    is_macbinary_sized(bytes, total)?;
+    layout_lenient(bytes, total)
+}
+
+/// The layout as [`parse`] reads it, without [`is_macbinary`]'s detection heuristics: for a file
+/// already known to be MacBinary (a valid header CRC, say), any whose forks fit.
+pub fn layout_lenient(bytes: &[u8], total: u64) -> Option<MacBinaryLayout> {
+    if bytes.len() < 128 || bytes[0] != 0 || bytes[82] != 0 {
+        return None;
+    }
+    if bytes[1] == 0 || bytes[1] > 63 {
+        return None;
+    }
+    let version = version_of(bytes);
     let name_len = bytes[1] as usize;
     let data_len = BigEndian::read_u32(&bytes[83..87]) as u64;
     let rsrc_len = BigEndian::read_u32(&bytes[87..91]) as u64;
