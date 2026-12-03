@@ -248,29 +248,223 @@ impl BackupProgress {
     }
 }
 
-fn log(progress: &Arc<Mutex<BackupProgress>>, level: LogLevel, message: impl Into<String>) {
-    if let Ok(mut p) = progress.lock() {
-        p.log_messages.push_back(LogMessage {
-            level,
-            message: message.into(),
-        });
+/// Write a partition table's JSON sidecar, which restore reads back; `chd_only` tables back up
+/// whole only into a single-file CHD (BKP-018 collapsed eleven copies of this).
+fn export_label_sidecar(
+    folder: &std::path::Path,
+    file: &str,
+    what: &str,
+    table: &impl serde::Serialize,
+    chd_only: bool,
+    single_file_chd_planned: bool,
+    progress: &Arc<Mutex<BackupProgress>>,
+) -> Result<()> {
+    let json = serde_json::to_string_pretty(table)
+        .with_context(|| format!("failed to serialize the {what} to JSON"))?;
+    std::fs::write(folder.join(file), json).with_context(|| format!("failed to write {file}"))?;
+    log(
+        progress,
+        LogLevel::Info,
+        format!("Exported {what} ({file})"),
+    );
+    if chd_only && !single_file_chd_planned {
+        bail!("{}", LABEL_BACKUP_NEEDS_CHD);
+    }
+    Ok(())
+}
+
+/// Stream a defragmented copy of the volume at `offset` in `source`, `target` bytes long, into
+/// `out`; each clone's own warnings go to `log` marked `Warning:`. Backup and CHD staging share it (BKP-017).
+pub(crate) fn stream_defrag_clone(
+    shape: fs::DefragCloneShape,
+    source: std::fs::File,
+    offset: u64,
+    part_size: u64,
+    target: u64,
+    out: &mut impl std::io::Write,
+    log: &mut dyn FnMut(&str),
+) -> Result<fs_mac::hfsplus_defrag::DefragReport> {
+    use fs_mac::hfsplus_defrag::DefragReport;
+    // PFS3, exFAT and NTFS report their own counters; mapped onto the HFS+ report the log prints.
+    let report = |files, dirs, bytes, hardlinks| DefragReport {
+        files_copied: files,
+        dirs_copied: dirs,
+        data_bytes_copied: bytes,
+        rsrc_bytes_copied: 0,
+        xattrs_copied: 0,
+        hardlinks_copied: hardlinks,
+        dir_hardlinks_copied: 0,
+        bytes_emitted: target,
+    };
+    let mut no_progress = |_emitted: u64| {};
+    match shape {
+        fs::DefragCloneShape::Pfs3 => {
+            let mut pfs = fs_amiga::pfs3::Pfs3Filesystem::open(BufReader::new(source), offset)
+                .context("open source PFS3 for defrag-clone")?;
+            let pr = fs_amiga::pfs3_clone::stream_defragmented_pfs3(
+                &mut pfs,
+                target,
+                out,
+                log,
+                &mut no_progress,
+            )
+            .context("stream_defragmented_pfs3")?;
+            for w in &pr.warnings {
+                log(&format!("Warning: PFS3 clone: {w}"));
+            }
+            Ok(report(
+                pr.files_copied,
+                pr.dirs_copied,
+                pr.bytes_copied,
+                pr.hardlinks_copied,
+            ))
+        }
+        fs::DefragCloneShape::Exfat => {
+            let mut ex = fs_pc::exfat::ExfatFilesystem::open(BufReader::new(source), offset)
+                .context("open source exFAT for defrag-clone")?;
+            let pr = fs_pc::exfat_clone::stream_defragmented_exfat(
+                &mut ex,
+                target,
+                out,
+                log,
+                &mut no_progress,
+            )
+            .context("stream_defragmented_exfat")?;
+            for w in &pr.warnings {
+                log(&format!("Warning: exFAT clone: {w}"));
+            }
+            Ok(report(pr.files_copied, pr.dirs_copied, pr.bytes_copied, 0))
+        }
+        fs::DefragCloneShape::Ntfs => {
+            let mut nt = fs_pc::ntfs::NtfsFilesystem::open(BufReader::new(source), offset)
+                .context("open source NTFS for defrag-clone")?;
+            let pr = fs_pc::ntfs_clone::stream_defragmented_ntfs(
+                &mut nt,
+                target,
+                out,
+                log,
+                &mut no_progress,
+            )
+            .context("stream_defragmented_ntfs")?;
+            for w in &pr.warnings {
+                log(&format!("Warning: NTFS clone: {w}"));
+            }
+            Ok(report(pr.files_copied, pr.dirs_copied, pr.bytes_copied, 0))
+        }
+        fs::DefragCloneShape::Flat => {
+            let mut hfs = fs_mac::hfsplus::HfsPlusFilesystem::open(BufReader::new(source), offset)
+                .context("open source HFS+ for defrag-clone")?;
+            fs_mac::hfsplus_defrag::stream_defragmented_hfsplus(&mut hfs, target, out, None)
+                .context("stream_defragmented_hfsplus")
+        }
+        fs::DefragCloneShape::Wrapped => {
+            // Positioned reads, so producers of other partitions sharing the descriptor can't race it.
+            let info = fs_mac::hfsplus_wrapper_clone::detect_wrapped_hfsplus_at(
+                &source, offset, part_size,
+            )
+            .ok_or_else(|| anyhow::anyhow!("wrapped HFS+ detection failed at backup time"))?;
+            // The target is the partition; the inner volume is what remains past the wrapper.
+            let outer_overhead = (info.al_block_start_sector as u64) * 512
+                + (info.embed_start_block as u64) * (info.al_block_size as u64)
+                + 1024;
+            let inner_target = target.saturating_sub(outer_overhead);
+            let plan = fs_mac::hfsplus_wrapper_clone::plan_wrapped_clone(&info, inner_target)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if plan.new_partition_size != target {
+                bail!(
+                    "wrapped HFS+: planned size {} disagrees with target {target} (al_block_size={}, \
+                     al_block_start_sector={}, embed_start_block={}, embed_block_count={}, inner_size={})",
+                    plan.new_partition_size,
+                    info.al_block_size,
+                    info.al_block_start_sector,
+                    info.embed_start_block,
+                    info.embed_block_count,
+                    info.inner_size,
+                );
+            }
+            let mut br = BufReader::new(source);
+            fs_mac::hfsplus_wrapper_clone::stream_wrapped_defragmented_hfsplus(
+                &mut br, &plan, out, None,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))
+        }
     }
 }
 
-pub(super) fn set_operation(progress: &Arc<Mutex<BackupProgress>>, op: impl Into<String>) {
-    if let Ok(mut p) = progress.lock() {
-        p.operation = op.into();
+/// What the backup and restore workers report through; one set of helpers serves both (BKP-021).
+pub(crate) trait WorkProgress {
+    fn push_log(&mut self, level: LogLevel, message: String);
+    fn cancel_requested(&self) -> bool;
+    fn set_operation_label(&mut self, op: String);
+    fn set_bytes(&mut self, current: u64, total: u64);
+}
+
+impl WorkProgress for BackupProgress {
+    fn push_log(&mut self, level: LogLevel, message: String) {
+        self.log_messages.push_back(LogMessage { level, message });
+    }
+    fn cancel_requested(&self) -> bool {
+        self.cancel_requested
+    }
+    fn set_operation_label(&mut self, op: String) {
+        self.operation = op;
+    }
+    fn set_bytes(&mut self, current: u64, total: u64) {
+        self.current_bytes = current;
+        self.total_bytes = total;
     }
 }
 
-fn is_cancelled(progress: &Arc<Mutex<BackupProgress>>) -> bool {
-    progress.lock().map(|p| p.cancel_requested).unwrap_or(false)
+pub(crate) fn log<P: WorkProgress>(
+    progress: &Arc<Mutex<P>>,
+    level: LogLevel,
+    message: impl Into<String>,
+) {
+    if let Ok(mut p) = progress.lock() {
+        p.push_log(level, message.into());
+    }
 }
 
-fn set_progress_bytes(progress: &Arc<Mutex<BackupProgress>>, current: u64, total: u64) {
+/// The level a callback's plain-text line carries (the engine marks warnings `Warning:`, BKP-016),
+/// and the line without that tag, which the log shows as the level instead.
+pub(crate) fn level_of(message: &str) -> (LogLevel, &str) {
+    for (tag, level) in [("Warning:", LogLevel::Warning), ("Error:", LogLevel::Error)] {
+        if let Some(rest) = message.strip_prefix(tag) {
+            return (level, rest.trim_start());
+        }
+    }
+    (LogLevel::Info, message)
+}
+
+/// A `Send` sink for engine callbacks that queues each line at the level it is marked with.
+fn log_sink(progress: &Arc<Mutex<BackupProgress>>) -> impl Fn(&str) + Send + Sync + 'static {
+    let progress = Arc::clone(progress);
+    move |msg: &str| {
+        let (level, text) = level_of(msg);
+        log(&progress, level, text)
+    }
+}
+
+pub(crate) fn set_operation<P: WorkProgress>(progress: &Arc<Mutex<P>>, op: impl Into<String>) {
     if let Ok(mut p) = progress.lock() {
-        p.current_bytes = current;
-        p.total_bytes = total;
+        p.set_operation_label(op.into());
+    }
+}
+
+pub(crate) fn is_cancelled<P: WorkProgress>(progress: &Arc<Mutex<P>>) -> bool {
+    progress
+        .lock()
+        .map(|p| p.cancel_requested())
+        .unwrap_or(false)
+}
+
+pub(crate) fn set_progress_bytes<P: WorkProgress>(
+    progress: &Arc<Mutex<P>>,
+    current: u64,
+    total: u64,
+) {
+    if let Ok(mut p) = progress.lock() {
+        p.set_bytes(current, total);
     }
 }
 
@@ -1215,98 +1409,81 @@ fn run_backup_inner(
             }
         }
         PartitionTable::Rdb(rdb) => {
-            let json =
-                serde_json::to_string_pretty(rdb).context("failed to serialize RDB to JSON")?;
-            std::fs::write(backup_folder.join("rdb.json"), json)
-                .context("failed to write rdb.json")?;
-            log(&progress, LogLevel::Info, "Exported RDB (rdb.json)");
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            export_label_sidecar(
+                &backup_folder,
+                "rdb.json",
+                "RDB",
+                rdb,
+                true,
+                single_file_chd_planned,
+                &progress,
+            )?;
         }
         PartitionTable::Sgi(vh) => {
-            let json = serde_json::to_string_pretty(vh)
-                .context("failed to serialize SGI volume header to JSON")?;
-            std::fs::write(backup_folder.join("sgi.json"), json)
-                .context("failed to write sgi.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "sgi.json",
+                "SGI volume header",
+                vh,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported SGI volume header (sgi.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::Sun(label) => {
-            let json = serde_json::to_string_pretty(label)
-                .context("failed to serialize Sun disk label to JSON")?;
-            std::fs::write(backup_folder.join("sun.json"), json)
-                .context("failed to write sun.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "sun.json",
+                "Sun disk label",
+                label,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported Sun disk label (sun.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::AixLvm(lvm) => {
-            let json = serde_json::to_string_pretty(lvm)
-                .context("failed to serialize AIX LVM layout to JSON")?;
-            std::fs::write(backup_folder.join("aix_lvm.json"), json)
-                .context("failed to write aix_lvm.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "aix_lvm.json",
+                "AIX LVM layout",
+                lvm,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported AIX LVM layout (aix_lvm.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::HpuxLvm(lvm) => {
-            let json = serde_json::to_string_pretty(lvm)
-                .context("failed to serialize HP-UX LVM layout to JSON")?;
-            std::fs::write(backup_folder.join("hpux_lvm.json"), json)
-                .context("failed to write hpux_lvm.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "hpux_lvm.json",
+                "HP-UX LVM layout",
+                lvm,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported HP-UX LVM layout (hpux_lvm.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::Bsd(label) => {
-            let json = serde_json::to_string_pretty(label)
-                .context("failed to serialize BSD disk label to JSON")?;
-            std::fs::write(backup_folder.join("bsd.json"), json)
-                .context("failed to write bsd.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "bsd.json",
+                "BSD disk label",
+                label,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported BSD disk label (bsd.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::Next(label) => {
-            let json = serde_json::to_string_pretty(label)
-                .context("failed to serialize NeXT disk label to JSON")?;
-            std::fs::write(backup_folder.join("next.json"), json)
-                .context("failed to write next.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "next.json",
+                "NeXT disk label",
+                label,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported NeXT disk label (next.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::SolarisX86 { .. } => {
             // Unreachable: the table was rewritten to its host MBR far above,
@@ -1315,54 +1492,49 @@ fn run_backup_inner(
             bail!("internal: a Solaris x86 table reached the sidecar match unrewritten");
         }
         PartitionTable::SgiDkLabel(label) => {
-            let json = serde_json::to_string_pretty(label)
-                .context("failed to serialize SGI disk label to JSON")?;
-            std::fs::write(backup_folder.join("sgi_dklabel.json"), json)
-                .context("failed to write sgi_dklabel.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "sgi_dklabel.json",
+                "SGI disk label",
+                label,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported SGI disk label (sgi_dklabel.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::ApmTs(map) => {
-            let json = serde_json::to_string_pretty(map)
-                .context("failed to serialize the TS partition map to JSON")?;
-            std::fs::write(backup_folder.join("apm_ts.json"), json)
-                .context("failed to write apm_ts.json")?;
-            log(
+            export_label_sidecar(
+                &backup_folder,
+                "apm_ts.json",
+                "old Apple TS partition map",
+                map,
+                true,
+                single_file_chd_planned,
                 &progress,
-                LogLevel::Info,
-                "Exported old Apple TS partition map (apm_ts.json)",
-            );
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            )?;
         }
         PartitionTable::Ahdi(table) => {
-            let json = serde_json::to_string_pretty(table)
-                .context("failed to serialize AHDI table to JSON")?;
-            std::fs::write(backup_folder.join("ahdi.json"), json)
-                .context("failed to write ahdi.json")?;
-            log(&progress, LogLevel::Info, "Exported AHDI (ahdi.json)");
-            if !single_file_chd_planned {
-                bail!("{}", LABEL_BACKUP_NEEDS_CHD);
-            }
+            export_label_sidecar(
+                &backup_folder,
+                "ahdi.json",
+                "AHDI",
+                table,
+                true,
+                single_file_chd_planned,
+                &progress,
+            )?;
         }
         PartitionTable::X68k { table, .. } => {
-            // Mirror the AHDI sidecar shape: emit x68k.json so restore
-            // knows the X68k SASI slots, disk-size field, and partition
-            // start/length. Per-partition Human68k (FAT-derived) backup
-            // rides the standard layout-preserving path through the
-            // existing FAT pipeline.
-            let json = serde_json::to_string_pretty(table)
-                .context("failed to serialize X68k table to JSON")?;
-            std::fs::write(backup_folder.join("x68k.json"), json)
-                .context("failed to write x68k.json")?;
-            log(&progress, LogLevel::Info, "Exported X68k (x68k.json)");
+            // Human68k volumes back up per partition through the FAT path, so no CHD is needed.
+            export_label_sidecar(
+                &backup_folder,
+                "x68k.json",
+                "X68k",
+                table,
+                false,
+                single_file_chd_planned,
+                &progress,
+            )?;
         }
         PartitionTable::None { fs_hint, .. } => {
             log(
@@ -1834,13 +2006,7 @@ fn run_backup_inner(
                     "Defrag-cloning {} into {} ({})",
                     part_label,
                     disk_core::display::format_size(target_size),
-                    match shape {
-                        fs::DefragCloneShape::Flat => "flat HFS+",
-                        fs::DefragCloneShape::Wrapped => "wrapped HFS+",
-                        fs::DefragCloneShape::Pfs3 => "PFS3 (Amiga)",
-                        fs::DefragCloneShape::Exfat => "exFAT",
-                        fs::DefragCloneShape::Ntfs => "NTFS",
-                    },
+                    shape.label(),
                 ),
             );
             let part_offset = part.byte_offset();
@@ -1856,165 +2022,19 @@ fn run_backup_inner(
             let progress_log_prod = Arc::clone(&progress);
             let producer =
                 std::thread::spawn(move || -> Result<fs_mac::hfsplus_defrag::DefragReport> {
-                    let report = match shape {
-                        fs::DefragCloneShape::Pfs3 => {
-                            let br = BufReader::new(producer_clone);
-                            let mut pfs = fs_amiga::pfs3::Pfs3Filesystem::open(br, part_offset)
-                                .context("open source PFS3 for defrag-clone")?;
-                            let progress_log_inner = Arc::clone(&progress_log_prod);
-                            let mut clone_log = |s: &str| {
-                                log(&progress_log_inner, LogLevel::Info, s.to_string());
-                            };
-                            let mut clone_progress = |_emitted: u64| {};
-                            let pr = fs_amiga::pfs3_clone::stream_defragmented_pfs3(
-                                &mut pfs,
-                                target_size,
-                                &mut writer,
-                                &mut clone_log,
-                                &mut clone_progress,
-                            )
-                            .context("stream_defragmented_pfs3")?;
-                            // Forward PFS3 warnings (skipped hardlinks,
-                            // deldir contents, etc) into the GUI log.
-                            for w in &pr.warnings {
-                                log(
-                                    &progress_log_prod,
-                                    LogLevel::Warning,
-                                    format!("PFS3 clone: {w}"),
-                                );
-                            }
-                            // Map PFS3 counters onto DefragReport so
-                            // the existing log line below renders.
-                            fs_mac::hfsplus_defrag::DefragReport {
-                                files_copied: pr.files_copied,
-                                dirs_copied: pr.dirs_copied,
-                                data_bytes_copied: pr.bytes_copied,
-                                rsrc_bytes_copied: 0,
-                                xattrs_copied: 0,
-                                hardlinks_copied: pr.hardlinks_copied,
-                                dir_hardlinks_copied: 0,
-                                bytes_emitted: target_size,
-                            }
-                        }
-                        fs::DefragCloneShape::Exfat => {
-                            let br = BufReader::new(producer_clone);
-                            let mut ex = fs_pc::exfat::ExfatFilesystem::open(br, part_offset)
-                                .context("open source exFAT for defrag-clone")?;
-                            let progress_log_inner = Arc::clone(&progress_log_prod);
-                            let mut clone_log = |s: &str| {
-                                log(&progress_log_inner, LogLevel::Info, s.to_string());
-                            };
-                            let mut clone_progress = |_emitted: u64| {};
-                            let pr = fs_pc::exfat_clone::stream_defragmented_exfat(
-                                &mut ex,
-                                target_size,
-                                &mut writer,
-                                &mut clone_log,
-                                &mut clone_progress,
-                            )
-                            .context("stream_defragmented_exfat")?;
-                            for w in &pr.warnings {
-                                log(
-                                    &progress_log_prod,
-                                    LogLevel::Warning,
-                                    format!("exFAT clone: {w}"),
-                                );
-                            }
-                            // Map exFAT counters onto DefragReport so the
-                            // existing emit log line below renders.
-                            fs_mac::hfsplus_defrag::DefragReport {
-                                files_copied: pr.files_copied,
-                                dirs_copied: pr.dirs_copied,
-                                data_bytes_copied: pr.bytes_copied,
-                                rsrc_bytes_copied: 0,
-                                xattrs_copied: 0,
-                                hardlinks_copied: 0,
-                                dir_hardlinks_copied: 0,
-                                bytes_emitted: target_size,
-                            }
-                        }
-                        fs::DefragCloneShape::Ntfs => {
-                            let br = BufReader::new(producer_clone);
-                            let mut nt = fs_pc::ntfs::NtfsFilesystem::open(br, part_offset)
-                                .context("open source NTFS for defrag-clone")?;
-                            let progress_log_inner = Arc::clone(&progress_log_prod);
-                            let mut clone_log = |s: &str| {
-                                log(&progress_log_inner, LogLevel::Info, s.to_string());
-                            };
-                            let mut clone_progress = |_emitted: u64| {};
-                            let pr = fs_pc::ntfs_clone::stream_defragmented_ntfs(
-                                &mut nt,
-                                target_size,
-                                &mut writer,
-                                &mut clone_log,
-                                &mut clone_progress,
-                            )
-                            .context("stream_defragmented_ntfs")?;
-                            for w in &pr.warnings {
-                                log(
-                                    &progress_log_prod,
-                                    LogLevel::Warning,
-                                    format!("NTFS clone: {w}"),
-                                );
-                            }
-                            fs_mac::hfsplus_defrag::DefragReport {
-                                files_copied: pr.files_copied,
-                                dirs_copied: pr.dirs_copied,
-                                data_bytes_copied: pr.bytes_copied,
-                                rsrc_bytes_copied: 0,
-                                xattrs_copied: 0,
-                                hardlinks_copied: 0,
-                                dir_hardlinks_copied: 0,
-                                bytes_emitted: target_size,
-                            }
-                        }
-                        fs::DefragCloneShape::Flat => {
-                            let br = BufReader::new(producer_clone);
-                            let mut hfs = fs_mac::hfsplus::HfsPlusFilesystem::open(br, part_offset)
-                                .context("open source HFS+ for defrag-clone")?;
-                            fs_mac::hfsplus_defrag::stream_defragmented_hfsplus(
-                                &mut hfs,
-                                target_size,
-                                &mut writer,
-                                None,
-                            )
-                            .context("stream_defragmented_hfsplus")?
-                        }
-                        fs::DefragCloneShape::Wrapped => {
-                            // Positioned-read MDB detection — avoids the
-                            // shared-fd-offset race when producer threads
-                            // run concurrently across partitions.
-                            let info = fs_mac::hfsplus_wrapper_clone::detect_wrapped_hfsplus_at(
-                                &producer_clone,
-                                part_offset,
-                                part_size,
-                            )
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("wrapped HFS+ detection failed at backup time")
-                            })?;
-                            let mut br = BufReader::new(producer_clone);
-                            // The clone target is a partition-level size;
-                            // back-derive the inner target by stripping the
-                            // wrapper overhead (alloc-block start + pre-embed
-                            // wrapper alloc blocks + 1024 alt-MDB tail).
-                            let outer_overhead = (info.al_block_start_sector as u64) * 512
-                                + (info.embed_start_block as u64) * (info.al_block_size as u64)
-                                + 1024;
-                            let inner_target = target_size.saturating_sub(outer_overhead);
-                            let plan = fs_mac::hfsplus_wrapper_clone::plan_wrapped_clone(
-                                &info,
-                                inner_target,
-                            )
-                            .map_err(|e| anyhow::anyhow!("{e}"))?;
-                            fs_mac::hfsplus_wrapper_clone::stream_wrapped_defragmented_hfsplus(
-                                &mut br,
-                                &plan,
-                                &mut writer,
-                                None,
-                            )
-                            .map_err(|e| anyhow::anyhow!("{e}"))?
-                        }
+                    let mut clone_log = |s: &str| {
+                        let (level, text) = level_of(s);
+                        log(&progress_log_prod, level, text)
                     };
+                    let report = stream_defrag_clone(
+                        shape,
+                        producer_clone,
+                        part_offset,
+                        part_size,
+                        target_size,
+                        &mut writer,
+                        &mut clone_log,
+                    )?;
                     log(
                         &progress_log_prod,
                         LogLevel::Info,
@@ -2510,7 +2530,6 @@ fn run_single_file_chd_path(
 
     let progress_for_cb = progress.clone();
     let progress_for_cancel = progress.clone();
-    let progress_for_log = progress.clone();
     let progress_for_checksum = progress.clone();
     let mut progress_cb = move |n: u64| {
         if let Ok(mut p) = progress_for_cb.lock() {
@@ -2523,14 +2542,8 @@ fn run_single_file_chd_path(
             .map(|p| p.cancel_requested)
             .unwrap_or(false)
     };
-    let mut log_cb = move |s: &str| {
-        if let Ok(mut p) = progress_for_log.lock() {
-            p.log_messages.push_back(LogMessage {
-                level: LogLevel::Info,
-                message: s.to_string(),
-            });
-        }
-    };
+    let log_line = log_sink(progress);
+    let mut log_cb = move |s: &str| log_line(s);
     // Post-write checksum phase: swap the progress bar over to the
     // hashing total so the GUI doesn't sit at "100% / 100%" while we
     // re-read the CHD. The first invocation (current=0, total=N) flips
@@ -2554,15 +2567,7 @@ fn run_single_file_chd_path(
     // `single_file_chd::run_via_staging` returns. The sink closure owns
     // its own `Arc<Mutex<BackupProgress>>` clone so it stays 'static +
     // Send (a requirement for the thread-local Box-erased fn type).
-    let progress_for_sink = progress.clone();
-    fs_mac::hfsplus_defrag::set_progress_sink(Some(Box::new(move |msg: &str| {
-        if let Ok(mut p) = progress_for_sink.lock() {
-            p.log_messages.push_back(LogMessage {
-                level: LogLevel::Info,
-                message: msg.to_string(),
-            });
-        }
-    })));
+    fs_mac::hfsplus_defrag::set_progress_sink(Some(Box::new(log_sink(progress))));
 
     // Route to the new two-phase staging path when its gates accept the
     // current inputs (MBR/GPT, no HFS+ clone targets, no FS-level
@@ -2585,16 +2590,8 @@ fn run_single_file_chd_path(
     // install it as its own thread-local sink, so catalog-walk
     // progress reaches the GUI log even though the work runs on a
     // worker thread.
-    let progress_for_defrag = progress.clone();
     let defrag_log_sink: std::sync::Arc<dyn Fn(&str) + Send + Sync> =
-        std::sync::Arc::new(move |msg: &str| {
-            if let Ok(mut p) = progress_for_defrag.lock() {
-                p.log_messages.push_back(LogMessage {
-                    level: LogLevel::Info,
-                    message: msg.to_string(),
-                });
-            }
-        });
+        std::sync::Arc::new(log_sink(progress));
     let result = single_file_chd::run_via_staging(
         inputs,
         &mut progress_cb,
@@ -2878,5 +2875,19 @@ mod pipe_tests {
         fn assert_send<T: Send>() {}
         assert_send::<ChannelPipeWriter>();
         assert_send::<ChannelPipeReader>();
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::{level_of, LogLevel};
+
+    #[test]
+    fn a_warning_line_keeps_its_level_in_the_log() {
+        let (level, text) = level_of("Warning: PFS3 clone: x");
+        assert!(matches!(level, LogLevel::Warning));
+        assert_eq!(text, "PFS3 clone: x");
+        assert!(matches!(level_of("Error: no").0, LogLevel::Error));
+        assert_eq!(level_of("Staging partition-1").1, "Staging partition-1");
     }
 }

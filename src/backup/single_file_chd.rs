@@ -1683,13 +1683,7 @@ fn stage_partitions_to_zst(
                     plan.index,
                 );
             }
-            let shape_label = match shape {
-                fs::DefragCloneShape::Flat => "flat HFS+",
-                fs::DefragCloneShape::Wrapped => "wrapped HFS+",
-                fs::DefragCloneShape::Pfs3 => "PFS3 (Amiga)",
-                fs::DefragCloneShape::Exfat => "exFAT",
-                fs::DefragCloneShape::Ntfs => "NTFS",
-            };
+            let shape_label = shape.label();
             phase_cb(&format!(
                 "Staging partition-{} ({} of {}): analyzing {} catalog (may take minutes)...",
                 plan.index, stage_idx, staged_count, shape_label,
@@ -1704,7 +1698,6 @@ fn stage_partitions_to_zst(
 
             let part_offset = part.start_lba * 512;
             let part_size = part.size_bytes;
-            let plan_index: usize = plan.index;
             let producer_clone = inputs
                 .source_file
                 .try_clone()
@@ -1735,170 +1728,20 @@ fn stage_partitions_to_zst(
                             move |msg: &str| sink_for_install(msg),
                         )));
                     }
-                    match shape {
-                        fs::DefragCloneShape::Pfs3 => {
-                            let br = std::io::BufReader::new(producer_clone);
-                            let mut pfs = fs_amiga::pfs3::Pfs3Filesystem::open(br, part_offset)
-                                .context("open source PFS3 for defrag-clone")?;
-                            let sink_for_log = sink_for_clone.clone();
-                            let mut clone_log = |s: &str| {
-                                if let Some(sink) = &sink_for_log {
-                                    sink(s);
-                                }
-                            };
-                            let mut clone_progress = |_emitted: u64| {};
-                            let pr = fs_amiga::pfs3_clone::stream_defragmented_pfs3(
-                                &mut pfs,
-                                target_len,
-                                &mut writer,
-                                &mut clone_log,
-                                &mut clone_progress,
-                            )
-                            .context("stream_defragmented_pfs3")?;
-                            for w in &pr.warnings {
-                                clone_log(&format!("Warning: PFS3 clone: {w}"));
-                            }
-                            Ok(fs_mac::hfsplus_defrag::DefragReport {
-                                files_copied: pr.files_copied,
-                                dirs_copied: pr.dirs_copied,
-                                data_bytes_copied: pr.bytes_copied,
-                                rsrc_bytes_copied: 0,
-                                xattrs_copied: 0,
-                                hardlinks_copied: pr.hardlinks_copied,
-                                dir_hardlinks_copied: 0,
-                                bytes_emitted: target_len,
-                            })
+                    let mut clone_log = |s: &str| {
+                        if let Some(sink) = &sink_for_clone {
+                            sink(s);
                         }
-                        fs::DefragCloneShape::Exfat => {
-                            let br = std::io::BufReader::new(producer_clone);
-                            let mut ex = fs_pc::exfat::ExfatFilesystem::open(br, part_offset)
-                                .context("open source exFAT for defrag-clone")?;
-                            let sink_for_log = sink_for_clone.clone();
-                            let mut clone_log = |s: &str| {
-                                if let Some(sink) = &sink_for_log {
-                                    sink(s);
-                                }
-                            };
-                            let mut clone_progress = |_emitted: u64| {};
-                            let pr = fs_pc::exfat_clone::stream_defragmented_exfat(
-                                &mut ex,
-                                target_len,
-                                &mut writer,
-                                &mut clone_log,
-                                &mut clone_progress,
-                            )
-                            .context("stream_defragmented_exfat")?;
-                            for w in &pr.warnings {
-                                clone_log(&format!("Warning: exFAT clone: {w}"));
-                            }
-                            Ok(fs_mac::hfsplus_defrag::DefragReport {
-                                files_copied: pr.files_copied,
-                                dirs_copied: pr.dirs_copied,
-                                data_bytes_copied: pr.bytes_copied,
-                                rsrc_bytes_copied: 0,
-                                xattrs_copied: 0,
-                                hardlinks_copied: 0,
-                                dir_hardlinks_copied: 0,
-                                bytes_emitted: target_len,
-                            })
-                        }
-                        fs::DefragCloneShape::Ntfs => {
-                            let br = std::io::BufReader::new(producer_clone);
-                            let mut nt = fs_pc::ntfs::NtfsFilesystem::open(br, part_offset)
-                                .context("open source NTFS for defrag-clone")?;
-                            let sink_for_log = sink_for_clone.clone();
-                            let mut clone_log = |s: &str| {
-                                if let Some(sink) = &sink_for_log {
-                                    sink(s);
-                                }
-                            };
-                            let mut clone_progress = |_emitted: u64| {};
-                            let pr = fs_pc::ntfs_clone::stream_defragmented_ntfs(
-                                &mut nt,
-                                target_len,
-                                &mut writer,
-                                &mut clone_log,
-                                &mut clone_progress,
-                            )
-                            .context("stream_defragmented_ntfs")?;
-                            for w in &pr.warnings {
-                                clone_log(&format!("Warning: NTFS clone: {w}"));
-                            }
-                            Ok(fs_mac::hfsplus_defrag::DefragReport {
-                                files_copied: pr.files_copied,
-                                dirs_copied: pr.dirs_copied,
-                                data_bytes_copied: pr.bytes_copied,
-                                rsrc_bytes_copied: 0,
-                                xattrs_copied: 0,
-                                hardlinks_copied: 0,
-                                dir_hardlinks_copied: 0,
-                                bytes_emitted: target_len,
-                            })
-                        }
-                        fs::DefragCloneShape::Flat => {
-                            let br = std::io::BufReader::new(producer_clone);
-                            let mut hfs = fs_mac::hfsplus::HfsPlusFilesystem::open(br, part_offset)
-                                .context("open source HFS+ for defrag-clone")?;
-                            fs_mac::hfsplus_defrag::stream_defragmented_hfsplus(
-                                &mut hfs,
-                                target_len,
-                                &mut writer,
-                                None,
-                            )
-                            .context("stream_defragmented_hfsplus")
-                        }
-                        fs::DefragCloneShape::Wrapped => {
-                            // Detect the wrapper via positioned I/O so the
-                            // shared-fd offset on this thread's dup'd
-                            // source clone can't be clobbered by another
-                            // partition's producer thread mid-detect.
-                            let info = fs_mac::hfsplus_wrapper_clone::detect_wrapped_hfsplus_at(
-                                &producer_clone,
-                                part_offset,
-                                part_size,
-                            )
-                            .ok_or_else(|| {
-                                anyhow!(
-                                    "wrapped HFS+ detection failed for partition-{}",
-                                    plan_index,
-                                )
-                            })?;
-                            let mut br = std::io::BufReader::new(producer_clone);
-                            let outer_overhead = (info.al_block_start_sector as u64) * 512
-                                + (info.embed_start_block as u64) * (info.al_block_size as u64)
-                                + 1024;
-                            let inner_target = target_len.saturating_sub(outer_overhead);
-                            let cplan = fs_mac::hfsplus_wrapper_clone::plan_wrapped_clone(
-                                &info,
-                                inner_target,
-                            )
-                            .map_err(|e| anyhow!("{e}"))?;
-                            if cplan.new_partition_size != target_len {
-                                anyhow::bail!(
-                                    "wrapped HFS+ partition-{}: planned size {} \
-                                     disagrees with target {} \
-                                     (info: al_block_size={}, al_block_start_sector={}, \
-                                     embed_start_block={}, embed_block_count={}, \
-                                     inner_size={})",
-                                    plan_index,
-                                    cplan.new_partition_size,
-                                    target_len,
-                                    info.al_block_size,
-                                    info.al_block_start_sector,
-                                    info.embed_start_block,
-                                    info.embed_block_count,
-                                    info.inner_size,
-                                );
-                            }
-                            fs_mac::hfsplus_wrapper_clone::stream_wrapped_defragmented_hfsplus(
-                                &mut br,
-                                &cplan,
-                                &mut writer,
-                                None,
-                            )
-                            .map_err(|e| anyhow!("{e}"))
-                        }
-                    }
+                    };
+                    super::stream_defrag_clone(
+                        shape,
+                        producer_clone,
+                        part_offset,
+                        part_size,
+                        target_len,
+                        &mut writer,
+                        &mut clone_log,
+                    )
                 });
 
             // Once the producer starts emitting bytes, swap the phase

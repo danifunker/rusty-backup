@@ -28,7 +28,7 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::backup::LogLevel;
 use crate::remote::RemoteConnection;
-use crate::restore::{run_restore, LogMessage, RestoreConfig, RestoreProgress};
+use crate::restore::{run_restore, RestoreConfig, RestoreProgress};
 
 /// Bytes per `WriteBlock` frame when pushing the staging image. Kept under the
 /// daemon's `MAX_RANGE_WRITE` cap.
@@ -220,31 +220,7 @@ fn close_block(conn: &Arc<Mutex<RemoteConnection>>, handle: u64) -> Result<()> {
     lock(conn)?.close_block(handle)
 }
 
-fn log(progress: &Arc<Mutex<RestoreProgress>>, level: LogLevel, message: impl Into<String>) {
-    if let Ok(mut p) = progress.lock() {
-        p.log_messages.push_back(LogMessage {
-            level,
-            message: message.into(),
-        });
-    }
-}
-
-fn set_operation(progress: &Arc<Mutex<RestoreProgress>>, op: impl Into<String>) {
-    if let Ok(mut p) = progress.lock() {
-        p.operation = op.into();
-    }
-}
-
-fn set_progress_bytes(progress: &Arc<Mutex<RestoreProgress>>, current: u64, total: u64) {
-    if let Ok(mut p) = progress.lock() {
-        p.current_bytes = current;
-        p.total_bytes = total;
-    }
-}
-
-fn is_cancelled(progress: &Arc<Mutex<RestoreProgress>>) -> bool {
-    progress.lock().map(|p| p.cancel_requested).unwrap_or(false)
-}
+use crate::backup::{is_cancelled, log, set_operation, set_progress_bytes};
 
 #[cfg(test)]
 mod tests {
