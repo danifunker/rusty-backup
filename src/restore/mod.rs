@@ -4,7 +4,7 @@ pub mod superfloppy_wrap;
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
@@ -13,17 +13,15 @@ use crate::backup::metadata::BackupMetadata;
 use crate::backup::LogLevel;
 use crate::fs::patch_hidden_sectors_for;
 use crate::fs::{
-    resize_btrfs_in_place, resize_exfat_in_place, resize_ext_in_place, resize_fat_in_place,
-    resize_hfs_in_place, resize_hfsplus_in_place, resize_ntfs_in_place, resize_prodos_in_place,
-    set_fat_clean_flags, validate_btrfs_integrity, validate_exfat_integrity,
-    validate_ext_integrity, validate_fat_integrity, validate_hfs_integrity,
-    validate_hfsplus_integrity, validate_ntfs_integrity, validate_prodos_integrity,
+    resize_exfat_in_place, resize_fat_in_place, resize_ntfs_in_place, set_fat_clean_flags,
+    validate_btrfs_integrity, validate_exfat_integrity, validate_ext_integrity,
+    validate_fat_integrity, validate_hfs_integrity, validate_hfsplus_integrity,
+    validate_ntfs_integrity, validate_prodos_integrity,
 };
 use crate::os::SectorAlignedWriter;
 use crate::rbformats::reconstruct_disk_from_backup;
 use dsk_clonezilla::metadata::ClonezillaImage;
 use dsk_clonezilla::partclone::open_partclone_reader;
-use fs_pc::human68k::resize_human68k_in_place;
 use fs_pc::ntfs::ensure_backup_boot_sector;
 use part_tables::apm::Apm;
 use part_tables::gpt::Gpt;
@@ -185,6 +183,41 @@ fn set_progress_bytes(progress: &Arc<Mutex<RestoreProgress>>, current: u64, tota
         p.current_bytes = current;
         p.total_bytes = total;
     }
+}
+
+/// Open the restore target for writing: a device through the OS (unmounted and claimed), an
+/// image file created read+write (the fixups read boot sectors back), truncated, then `presize`d.
+fn open_restore_target(
+    path: &Path,
+    is_device: bool,
+    presize: Option<u64>,
+    progress: &Arc<Mutex<RestoreProgress>>,
+) -> Result<crate::os::DeviceWriteHandle> {
+    if is_device {
+        log(
+            progress,
+            LogLevel::Info,
+            format!("Opening device {} for writing...", path.display()),
+        );
+        return crate::os::open_target_for_writing(path)
+            .with_context(|| format!("cannot open {} for writing", path.display()));
+    }
+    log(
+        progress,
+        LogLevel::Info,
+        format!("Creating image file {}...", path.display()),
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .with_context(|| format!("failed to create {}", path.display()))?;
+    if let Some(len) = presize {
+        file.set_len(len).context("failed to size target image")?;
+    }
+    Ok(crate::os::DeviceWriteHandle::from_file(file))
 }
 
 /// Smallest size a partition may be restored to: the number of bytes that
@@ -1097,36 +1130,12 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
 
     // Step 6: Open target
     set_operation(&progress, "Opening target...");
-    let device_handle = if config.target_is_device {
-        log(
-            &progress,
-            LogLevel::Info,
-            format!(
-                "Opening device {} for writing...",
-                config.target_path.display()
-            ),
-        );
-        crate::os::open_target_for_writing(&config.target_path)
-            .with_context(|| format!("cannot open {} for writing", config.target_path.display()))?
-    } else {
-        log(
-            &progress,
-            LogLevel::Info,
-            format!("Creating image file {}...", config.target_path.display()),
-        );
-        // Open R+W (not write-only via File::create), since
-        // `reconstruct_disk_from_backup` later calls `patch_hidden_sectors_for`
-        // which needs to read the boot sector to detect FAT/NTFS/exFAT
-        // signatures. On Unix a write-only handle returns EBADF on read.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&config.target_path)
-            .with_context(|| format!("failed to create {}", config.target_path.display()))?;
-        crate::os::DeviceWriteHandle::from_file(file)
-    };
+    let device_handle = open_restore_target(
+        &config.target_path,
+        config.target_is_device,
+        None,
+        &progress,
+    )?;
 
     // Extract the file for I/O. On Windows, device_handle's remaining fields
     // hold volume locks that keep volumes dismounted until this function returns.
@@ -1303,74 +1312,20 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
                 );
             }
 
-            match fs_type {
-                PartitionFsType::Ntfs if needs_resize => {
-                    let new_sectors =
-                        crate::fs::native_sectors(inner_file, part_offset, export_size)?.1;
-                    resize_ntfs_in_place(inner_file, part_offset, new_sectors, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                    ensure_backup_boot_sector(inner_file, part_offset, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                }
-                PartitionFsType::Exfat if needs_resize => {
-                    let new_sectors =
-                        crate::fs::native_sectors(inner_file, part_offset, export_size)?.2;
-                    let mut info = |msg: &str| log(&progress, LogLevel::Info, msg);
-                    resize_exfat_in_place(inner_file, part_offset, new_sectors, &mut info)?;
-                    crate::fs::grow_exfat_past_its_fat(
-                        inner_file,
-                        part_offset,
-                        export_size,
-                        &mut info,
-                    )?;
-                }
-                // HFS and HFS+ are matched without a needs_resize guard: resize handles
-                // both shrink/grow and the same-size case, always writing the alternate VH.
-                PartitionFsType::Hfs => {
-                    resize_hfs_in_place(inner_file, part_offset, export_size, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                }
-                PartitionFsType::HfsPlus => {
-                    resize_hfsplus_in_place(inner_file, part_offset, export_size, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                }
-                PartitionFsType::Ext if needs_resize => {
-                    resize_ext_in_place(inner_file, part_offset, export_size, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                }
-                PartitionFsType::Btrfs if needs_resize => {
-                    resize_btrfs_in_place(inner_file, part_offset, export_size, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                }
-                PartitionFsType::ProDos if needs_resize => {
-                    resize_prodos_in_place(inner_file, part_offset, export_size, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                }
-                PartitionFsType::Fat | PartitionFsType::Unknown if needs_resize => {
-                    // Human68k SHARP/KG HDD volumes (0x60 BRA.S jump, big-endian
-                    // BPB + FAT) are detected as Unknown here and rejected by
-                    // resize_fat_in_place; route them to the Human68k resizer
-                    // first. Both are no-ops for the other's BPB, so calling
-                    // both in sequence is safe. (Offset is correct for 1024-byte
-                    // SCSI disks, where start_lba*512 lands on the partition;
-                    // 256-byte SASI disks are the documented engine-path gap.)
-                    resize_human68k_in_place(inner_file, part_offset, export_size, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                    let new_sectors =
-                        crate::fs::native_sectors(inner_file, part_offset, export_size)?.0;
-                    resize_fat_in_place(inner_file, part_offset, new_sectors, &mut |msg| {
-                        log(&progress, LogLevel::Info, msg)
-                    })?;
-                }
-                _ => {}
+            // The shared resizer, as export and Clonezilla use (RST-021); it also covers the Amiga,
+            // EFS and QDOS volumes this ladder missed. A same-size HFS call rewrites the alternate VH.
+            let mac = matches!(fs_type, PartitionFsType::Hfs | PartitionFsType::HfsPlus);
+            if needs_resize || mac {
+                let mut info = |msg: &str| log(&progress, LogLevel::Info, msg);
+                crate::fs::resize_filesystem_from(
+                    inner_file,
+                    part_offset,
+                    pm.partition_type_string.as_deref(),
+                    current_fs_bytes,
+                    export_size,
+                    &mut info,
+                )
+                .with_context(|| format!("resizing partition-{}", pm.index))?;
             }
         }
 
@@ -1494,36 +1449,12 @@ fn run_single_file_chd_restore_as_is(
     set_progress_bytes(&progress, 0, logical_size);
 
     set_operation(&progress, "Opening target...");
-    let device_handle = if config.target_is_device {
-        log(
-            &progress,
-            LogLevel::Info,
-            format!(
-                "Opening device {} for writing...",
-                config.target_path.display()
-            ),
-        );
-        crate::os::open_target_for_writing(&config.target_path)
-            .with_context(|| format!("cannot open {} for writing", config.target_path.display()))?
-    } else {
-        log(
-            &progress,
-            LogLevel::Info,
-            format!("Creating image file {}...", config.target_path.display()),
-        );
-        // Open R+W (not write-only via File::create), since
-        // `reconstruct_disk_from_backup` later calls `patch_hidden_sectors_for`
-        // which needs to read the boot sector to detect FAT/NTFS/exFAT
-        // signatures. On Unix a write-only handle returns EBADF on read.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&config.target_path)
-            .with_context(|| format!("failed to create {}", config.target_path.display()))?;
-        crate::os::DeviceWriteHandle::from_file(file)
-    };
+    let device_handle = open_restore_target(
+        &config.target_path,
+        config.target_is_device,
+        None,
+        &progress,
+    )?;
     let target_file = device_handle.file;
     let mut target = SectorAlignedWriter::new(target_file);
 
@@ -1767,26 +1698,13 @@ fn run_single_file_chd_restore_resize(
     };
 
     set_operation(&progress, "Opening target...");
-    let device_handle = if config.target_is_device {
-        crate::os::open_target_for_writing(&config.target_path)
-            .with_context(|| format!("cannot open {} for writing", config.target_path.display()))?
-    } else {
-        // Open read+write+truncate: the FS resize fixups in step 3
-        // read back partition data to inspect VBR/MDB structures, so
-        // a write-only `File::create` would fail with EBADF.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&config.target_path)
-            .with_context(|| format!("failed to create {}", config.target_path.display()))?;
-        // Pre-size the image so seeks past EOF don't surprise the FS
-        // resize routines that read back from the alt-VH region.
-        file.set_len(config.target_size)
-            .context("failed to size target image")?;
-        crate::os::DeviceWriteHandle::from_file(file)
-    };
+    // Pre-sized, so the resizers' reads past the copied data (an alt-VH region) find zeros.
+    let device_handle = open_restore_target(
+        &config.target_path,
+        config.target_is_device,
+        Some(config.target_size),
+        &progress,
+    )?;
     let target_file = device_handle.file;
     let mut target = SectorAlignedWriter::new(target_file);
 
@@ -1906,30 +1824,18 @@ fn run_single_file_chd_restore_resize(
                 .max();
             if let Some(end_lba) = last_end_lba {
                 let new_total_sectors = (end_lba - extended_start) as u32;
-                for i in 0..4 {
-                    let off = 446 + i * 16;
-                    let type_byte = mbr[off + 4];
-                    if type_byte == 0x05 || type_byte == 0x0F || type_byte == 0x85 {
-                        let entry_start = u32::from_le_bytes([
-                            mbr[off + 8],
-                            mbr[off + 9],
-                            mbr[off + 10],
-                            mbr[off + 11],
-                        ]);
-                        if entry_start == extended_start as u32 {
-                            mbr[off + 12..off + 16]
-                                .copy_from_slice(&new_total_sectors.to_le_bytes());
-                            log(
-                                &progress,
-                                LogLevel::Info,
-                                format!(
-                                    "Patched MBR extended container: total_sectors = {}",
-                                    new_total_sectors,
-                                ),
-                            );
-                            break;
-                        }
-                    }
+                if crate::partition::set_extended_total_sectors(
+                    &mut mbr,
+                    extended_start,
+                    new_total_sectors,
+                ) {
+                    log(
+                        &progress,
+                        LogLevel::Info,
+                        format!(
+                            "Patched MBR extended container: total_sectors = {new_total_sectors}"
+                        ),
+                    );
                 }
             }
         }
@@ -2419,13 +2325,7 @@ pub(crate) fn patch_clonezilla_extended_entry(
     let Some(ext) = cz_image.partitions.iter().find(|p| p.is_extended) else {
         return;
     };
-    for i in 0..4 {
-        let off = 446 + i * 16;
-        let entry_start =
-            u32::from_le_bytes([mbr[off + 8], mbr[off + 9], mbr[off + 10], mbr[off + 11]]);
-        if !matches!(mbr[off + 4], 0x05 | 0x0F | 0x85) || entry_start as u64 != ext.start_lba {
-            continue;
-        }
+    if let Some(off) = crate::partition::extended_entry_offset(mbr, ext.start_lba) {
         mbr[off + 8..off + 12].copy_from_slice(&layout.ext_start.to_le_bytes());
         mbr[off + 12..off + 16].copy_from_slice(&layout.ext_sectors.to_le_bytes());
         let (h, s) = (cz_image.heads, cz_image.sectors_per_track);
@@ -2440,7 +2340,6 @@ pub(crate) fn patch_clonezilla_extended_entry(
                 mbr[base + 2] = c as u8;
             }
         }
-        return;
     }
 }
 
@@ -2558,36 +2457,12 @@ fn run_clonezilla_restore(
 
     // Open target
     set_operation(&progress, "Opening target...");
-    let device_handle = if config.target_is_device {
-        log(
-            &progress,
-            LogLevel::Info,
-            format!(
-                "Opening device {} for writing...",
-                config.target_path.display()
-            ),
-        );
-        crate::os::open_target_for_writing(&config.target_path)
-            .with_context(|| format!("cannot open {} for writing", config.target_path.display()))?
-    } else {
-        log(
-            &progress,
-            LogLevel::Info,
-            format!("Creating image file {}...", config.target_path.display()),
-        );
-        // Open R+W (not write-only via File::create), since
-        // `reconstruct_disk_from_backup` later calls `patch_hidden_sectors_for`
-        // which needs to read the boot sector to detect FAT/NTFS/exFAT
-        // signatures. On Unix a write-only handle returns EBADF on read.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&config.target_path)
-            .with_context(|| format!("failed to create {}", config.target_path.display()))?;
-        crate::os::DeviceWriteHandle::from_file(file)
-    };
+    let device_handle = open_restore_target(
+        &config.target_path,
+        config.target_is_device,
+        None,
+        &progress,
+    )?;
 
     let target_file = device_handle.file;
     let mut target = SectorAlignedWriter::new(target_file);

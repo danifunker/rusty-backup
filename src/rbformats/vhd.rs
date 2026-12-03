@@ -625,25 +625,14 @@ pub fn export_whole_disk_vhd(
             if let Some(ref ebr) = ebr_result {
                 let ext_start = ebr.extended_start_lba;
                 let new_total = ebr.new_extended_total_sectors;
-                for i in 0..4 {
-                    let off = 446 + i * 16;
-                    let type_byte = mbr_buf[off + 4];
-                    if type_byte == 0x05 || type_byte == 0x0F || type_byte == 0x85 {
-                        let entry_start = u32::from_le_bytes([
-                            mbr_buf[off + 8],
-                            mbr_buf[off + 9],
-                            mbr_buf[off + 10],
-                            mbr_buf[off + 11],
-                        ]);
-                        if entry_start == ext_start {
-                            mbr_buf[off + 12..off + 16].copy_from_slice(&new_total.to_le_bytes());
-                            log_cb(&format!(
-                                "Patched MBR extended container: total_sectors = {}",
-                                new_total,
-                            ));
-                            break;
-                        }
-                    }
+                if crate::partition::set_extended_total_sectors(
+                    &mut mbr_buf,
+                    ext_start as u64,
+                    new_total,
+                ) {
+                    log_cb(&format!(
+                        "Patched MBR extended container: total_sectors = {new_total}"
+                    ));
                 }
             }
 
