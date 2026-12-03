@@ -21,12 +21,15 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use arc_mac::stuffit::{build_archive_tree, StuffItInput, StuffItInputNode, WriteMethod};
+use arc_mac::data::ArchiveData;
+use arc_mac::stuffit::{SitWriter, WriteMethod};
+use arc_mac::writer::{FileMeta, ForkSource};
 use disk_core::entry::{EntryType, FileEntry};
 use disk_core::filesystem::Filesystem;
 use fs_mac::fork_export::safe_name;
 use fs_mac::resource_fork::{build_appledouble, MacFileDates, ResourceForkMode};
 use fs_tar::tar_export::{export_tar_multi, TarCompression, TarExportOptions};
+use std::io::Seek;
 
 /// One user-selectable export output shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -517,8 +520,8 @@ fn zip_recurse<W: Write + std::io::Seek>(
     Ok(())
 }
 
-/// Build a `.sit` (StuffIt) or `.mar` (MacArchive) from the selection — both use
-/// the same [`StuffItInputNode`] tree, differing only in the container writer.
+/// Build a `.sit` (StuffIt) or `.mar` (MacArchive) from the selection, streaming each file
+/// into the archive as it is read, so no archive or selection is held in memory (ARC-010).
 fn export_mac_archive_file(
     fs: &mut dyn Filesystem,
     entries: &[FileEntry],
@@ -529,53 +532,206 @@ fn export_mac_archive_file(
 ) -> Result<ExportSummary> {
     let mut summary = ExportSummary::default();
     let base = common_parent(entries);
-    let mut nodes: Vec<StuffItInputNode> = Vec::new();
+    let mut nodes: Vec<ExportNode> = Vec::new();
     for e in entries {
-        let produced = sit_nodes(
-            fs,
-            std::slice::from_ref(e),
-            progress,
-            cancelled,
-            &mut summary,
-        )?;
+        let produced = export_nodes(fs, std::slice::from_ref(e), cancelled)?;
         // Rebuild the entry's folders inside the archive, merging into any
         // folder an earlier root already created at the same path.
         let rel = relative_dir(e, &base);
         sit_insert(&mut nodes, &rel, produced);
     }
-    let bytes = if format == ExportFormat::MacArchive {
-        let root = out_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("archive");
-        arc_mac::mar::build_archive(root, &nodes).context("building MacArchive (.mar)")?
-    } else {
-        build_archive_tree(&nodes, WriteMethod::Rle).context("building StuffIt archive")?
+    let mut walk = |sink: &mut dyn MacArchiveSink| {
+        write_nodes(fs, &nodes, sink, progress, cancelled, &mut summary)
     };
-    let bytes = if format == ExportFormat::StuffItHqx {
-        let name = out_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("archive.sit.hqx");
-        let bh = fs_mac::binhex::BinHexFile {
-            name: name.trim_end_matches(".hqx").to_string(),
-            type_code: *b"SITD",
-            creator_code: *b"SIT!",
-            flags: 0,
-            data_fork: bytes,
-            resource_fork: Vec::new(),
-        };
-        fs_mac::binhex::build_binhex(&bh).into_bytes()
-    } else {
-        bytes
+    let create = || {
+        std::fs::File::create(out_path).with_context(|| format!("writing {}", out_path.display()))
     };
-    std::fs::write(out_path, &bytes).with_context(|| format!("writing {}", out_path.display()))?;
+    match format {
+        ExportFormat::MacArchive => {
+            let root = out_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("archive");
+            let root = (nodes.len() > 1).then_some(root);
+            let mut w = arc_mac::mar::MarWriter::new(std::io::BufWriter::new(create()?), root)
+                .context("building MacArchive (.mar)")?;
+            walk(&mut w)?;
+            w.finish().context("building MacArchive (.mar)")?;
+        }
+        ExportFormat::StuffItHqx => {
+            let tmp = tempfile::tempfile().context("creating a temp file for the archive")?;
+            let mut w = SitWriter::new(std::io::BufWriter::new(tmp), WriteMethod::Rle)
+                .context("building StuffIt archive")?;
+            walk(&mut w)?;
+            let mut sit = w
+                .finish()
+                .context("building StuffIt archive")?
+                .into_inner()
+                .map_err(|e| anyhow::anyhow!("writing the archive: {}", e.error()))?;
+            let sit_len = sit.seek(std::io::SeekFrom::End(0))?;
+            sit.rewind()?;
+            let name = out_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("archive.sit.hqx");
+            let mut bh = fs_mac::binhex::BinHexWriter::new(
+                std::io::BufWriter::new(create()?),
+                name.trim_end_matches(".hqx"),
+                *b"SITD",
+                *b"SIT!",
+                0,
+                sit_len,
+                0,
+            )?;
+            std::io::copy(&mut sit, &mut bh)?;
+            bh.end_fork()?;
+            bh.end_fork()?;
+            bh.finish()?.flush()?;
+        }
+        _ => {
+            let mut w = SitWriter::new(std::io::BufWriter::new(create()?), WriteMethod::Rle)
+                .context("building StuffIt archive")?;
+            walk(&mut w)?;
+            w.finish().context("building StuffIt archive")?;
+        }
+    }
     Ok(summary)
+}
+
+/// A selected entry for a Mac archive: a file to stream when written, or a folder of more.
+enum ExportNode {
+    File(Box<FileEntry>),
+    Folder {
+        name: String,
+        finder_flags: u16,
+        create_date: u32,
+        mod_date: u32,
+        children: Vec<ExportNode>,
+    },
+}
+
+/// The writers an export streams into: [`SitWriter`] and `MarWriter`.
+trait MacArchiveSink {
+    fn start_folder(&mut self, name: &str, flags: u16, create: u32, modify: u32) -> Result<()>;
+    fn end_folder(&mut self) -> Result<()>;
+    fn add_file(
+        &mut self,
+        meta: &FileMeta,
+        data: &mut dyn ForkSource,
+        rsrc: &mut dyn ForkSource,
+    ) -> Result<()>;
+}
+
+impl<W: Write + Seek> MacArchiveSink for SitWriter<W> {
+    fn start_folder(&mut self, name: &str, flags: u16, create: u32, modify: u32) -> Result<()> {
+        SitWriter::start_folder(self, name, flags, create, modify)
+    }
+    fn end_folder(&mut self) -> Result<()> {
+        SitWriter::end_folder(self)
+    }
+    fn add_file(
+        &mut self,
+        meta: &FileMeta,
+        data: &mut dyn ForkSource,
+        rsrc: &mut dyn ForkSource,
+    ) -> Result<()> {
+        SitWriter::add_file(self, meta, data, rsrc)
+    }
+}
+
+impl<W: Write> MacArchiveSink for arc_mac::mar::MarWriter<W> {
+    fn start_folder(&mut self, name: &str, flags: u16, create: u32, modify: u32) -> Result<()> {
+        arc_mac::mar::MarWriter::start_folder(self, name, flags, create, modify)
+    }
+    fn end_folder(&mut self) -> Result<()> {
+        arc_mac::mar::MarWriter::end_folder(self)
+    }
+    fn add_file(
+        &mut self,
+        meta: &FileMeta,
+        data: &mut dyn ForkSource,
+        rsrc: &mut dyn ForkSource,
+    ) -> Result<()> {
+        arc_mac::mar::MarWriter::add_file(self, meta, data, rsrc)
+    }
+}
+
+/// Stream `nodes` into `sink`, each file's forks spooled to a temp file on the way.
+fn write_nodes(
+    fs: &mut dyn Filesystem,
+    nodes: &[ExportNode],
+    sink: &mut dyn MacArchiveSink,
+    progress: &Progress,
+    cancelled: &Cancelled,
+    summary: &mut ExportSummary,
+) -> Result<()> {
+    for node in nodes {
+        if cancelled() {
+            return Err(cancelled_err());
+        }
+        match node {
+            ExportNode::Folder {
+                name,
+                finder_flags,
+                create_date,
+                mod_date,
+                children,
+            } => {
+                sink.start_folder(name, *finder_flags, *create_date, *mod_date)?;
+                write_nodes(fs, children, sink, progress, cancelled, summary)?;
+                sink.end_folder()?;
+            }
+            ExportNode::File(e) => {
+                let mut data = spool(|w| {
+                    fs.write_file_to(e, w)
+                        .with_context(|| format!("reading '{}'", e.name))
+                })?;
+                // Only asked of entries that claim one; a failure there is reported, not
+                // swallowed into a fork-less archive (R-041).
+                let mut rsrc = match e.resource_fork_size.unwrap_or(0) {
+                    0 => ArchiveData::Mem(Vec::new()),
+                    _ => spool(|w| {
+                        fs.write_resource_fork_to(e, w)
+                            .with_context(|| format!("reading resource fork of '{}'", e.name))
+                    })?,
+                };
+                let (create, modify) = sit_dates(e);
+                let meta = FileMeta {
+                    name: e.name.clone(),
+                    type_code: e.type_code.unwrap_or(*b"????"),
+                    creator_code: e.creator_code.unwrap_or(*b"????"),
+                    finder_flags: e.finder_flags.unwrap_or(0),
+                    create_date: create,
+                    mod_date: modify,
+                };
+                summary.files += 1;
+                summary.bytes = summary.bytes.saturating_add(data.len());
+                progress(&e.path, summary.files, summary.bytes);
+                sink.add_file(&meta, &mut data, &mut rsrc)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What `write` writes, in a temp file that is deleted when the returned data is dropped.
+fn spool(write: impl FnOnce(&mut dyn Write) -> Result<u64>) -> Result<ArchiveData> {
+    let mut tmp = tempfile::Builder::new()
+        .prefix("rusty-export-")
+        .tempfile()
+        .context("creating a temp file")?;
+    {
+        let mut out = std::io::BufWriter::new(tmp.as_file_mut());
+        write(&mut out)?;
+        out.flush()?;
+    }
+    let file = tmp.reopen()?;
+    ArchiveData::temp_file(file, tmp.into_temp_path())
 }
 
 /// Splice `produced` into `nodes` under `rel`, reusing a folder node that is
 /// already there so two roots from the same source folder share one entry.
-fn sit_insert(nodes: &mut Vec<StuffItInputNode>, rel: &str, produced: Vec<StuffItInputNode>) {
+fn sit_insert(nodes: &mut Vec<ExportNode>, rel: &str, produced: Vec<ExportNode>) {
     let Some((head, tail)) = rel.trim_matches('/').split_once('/').or_else(|| {
         let t = rel.trim_matches('/');
         (!t.is_empty()).then_some((t, ""))
@@ -583,16 +739,16 @@ fn sit_insert(nodes: &mut Vec<StuffItInputNode>, rel: &str, produced: Vec<StuffI
         nodes.extend(produced);
         return;
     };
-    if let Some(StuffItInputNode::Folder { children, .. }) = nodes
+    if let Some(ExportNode::Folder { children, .. }) = nodes
         .iter_mut()
-        .find(|n| matches!(n, StuffItInputNode::Folder { name, .. } if name == head))
+        .find(|n| matches!(n, ExportNode::Folder { name, .. } if name == head))
     {
         sit_insert(children, tail, produced);
         return;
     }
     let mut children = Vec::new();
     sit_insert(&mut children, tail, produced);
-    nodes.push(StuffItInputNode::Folder {
+    nodes.push(ExportNode::Folder {
         name: head.to_string(),
         finder_flags: 0,
         create_date: 0,
@@ -601,13 +757,12 @@ fn sit_insert(nodes: &mut Vec<StuffItInputNode>, rel: &str, produced: Vec<StuffI
     });
 }
 
-fn sit_nodes(
+/// The selection as archive nodes: folders listed now, file contents read when written.
+fn export_nodes(
     fs: &mut dyn Filesystem,
     entries: &[FileEntry],
-    progress: &Progress,
     cancelled: &Cancelled,
-    summary: &mut ExportSummary,
-) -> Result<Vec<StuffItInputNode>> {
+) -> Result<Vec<ExportNode>> {
     let mut nodes = Vec::new();
     for e in entries {
         if cancelled() {
@@ -619,12 +774,12 @@ fn sit_nodes(
                     .list_directory(e)
                     .with_context(|| format!("listing '{}'", e.name))?;
                 let (create, modify) = sit_dates(e);
-                let inner = sit_nodes(fs, &children, progress, cancelled, summary)?;
+                let inner = export_nodes(fs, &children, cancelled)?;
                 match e.archive_name() {
                     // A volume root becomes the archive's own top level rather
                     // than a folder literally named "/".
                     None => nodes.extend(inner),
-                    Some(name) => nodes.push(StuffItInputNode::Folder {
+                    Some(name) => nodes.push(ExportNode::Folder {
                         name: name.to_string(),
                         finder_flags: e.finder_flags.unwrap_or(0),
                         create_date: create,
@@ -633,24 +788,7 @@ fn sit_nodes(
                     }),
                 }
             }
-            EntryType::File => {
-                let data = read_data_fork(fs, e)?;
-                let rsrc = read_resource_fork(fs, e)?;
-                let (create, modify) = sit_dates(e);
-                summary.files += 1;
-                summary.bytes = summary.bytes.saturating_add(data.len() as u64);
-                progress(&e.path, summary.files, summary.bytes);
-                nodes.push(StuffItInputNode::File(StuffItInput {
-                    name: e.name.clone(),
-                    type_code: e.type_code.unwrap_or(*b"????"),
-                    creator_code: e.creator_code.unwrap_or(*b"????"),
-                    finder_flags: e.finder_flags.unwrap_or(0),
-                    create_date: create,
-                    mod_date: modify,
-                    data_fork: data,
-                    resource_fork: rsrc,
-                }));
-            }
+            EntryType::File => nodes.push(ExportNode::File(Box::new(e.clone()))),
             EntryType::Symlink | EntryType::Special => {}
         }
     }

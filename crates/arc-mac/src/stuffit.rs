@@ -32,11 +32,22 @@
 //! A method byte's high bit (`0x80`) marks an encrypted fork; `0x20`/`0x21`
 //! (after masking the encryption + folder-contains-encrypted bits) mark the
 //! start/end of a folder. The low nibble is the compression method.
+//!
+//! # Writing
+//!
+//! [`SitWriter`] writes an archive as entries arrive, holding no fork whole. Each entry's
+//! header is reserved, its forks streamed, and the header filled in afterwards; the archive
+//! header (whose file count is the top-level count, as classic StuffIt wrote it) is filled in
+//! by [`SitWriter::finish`]. A folder's children sit between its START_FOLDER (0x20) and
+//! END_FOLDER (0x21) markers. With [`WriteMethod::Rle`] a fork is read twice, once to measure
+//! its RLE size and once to write it, and is stored when RLE does not shrink it.
 
 use anyhow::{bail, Context, Result};
 
 use crate::data::{find_window, for_each_chunk, ArchiveBytes};
+use crate::writer::{length_changed, Counted, FileMeta, ForkSource};
 use byteorder::{BigEndian, ByteOrder};
+use std::io::{Seek, Write};
 
 use fs_mac::binhex;
 
@@ -619,21 +630,6 @@ pub enum StuffItInputNode {
     },
 }
 
-/// Compress a fork for writing, returning `(method_byte, bytes)`.
-fn compress_fork(data: &[u8], method: WriteMethod) -> (u8, Vec<u8>) {
-    match method {
-        WriteMethod::Store => (0, data.to_vec()),
-        WriteMethod::Rle => {
-            let encoded = binhex::rle90_encode(data);
-            if encoded.len() < data.len() {
-                (1, encoded)
-            } else {
-                (0, data.to_vec())
-            }
-        }
-    }
-}
-
 /// Build a classic StuffIt (`.sit`) archive from a flat list of files.
 ///
 /// Produces correct 112-byte entry-header CRCs and per-fork CRC-16/ARC values
@@ -650,46 +646,30 @@ pub fn build_archive(files: &[StuffItInput], method: WriteMethod) -> Result<Vec<
     build_archive_tree(&nodes, method)
 }
 
-/// Build a classic StuffIt (`.sit`) archive from a node tree, emitting
-/// START_FOLDER (0x20) / END_FOLDER (0x21) marker entries for nested
-/// directories. Children of a `Folder` node appear between its start
-/// and end markers; the round-trip through [`parse`] reconstructs the
-/// directory path in each entry's `path` field.
-///
-/// The archive-header `num_files` field is written as the **top-level**
-/// entry count, matching what classic StuffIt produced. Readers
-/// (including ours) iterate entries until they hit `archiveLength`,
-/// so this field is informational.
+/// Build a classic StuffIt (`.sit`) archive in memory from a node tree; [`SitWriter`] writes one
+/// as it goes, and the module docs say how folders and the header's file count are written.
 pub fn build_archive_tree(tree: &[StuffItInputNode], method: WriteMethod) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
+    let mut w = SitWriter::new(std::io::Cursor::new(Vec::new()), method)?;
     for node in tree {
-        emit_node(&mut body, node, method)?;
+        write_node(&mut w, node)?;
     }
-
-    let total = u32::try_from(ARCHIVE_HEADER_LEN + body.len())
-        .map_err(|_| anyhow::anyhow!("StuffIt: archive would pass the format's 4 GiB limit"))?;
-    let top = u16::try_from(tree.len())
-        .map_err(|_| anyhow::anyhow!("StuffIt: more than 65535 top-level entries"))?;
-    let mut out = Vec::with_capacity(total as usize);
-    out.extend_from_slice(b"SIT!");
-    out.extend_from_slice(&top.to_be_bytes());
-    out.extend_from_slice(&total.to_be_bytes());
-    out.extend_from_slice(b"rLau");
-    out.push(1); // version
-    out.push(0); // reserved
-    out.extend_from_slice(&(ARCHIVE_HEADER_LEN as u32).to_be_bytes());
-    out.extend_from_slice(&[0, 0]); // archive-header field at [20]; XAD ignores it
-    debug_assert_eq!(out.len(), ARCHIVE_HEADER_LEN);
-    out.extend_from_slice(&body);
-    Ok(out)
+    Ok(w.finish()?.into_inner())
 }
 
-/// Serialize a single node (file or folder) into `body`. For folders this
-/// emits the START marker, recurses into each child, and emits the END
-/// marker; for files it writes the standard 112-byte header + forks.
-fn emit_node(body: &mut Vec<u8>, node: &StuffItInputNode, method: WriteMethod) -> Result<()> {
+fn write_node<W: Write + Seek>(w: &mut SitWriter<W>, node: &StuffItInputNode) -> Result<()> {
     match node {
-        StuffItInputNode::File(f) => emit_file_entry(body, f, method)?,
+        StuffItInputNode::File(f) => w.add_file(
+            &FileMeta {
+                name: f.name.clone(),
+                type_code: f.type_code,
+                creator_code: f.creator_code,
+                finder_flags: f.finder_flags,
+                create_date: f.create_date,
+                mod_date: f.mod_date,
+            },
+            &mut f.data_fork.as_slice(),
+            &mut f.resource_fork.as_slice(),
+        ),
         StuffItInputNode::Folder {
             name,
             finder_flags,
@@ -697,67 +677,286 @@ fn emit_node(body: &mut Vec<u8>, node: &StuffItInputNode, method: WriteMethod) -
             mod_date,
             children,
         } => {
-            emit_folder_marker(
-                body,
-                name,
-                *finder_flags,
-                *create_date,
-                *mod_date,
-                START_FOLDER,
-            )?;
+            w.start_folder(name, *finder_flags, *create_date, *mod_date)?;
             for child in children {
-                emit_node(body, child, method)?;
+                write_node(w, child)?;
             }
-            emit_folder_marker(body, "", 0, 0, 0, END_FOLDER)?;
+            w.end_folder()
         }
     }
-    Ok(())
 }
 
-fn emit_file_entry(body: &mut Vec<u8>, f: &StuffItInput, method: WriteMethod) -> Result<()> {
-    let name_bytes = mac_name_bytes(&f.name)?;
-    let namelen = name_bytes.len();
+/// Writes a classic StuffIt archive to `out` as entries arrive, holding no fork whole (ARC-010);
+/// see "Writing" in the module docs.
+pub struct SitWriter<W: Write + Seek> {
+    out: W,
+    start: u64,
+    method: WriteMethod,
+    depth: usize,
+    top: usize,
+}
 
-    let (rmethod, rcomp) = if f.resource_fork.is_empty() {
-        (0u8, Vec::new())
-    } else {
-        compress_fork(&f.resource_fork, method)
-    };
-    let (dmethod, dcomp) = compress_fork(&f.data_fork, method);
-    let len32 = |n: usize| {
-        u32::try_from(n)
-            .map_err(|_| anyhow::anyhow!("StuffIt: a fork of '{}' passes the 4 GiB limit", f.name))
-    };
+impl<W: Write + Seek> SitWriter<W> {
+    /// Start an archive at `out`'s position.
+    pub fn new(mut out: W, method: WriteMethod) -> Result<Self> {
+        let start = out.stream_position()?;
+        out.write_all(&[0u8; ARCHIVE_HEADER_LEN])?;
+        Ok(SitWriter {
+            out,
+            start,
+            method,
+            depth: 0,
+            top: 0,
+        })
+    }
 
-    let mut h = [0u8; ENTRY_HEADER_LEN];
-    h[0] = rmethod;
-    h[1] = dmethod;
-    h[2] = namelen as u8;
-    h[3..3 + namelen].copy_from_slice(&name_bytes);
-    // [34..36] filename CRC (size byte + name); not verified by readers.
-    let fname_crc = crc16_arc(&h[2..3 + namelen]);
-    BigEndian::write_u16(&mut h[34..36], fname_crc);
-    h[66..70].copy_from_slice(&f.type_code);
-    h[70..74].copy_from_slice(&f.creator_code);
-    BigEndian::write_u16(&mut h[74..76], f.finder_flags);
-    BigEndian::write_u32(&mut h[76..80], f.create_date);
-    BigEndian::write_u32(&mut h[80..84], f.mod_date);
-    BigEndian::write_u32(&mut h[84..88], len32(f.resource_fork.len())?);
-    BigEndian::write_u32(&mut h[88..92], len32(f.data_fork.len())?);
-    BigEndian::write_u32(&mut h[92..96], len32(rcomp.len())?);
-    BigEndian::write_u32(&mut h[96..100], len32(dcomp.len())?);
-    BigEndian::write_u16(&mut h[100..102], crc16_arc(&f.resource_fork));
-    BigEndian::write_u16(&mut h[102..104], crc16_arc(&f.data_fork));
-    // [62..66] child offset: -1 marks a file entry (as real archives do).
-    h[62..66].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
-    // Header CRC over the first 110 bytes.
-    let hdr_crc = crc16_arc(&h[0..110]);
-    BigEndian::write_u16(&mut h[110..112], hdr_crc);
+    /// Open a folder; entries until the matching [`SitWriter::end_folder`] go inside it.
+    pub fn start_folder(
+        &mut self,
+        name: &str,
+        finder_flags: u16,
+        create_date: u32,
+        mod_date: u32,
+    ) -> Result<()> {
+        self.count_top();
+        let mut h = Vec::with_capacity(ENTRY_HEADER_LEN);
+        emit_folder_marker(
+            &mut h,
+            name,
+            finder_flags,
+            create_date,
+            mod_date,
+            START_FOLDER,
+        )?;
+        self.out.write_all(&h)?;
+        self.depth += 1;
+        Ok(())
+    }
 
-    body.extend_from_slice(&h);
-    body.extend_from_slice(&rcomp);
-    body.extend_from_slice(&dcomp);
-    Ok(())
+    /// Close the innermost open folder.
+    pub fn end_folder(&mut self) -> Result<()> {
+        if self.depth == 0 {
+            anyhow::bail!("StuffIt: end_folder with no folder open");
+        }
+        let mut h = Vec::with_capacity(ENTRY_HEADER_LEN);
+        emit_folder_marker(&mut h, "", 0, 0, 0, END_FOLDER)?;
+        self.out.write_all(&h)?;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    /// Add one file, streaming its resource fork and then its data fork.
+    pub fn add_file(
+        &mut self,
+        meta: &FileMeta,
+        data: &mut dyn ForkSource,
+        rsrc: &mut dyn ForkSource,
+    ) -> Result<()> {
+        self.count_top();
+        let len32 = |n: u64| {
+            u32::try_from(n).map_err(|_| {
+                anyhow::anyhow!("StuffIt: a fork of '{}' passes the 4 GiB limit", meta.name)
+            })
+        };
+        let (rsrc_len, data_len) = (len32(rsrc.len())?, len32(data.len())?);
+        let at = self.out.stream_position()?;
+        self.out.write_all(&[0u8; ENTRY_HEADER_LEN])?;
+        let (rmethod, rcomp, rcrc) = match rsrc.is_empty() {
+            true => (0u8, 0u64, 0u16),
+            false => self.write_fork(&meta.name, rsrc)?,
+        };
+        let (dmethod, dcomp, dcrc) = self.write_fork(&meta.name, data)?;
+
+        let name_bytes = mac_name_bytes(&meta.name)?;
+        let namelen = name_bytes.len();
+        let mut h = [0u8; ENTRY_HEADER_LEN];
+        h[0] = rmethod;
+        h[1] = dmethod;
+        h[2] = namelen as u8;
+        h[3..3 + namelen].copy_from_slice(&name_bytes);
+        // [34..36] filename CRC (size byte + name); not verified by readers.
+        let fname_crc = crc16_arc(&h[2..3 + namelen]);
+        BigEndian::write_u16(&mut h[34..36], fname_crc);
+        h[66..70].copy_from_slice(&meta.type_code);
+        h[70..74].copy_from_slice(&meta.creator_code);
+        BigEndian::write_u16(&mut h[74..76], meta.finder_flags);
+        BigEndian::write_u32(&mut h[76..80], meta.create_date);
+        BigEndian::write_u32(&mut h[80..84], meta.mod_date);
+        BigEndian::write_u32(&mut h[84..88], rsrc_len);
+        BigEndian::write_u32(&mut h[88..92], data_len);
+        BigEndian::write_u32(&mut h[92..96], len32(rcomp)?);
+        BigEndian::write_u32(&mut h[96..100], len32(dcomp)?);
+        BigEndian::write_u16(&mut h[100..102], rcrc);
+        BigEndian::write_u16(&mut h[102..104], dcrc);
+        // [62..66] child offset: -1 marks a file entry (as real archives do).
+        h[62..66].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+        // Header CRC over the first 110 bytes.
+        let hdr_crc = crc16_arc(&h[0..110]);
+        BigEndian::write_u16(&mut h[110..112], hdr_crc);
+
+        let end = self.out.stream_position()?;
+        self.out.seek(std::io::SeekFrom::Start(at))?;
+        self.out.write_all(&h)?;
+        self.out.seek(std::io::SeekFrom::Start(end))?;
+        Ok(())
+    }
+
+    /// Fill in the archive header and hand back the output.
+    pub fn finish(mut self) -> Result<W> {
+        if self.depth != 0 {
+            anyhow::bail!("StuffIt: {} folder(s) left open", self.depth);
+        }
+        let end = self.out.stream_position()?;
+        let total = u32::try_from(end - self.start)
+            .map_err(|_| anyhow::anyhow!("StuffIt: archive would pass the format's 4 GiB limit"))?;
+        let top = u16::try_from(self.top)
+            .map_err(|_| anyhow::anyhow!("StuffIt: more than 65535 top-level entries"))?;
+        let mut head = Vec::with_capacity(ARCHIVE_HEADER_LEN);
+        head.extend_from_slice(b"SIT!");
+        head.extend_from_slice(&top.to_be_bytes());
+        head.extend_from_slice(&total.to_be_bytes());
+        head.extend_from_slice(b"rLau");
+        head.push(1); // version
+        head.push(0); // reserved
+        head.extend_from_slice(&(ARCHIVE_HEADER_LEN as u32).to_be_bytes());
+        head.extend_from_slice(&[0, 0]); // archive-header field at [20]; XAD ignores it
+        debug_assert_eq!(head.len(), ARCHIVE_HEADER_LEN);
+        self.out.seek(std::io::SeekFrom::Start(self.start))?;
+        self.out.write_all(&head)?;
+        self.out.seek(std::io::SeekFrom::Start(end))?;
+        self.out.flush()?;
+        Ok(self.out)
+    }
+
+    fn count_top(&mut self) {
+        if self.depth == 0 {
+            self.top += 1;
+        }
+    }
+
+    /// Stream one fork: `(method byte, bytes written, CRC-16/ARC of the fork)`.
+    fn write_fork(&mut self, name: &str, src: &mut dyn ForkSource) -> Result<(u8, u64, u16)> {
+        let len = src.len();
+        let rle = match self.method {
+            WriteMethod::Store => None,
+            WriteMethod::Rle => {
+                // Measure first: RLE90 that does not shrink the fork is stored instead.
+                let mut probe = Crc16::new(Rle90::new(Counted {
+                    inner: std::io::sink(),
+                    count: 0,
+                }));
+                let fed = src.write_to(&mut probe)?;
+                if fed != len {
+                    return Err(length_changed(name, len, fed));
+                }
+                let crc = probe.crc;
+                let rle_len = probe.inner.finish()?.count;
+                (rle_len < len).then_some((rle_len, crc))
+            }
+        };
+        match rle {
+            Some((rle_len, crc)) => {
+                let mut w = Rle90::new(Counted {
+                    inner: &mut self.out,
+                    count: 0,
+                });
+                let fed = src.write_to(&mut w)?;
+                let wrote = w.finish()?.count;
+                if fed != len || wrote != rle_len {
+                    return Err(length_changed(name, len, fed));
+                }
+                Ok((1, rle_len, crc))
+            }
+            None => {
+                let mut w = Crc16::new(Counted {
+                    inner: &mut self.out,
+                    count: 0,
+                });
+                let fed = src.write_to(&mut w)?;
+                if fed != len || w.inner.count != len {
+                    return Err(length_changed(name, len, fed));
+                }
+                Ok((0, len, w.crc))
+            }
+        }
+    }
+}
+
+/// Takes the CRC-16/ARC of what passes through to `inner`.
+struct Crc16<W: Write> {
+    inner: W,
+    crc: u16,
+}
+
+impl<W: Write> Crc16<W> {
+    fn new(inner: W) -> Self {
+        Crc16 { inner, crc: 0 }
+    }
+}
+
+impl<W: Write> Write for Crc16<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.crc = crc16_arc_update(self.crc, &buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// RLE90-encodes bytes as they are written, exactly as `binhex::rle90_encode` does whole.
+struct Rle90<W: Write> {
+    out: W,
+    byte: u8,
+    run: usize,
+}
+
+impl<W: Write> Rle90<W> {
+    fn new(out: W) -> Self {
+        Rle90 {
+            out,
+            byte: 0,
+            run: 0,
+        }
+    }
+
+    /// Emit the pending run and hand back the output.
+    fn finish(mut self) -> std::io::Result<W> {
+        self.flush_run()?;
+        Ok(self.out)
+    }
+
+    fn flush_run(&mut self) -> std::io::Result<()> {
+        let (b, run) = (self.byte, self.run);
+        self.run = 0;
+        match run {
+            0 => Ok(()),
+            // One literal 0x90, then the rest of a run of them as a count.
+            _ if b == 0x90 && run > 1 => self.out.write_all(&[0x90, 0x00, 0x90, run as u8]),
+            _ if b == 0x90 => self.out.write_all(&[0x90, 0x00]),
+            _ if run >= 3 => self.out.write_all(&[b, 0x90, run as u8]),
+            _ => self.out.write_all(&vec![b; run]),
+        }
+    }
+}
+
+impl<W: Write> Write for Rle90<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for &b in buf {
+            if self.run > 0 && b == self.byte && self.run < 255 {
+                self.run += 1;
+                continue;
+            }
+            self.flush_run()?;
+            self.byte = b;
+            self.run = 1;
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
 }
 
 /// Emit a folder-start or folder-end marker. The parser keys off the

@@ -44,3 +44,4 @@ pub mod stuffit_lzah;
 pub mod stuffit_lzh;
 pub mod stuffit_lzw;
 pub mod tome;
+pub mod writer;

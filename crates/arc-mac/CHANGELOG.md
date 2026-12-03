@@ -3,6 +3,15 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.5.1
+
+### Added
+- `stuffit::SitWriter` and `mar::MarWriter`: write an archive as entries arrive, each fork
+  streamed from a `writer::ForkSource` (bytes, a host file via `PathSource`, a window of an
+  `ArchiveData`, or a closure via `FnSource`), so creating an archive holds no fork whole.
+  `build_archive_tree` and `mar::build_archive` are now built on them and give byte-identical
+  output.
+
 ## 0.5.0
 
 ### Changed (breaking)

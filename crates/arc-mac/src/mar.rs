@@ -43,6 +43,8 @@
 use anyhow::{bail, Context, Result};
 
 use crate::data::ArchiveData;
+use crate::writer::{length_changed, Counted, FileMeta, ForkSource};
+use std::io::Write;
 
 use fs_mac::mac_roman::{decode_mac_filename, utf8_to_mac_roman};
 
@@ -88,7 +90,11 @@ const fn build_crc_table() -> [u32; 256] {
 static CRC_TABLE: [u32; 256] = build_crc_table();
 
 fn mar_crc32(data: &[u8]) -> u32 {
-    let mut reg: u32 = 0;
+    mar_crc32_update(0, data)
+}
+
+/// [`mar_crc32`] continued from `reg` over `data`, for bytes that arrive in chunks.
+fn mar_crc32_update(mut reg: u32, data: &[u8]) -> u32 {
     for &b in data {
         let idx = ((reg >> 24) ^ b as u32) & 0xff;
         reg = (reg << 8) ^ CRC_TABLE[idx as usize];
@@ -314,99 +320,215 @@ pub fn build_archive(root_name: &str, tree: &[StuffItInputNode]) -> Result<Vec<u
     if tree.is_empty() {
         bail!("cannot build an empty MAR archive");
     }
-    let mut out = Vec::new();
-    if tree.len() == 1 {
-        emit_node(&mut out, &tree[0])?;
-    } else {
-        emit_folder(&mut out, root_name, 0, 0, 0, tree)?;
+    let root = (tree.len() > 1).then_some(root_name);
+    let mut w = MarWriter::new(Vec::new(), root)?;
+    for node in tree {
+        write_node(&mut w, node)?;
     }
-    Ok(out)
+    w.finish()
 }
 
-fn emit_node(out: &mut Vec<u8>, node: &StuffItInputNode) -> Result<()> {
+fn write_node<W: Write>(w: &mut MarWriter<W>, node: &StuffItInputNode) -> Result<()> {
     match node {
-        StuffItInputNode::File(f) => {
-            let mut hdr = [0u8; HEADER_LEN];
-            put_u32(&mut hdr, 0, MAR_MAGIC);
-            put_u32(&mut hdr, 4, MAR_FILE);
-            write_name(&mut hdr, &f.name)?;
-            let len32 = |n: usize| {
-                u32::try_from(n).map_err(|_| {
-                    anyhow::anyhow!("MAR: a fork of '{}' passes the 4 GiB limit", f.name)
-                })
-            };
-            put_u32(&mut hdr, 72, len32(f.data_fork.len())?);
-            put_u32(&mut hdr, 76, len32(f.resource_fork.len())?);
-            // comment_size (80) and file_flags (84) stay 0.
-            put_u32(&mut hdr, 88, f.create_date);
-            put_u32(&mut hdr, 92, f.mod_date);
-            hdr[96..100].copy_from_slice(&f.type_code);
-            hdr[100..104].copy_from_slice(&f.creator_code);
-            put_u16(&mut hdr, 104, f.finder_flags);
-            seal_header(&mut hdr);
-            out.extend_from_slice(&hdr);
-            write_block(out, &f.data_fork);
-            write_block(out, &f.resource_fork);
-            // No comment block (size 0 -> omitted, matching the mar encoder).
-            Ok(())
-        }
+        StuffItInputNode::File(f) => w.add_file(
+            &FileMeta {
+                name: f.name.clone(),
+                type_code: f.type_code,
+                creator_code: f.creator_code,
+                finder_flags: f.finder_flags,
+                create_date: f.create_date,
+                mod_date: f.mod_date,
+            },
+            &mut f.data_fork.as_slice(),
+            &mut f.resource_fork.as_slice(),
+        ),
         StuffItInputNode::Folder {
             name,
             finder_flags,
             create_date,
             mod_date,
             children,
-        } => emit_folder(out, name, *finder_flags, *create_date, *mod_date, children),
+        } => {
+            w.start_folder(name, *finder_flags, *create_date, *mod_date)?;
+            for child in children {
+                write_node(w, child)?;
+            }
+            w.end_folder()
+        }
     }
 }
 
-fn emit_folder(
-    out: &mut Vec<u8>,
-    name: &str,
-    finder_flags: u16,
-    create_date: u32,
-    mod_date: u32,
-    children: &[StuffItInputNode],
-) -> Result<()> {
-    let mut hdr = [0u8; HEADER_LEN];
-    put_u32(&mut hdr, 0, MAR_MAGIC);
-    put_u32(&mut hdr, 4, MAR_FOLDER_START);
-    write_name(&mut hdr, name)?;
-    // sizes (72/76/80) and flags (84) stay 0 for a folder.
-    put_u32(&mut hdr, 88, create_date);
-    put_u32(&mut hdr, 92, mod_date);
-    put_u16(&mut hdr, 104, finder_flags);
-    seal_header(&mut hdr);
-    out.extend_from_slice(&hdr);
+/// Writes a stored MAR archive to `out` as entries arrive, holding no fork whole (ARC-010).
+/// A MAR holds one top-level record, so several entries go inside a root folder.
+pub struct MarWriter<W: Write> {
+    out: W,
+    depth: usize,
+    root: bool,
+    entries: usize,
+}
 
-    for child in children {
-        emit_node(out, child)?;
+impl<W: Write> MarWriter<W> {
+    /// Start an archive; `root` names the folder that holds several top-level entries.
+    pub fn new(out: W, root: Option<&str>) -> Result<Self> {
+        let mut w = MarWriter {
+            out,
+            depth: 0,
+            root: root.is_some(),
+            entries: 0,
+        };
+        if let Some(name) = root {
+            w.folder_header(name, 0, 0, 0)?;
+        }
+        Ok(w)
     }
 
-    let mut end = [0u8; HEADER_LEN];
-    put_u32(&mut end, 0, MAR_MAGIC);
-    put_u32(&mut end, 4, MAR_FOLDER_END);
-    seal_header(&mut end);
-    out.extend_from_slice(&end);
-    Ok(())
+    /// Open a folder; entries until the matching [`MarWriter::end_folder`] go inside it.
+    pub fn start_folder(
+        &mut self,
+        name: &str,
+        finder_flags: u16,
+        create_date: u32,
+        mod_date: u32,
+    ) -> Result<()> {
+        self.folder_header(name, finder_flags, create_date, mod_date)?;
+        self.depth += 1;
+        self.entries += 1;
+        Ok(())
+    }
+
+    /// Close the innermost open folder.
+    pub fn end_folder(&mut self) -> Result<()> {
+        if self.depth == 0 {
+            bail!("MAR: end_folder with no folder open");
+        }
+        self.end_marker()?;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    /// Add one file, streaming its data fork and then its resource fork.
+    pub fn add_file(
+        &mut self,
+        meta: &FileMeta,
+        data: &mut dyn ForkSource,
+        rsrc: &mut dyn ForkSource,
+    ) -> Result<()> {
+        let len32 = |n: u64| {
+            u32::try_from(n).map_err(|_| {
+                anyhow::anyhow!("MAR: a fork of '{}' passes the 4 GiB limit", meta.name)
+            })
+        };
+        let mut hdr = [0u8; HEADER_LEN];
+        put_u32(&mut hdr, 0, MAR_MAGIC);
+        put_u32(&mut hdr, 4, MAR_FILE);
+        write_name(&mut hdr, &meta.name)?;
+        put_u32(&mut hdr, 72, len32(data.len())?);
+        put_u32(&mut hdr, 76, len32(rsrc.len())?);
+        // comment_size (80) and file_flags (84) stay 0.
+        put_u32(&mut hdr, 88, meta.create_date);
+        put_u32(&mut hdr, 92, meta.mod_date);
+        hdr[96..100].copy_from_slice(&meta.type_code);
+        hdr[100..104].copy_from_slice(&meta.creator_code);
+        put_u16(&mut hdr, 104, meta.finder_flags);
+        seal_header(&mut hdr);
+        self.out.write_all(&hdr)?;
+        self.entries += 1;
+        self.block(&meta.name, data)?;
+        self.block(&meta.name, rsrc)?;
+        // No comment block (size 0 -> omitted, matching the mar encoder).
+        Ok(())
+    }
+
+    /// Close the root folder, if any, and hand back the output.
+    pub fn finish(mut self) -> Result<W> {
+        if self.depth != 0 {
+            bail!("MAR: {} folder(s) left open", self.depth);
+        }
+        if self.entries == 0 {
+            bail!("cannot build an empty MAR archive");
+        }
+        if self.root {
+            self.end_marker()?;
+        }
+        self.out.flush()?;
+        Ok(self.out)
+    }
+
+    fn folder_header(
+        &mut self,
+        name: &str,
+        finder_flags: u16,
+        create_date: u32,
+        mod_date: u32,
+    ) -> Result<()> {
+        let mut hdr = [0u8; HEADER_LEN];
+        put_u32(&mut hdr, 0, MAR_MAGIC);
+        put_u32(&mut hdr, 4, MAR_FOLDER_START);
+        write_name(&mut hdr, name)?;
+        // sizes (72/76/80) and flags (84) stay 0 for a folder.
+        put_u32(&mut hdr, 88, create_date);
+        put_u32(&mut hdr, 92, mod_date);
+        put_u16(&mut hdr, 104, finder_flags);
+        seal_header(&mut hdr);
+        self.out.write_all(&hdr)?;
+        Ok(())
+    }
+
+    fn end_marker(&mut self) -> Result<()> {
+        let mut end = [0u8; HEADER_LEN];
+        put_u32(&mut end, 0, MAR_MAGIC);
+        put_u32(&mut end, 4, MAR_FOLDER_END);
+        seal_header(&mut end);
+        self.out.write_all(&end)?;
+        Ok(())
+    }
+
+    /// A fork block: payload, its CRC-32, then zero padding to 128 bytes; nothing when empty.
+    fn block(&mut self, name: &str, src: &mut dyn ForkSource) -> Result<()> {
+        let len = src.len();
+        if len == 0 {
+            return Ok(());
+        }
+        let mut w = MarCrc {
+            inner: Counted {
+                inner: &mut self.out,
+                count: 0,
+            },
+            reg: 0,
+        };
+        let fed = src.write_to(&mut w)?;
+        if fed != len || w.inner.count != len {
+            return Err(length_changed(name, len, fed));
+        }
+        let crc = w.reg;
+        self.out.write_all(&crc.to_be_bytes())?;
+        let pad = (128 - ((len + 4) & 127)) & 127;
+        self.out.write_all(&vec![0u8; pad as usize])?;
+        Ok(())
+    }
+}
+
+/// Takes MAR's CRC-32 of what passes through to `inner`.
+struct MarCrc<W: Write> {
+    inner: W,
+    reg: u32,
+}
+
+impl<W: Write> Write for MarCrc<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.reg = mar_crc32_update(self.reg, &buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// Stamp a header's CRC-32 over bytes 0..124 into bytes 124..128.
 fn seal_header(hdr: &mut [u8; HEADER_LEN]) {
     let crc = mar_crc32(&hdr[..124]);
     put_u32(hdr, 124, crc);
-}
-
-/// Write a fork/comment block: payload, its CRC-32, then zero padding to a
-/// 128-byte boundary. An empty fork writes nothing (matching the reader).
-fn write_block(out: &mut Vec<u8>, payload: &[u8]) {
-    if payload.is_empty() {
-        return;
-    }
-    out.extend_from_slice(payload);
-    out.extend_from_slice(&mar_crc32(payload).to_be_bytes());
-    let pad = (128 - ((payload.len() + 4) & 127)) & 127;
-    out.resize(out.len() + pad, 0);
 }
 
 /// Write a Mac filename as a Pascal string into a header's name field
