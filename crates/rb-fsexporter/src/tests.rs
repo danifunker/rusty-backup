@@ -389,6 +389,24 @@ fn existing_files_are_overwritten_skipped_or_refused() {
 }
 
 #[test]
+fn a_sidecar_left_without_its_file_is_not_overwritten_unasked() {
+    let mut fs = Mem::new(None);
+    fs.file("/doc", b"x");
+    let mut doc = fs.entry("/doc");
+    doc.type_code = Some(*b"TEXT");
+    let dest = tempfile::tempdir().unwrap();
+    std::fs::write(dest.path().join("._doc"), b"old").unwrap();
+    let mut opts = Options::new(ResourceForkMode::AppleDouble);
+    opts.existing = Existing::Skip;
+    let mut log = Log::default();
+    let s = extract(&mut fs, &doc, dest.path(), &opts, &mut log).unwrap();
+    assert_eq!(s.files, 0, "{:?}", log.lines);
+    assert_eq!(std::fs::read(dest.path().join("._doc")).unwrap(), b"old");
+    opts.existing = Existing::Fail;
+    assert!(extract(&mut fs, &doc, dest.path(), &opts, &mut NoHost).is_err());
+}
+
+#[test]
 fn existing_outputs_names_a_finder_info_only_sidecar() {
     let mut fs = Mem::new(None);
     fs.file("/doc", b"x");
@@ -539,6 +557,12 @@ fn cancel_stops_at_the_next_entry_and_count_totals_the_tree() {
     let mut fs = sample();
     let root = fs.entry("/");
     assert_eq!(count(&mut fs, &root).unwrap(), (3, 12));
+    // Without `recursive` only the starting folder's own files are walked, so only they count (FEX-009).
+    let mut flat = Options::new(ResourceForkMode::AppleDouble);
+    flat.recursive = false;
+    let docs = fs.entry("/docs");
+    assert_eq!(count_for(&mut fs, &docs, &flat).unwrap(), (1, 5));
+    assert_eq!(count_for(&mut fs, &root, &flat).unwrap(), (1, 3));
     let dest = tempfile::tempdir().unwrap();
     let opts = Options::new(ResourceForkMode::AppleDouble);
     let mut log = Log {

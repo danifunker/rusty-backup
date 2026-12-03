@@ -7,7 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use crate::fs::FilesystemError;
 use part_tables::apm::{Apm, ApmPartitionEntry, DriverDescriptorRecord};
 
-/// Summary returned by [`emit_apm_disk_with_hfs`].
+/// Summary returned by [`emit_apm_disk_from`].
 #[derive(Debug, Clone)]
 pub struct EmitReport {
     /// Total bytes written to the output (DDR + map + drivers + HFS partition).
@@ -55,23 +55,8 @@ pub(crate) fn is_driver_type(t: &str) -> bool {
 /// 0) is accepted: drivers come up empty, no `Apple_HFS` self-entry is
 /// mimicked, and the output is a fresh APM-wrapped disk with just one
 /// `Apple_HFS` partition at block 64.
-pub fn emit_apm_disk_with_hfs<R, W>(
-    source_disk: &mut R,
-    source_data_size: u64,
-    hfs_image: &[u8],
-    output: &mut W,
-) -> Result<EmitReport, FilesystemError>
-where
-    R: Read + Seek,
-    W: Read + Write + Seek,
-{
-    let len = hfs_image.len() as u64;
-    let mut hfs = std::io::Cursor::new(hfs_image);
-    emit_apm_disk_from(source_disk, source_data_size, &mut hfs, len, output)
-}
-
-/// [`emit_apm_disk_with_hfs`] with the HFS volume read from `hfs_image`, `hfs_len` bytes long,
-/// so a large volume is copied through rather than held in memory.
+///
+/// The HFS volume is read from `hfs_image`, `hfs_len` bytes long, so it is copied through, never held.
 pub fn emit_apm_disk_from<R, H, W>(
     source_disk: &mut R,
     source_data_size: u64,
@@ -395,9 +380,14 @@ mod tests {
         let mut src_cursor = Cursor::new(source_disk.clone());
         let mut output: Vec<u8> = Vec::new();
         let mut out_cursor = Cursor::new(&mut output);
-        let report =
-            emit_apm_disk_with_hfs(&mut src_cursor, source_len, &hfs_image, &mut out_cursor)
-                .expect("emit succeeds");
+        let report = emit_apm_disk_from(
+            &mut src_cursor,
+            source_len,
+            &mut std::io::Cursor::new(&hfs_image[..]),
+            hfs_image.len() as u64,
+            &mut out_cursor,
+        )
+        .expect("emit succeeds");
 
         assert_eq!(report.drivers_copied, 1);
         // Driver was at block 32 + 8 blocks; min_after_map = 1 + (1+1+1) = 4;
@@ -456,13 +446,19 @@ mod tests {
         let mut src = Cursor::new(source_disk);
         let mut out: Vec<u8> = Vec::new();
         let mut out_cursor = Cursor::new(&mut out);
-        let err = emit_apm_disk_with_hfs(&mut src, source_len, &bad_image, &mut out_cursor)
-            .expect_err("non-512-aligned image must be rejected");
+        let err = emit_apm_disk_from(
+            &mut src,
+            source_len,
+            &mut std::io::Cursor::new(&bad_image[..]),
+            bad_image.len() as u64,
+            &mut out_cursor,
+        )
+        .expect_err("non-512-aligned image must be rejected");
         assert!(matches!(err, FilesystemError::InvalidData(_)));
     }
 
     /// A raw single-partition HFS image (a `partition-0.img` with no APM
-    /// wrapper) is a valid source for `emit_apm_disk_with_hfs`: it produces
+    /// wrapper) is a valid source for `emit_apm_disk_from`: it produces
     /// a fresh APM-wrapped disk with one `Apple_HFS` partition at block 64
     /// and zero drivers carried over.
     #[test]
@@ -480,9 +476,14 @@ mod tests {
         let mut src_cursor = Cursor::new(source_disk);
         let mut output: Vec<u8> = Vec::new();
         let mut out_cursor = Cursor::new(&mut output);
-        let report =
-            emit_apm_disk_with_hfs(&mut src_cursor, source_len, &hfs_image, &mut out_cursor)
-                .expect("emit succeeds against a non-APM source");
+        let report = emit_apm_disk_from(
+            &mut src_cursor,
+            source_len,
+            &mut std::io::Cursor::new(&hfs_image[..]),
+            hfs_image.len() as u64,
+            &mut out_cursor,
+        )
+        .expect("emit succeeds against a non-APM source");
 
         assert_eq!(report.drivers_copied, 0);
         // min_after_map = 1 + (1 + 0 + 1) = 3; drivers_end = 0; falls back

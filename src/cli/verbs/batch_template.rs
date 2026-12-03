@@ -27,8 +27,7 @@ use crate::cli::logging::log_stderr;
 #[derive(Debug, Args)]
 pub struct BatchTemplateArgs {
     /// Host directory to mirror.
-    #[arg(value_name = "HOSTDIR")]
-    pub source: PathBuf,
+    pub hostdir: PathBuf,
 
     /// Target image (and optional partition) the batch script will modify.
     /// Written verbatim into the script's `target` field.
@@ -89,10 +88,15 @@ enum Op {
 
 pub fn run(args: BatchTemplateArgs) -> Result<()> {
     let meta =
-        fs::metadata(&args.source).with_context(|| format!("stat {}", args.source.display()))?;
+        fs::metadata(&args.hostdir).with_context(|| format!("stat {}", args.hostdir.display()))?;
     if !meta.is_dir() {
-        bail!("{} is not a directory", args.source.display());
+        bail!("{} is not a directory", args.hostdir.display());
     }
+    // Absolute, so the script's `put` sources do not depend on the folder it is run from (LCO-029).
+    let source = plain_path(
+        fs::canonicalize(&args.hostdir)
+            .with_context(|| format!("resolving {}", args.hostdir.display()))?,
+    );
 
     let dst_root = normalize_dst(&args.dst)?;
     let includes = compile_patterns(&args.includes, args.icase)?;
@@ -100,8 +104,8 @@ pub fn run(args: BatchTemplateArgs) -> Result<()> {
 
     let mut ops: Vec<Op> = Vec::new();
     walk(
-        &args.source,
-        &args.source,
+        &source,
+        &source,
         &dst_root,
         &includes,
         &excludes,
@@ -110,19 +114,11 @@ pub fn run(args: BatchTemplateArgs) -> Result<()> {
         &mut ops,
     )?;
 
-    let target_str = match args.target.partition {
-        Some(n) => format!("{}@{n}", args.target.path.display()),
-        None => args.target.path.display().to_string(),
-    };
+    let target_str = target_string(&args.target);
     let script = Script {
         schema: "rb-cli-batch/1".to_string(),
         target: target_str,
-        created_by: format!(
-            "rb-cli batch-template {} --target {} --dst {}",
-            args.source.display(),
-            args.target.path.display(),
-            args.dst
-        ),
+        created_by: created_by(),
         operations: ops,
     };
 
@@ -143,6 +139,33 @@ pub fn run(args: BatchTemplateArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `IMG@N` as `batch` parses it; the selector prints its own `@` (it printed `@@N`, LCO-029).
+fn target_string(target: &ImageRef) -> String {
+    match &target.partition {
+        Some(n) => format!("{}{n}", target.path.display()),
+        None => target.path.display().to_string(),
+    }
+}
+
+/// `p` without Windows' `\\?\` verbatim prefix (kept on a UNC path), so the script stays readable.
+fn plain_path(p: PathBuf) -> PathBuf {
+    let plain = p
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|rest| !rest.starts_with("UNC\\"))
+        .map(PathBuf::from);
+    plain.unwrap_or(p)
+}
+
+/// The command line that made the script, every flag and the `@N` included, quoted for a shell.
+fn created_by() -> String {
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    format!("rb-cli {}", shell_words::join(argv))
 }
 
 fn normalize_dst(dst: &str) -> Result<String> {
@@ -197,9 +220,13 @@ fn walk(
         let path = entry.path();
         let name = match path.file_name().and_then(|n| n.to_str()) {
             Some(s) => s,
-            None => continue,
+            None => {
+                log_stderr(format!("  skip (name is not UTF-8): {}", path.display()));
+                continue;
+            }
         };
         if name.starts_with('.') {
+            log_stderr(format!("  skip (hidden): {}", path.display()));
             continue;
         }
         // Rooted with `/`, so an anchored pattern matches as it does in `ls` / `get` (LCO-008).
@@ -285,6 +312,26 @@ fn infer_type_creator(name: &str, default_type: &str, default_creator: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_verbatim_windows_path_loses_its_prefix_but_unc_keeps_it() {
+        assert_eq!(
+            plain_path(PathBuf::from(r"\\?\C:\a")),
+            PathBuf::from(r"C:\a")
+        );
+        let unc = PathBuf::from(r"\\?\UNC\srv\s");
+        assert_eq!(plain_path(unc.clone()), unc);
+        assert_eq!(plain_path(PathBuf::from("/tmp/a")), PathBuf::from("/tmp/a"));
+    }
+
+    #[test]
+    fn the_target_round_trips_through_image_ref() {
+        for s in ["d.img", "d.img@2", "d.img@s3"] {
+            let r = ImageRef::parse(s).unwrap();
+            assert_eq!(target_string(&r), s);
+            assert_eq!(ImageRef::parse(&target_string(&r)).unwrap(), r);
+        }
+    }
 
     fn dsts(ops: &[Op]) -> Vec<String> {
         ops.iter()

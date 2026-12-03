@@ -21,7 +21,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use disk_core::filesystem::{CreateFileOptions, EditableFilesystem, Filesystem};
 use rusty_backup::partition::resize::{apply_resize, compute_resize_plan};
-use rusty_backup::partition::sgi_hdd_builder::{build_sgi_efs_hdd, SgiHddOptions};
+use rusty_backup::partition::sgi_hdd_builder::{build_sgi_disk, SgiHddOptions};
 use rusty_backup::partition::PartitionTable;
 
 const SEED_NAME: &str = "seed.bin";
@@ -156,7 +156,7 @@ fn gui_grow_disk_then_partition(mut img: Vec<u8>, new_disk: u64, new_part: u64) 
 /// Build the 200 MiB IRIX disk and drop a seed file in its root.
 fn build_seeded_disk() -> Vec<u8> {
     let opts = SgiHddOptions::new(200 * 1024 * 1024, "resize");
-    let (img, _layout) = build_sgi_efs_hdd(&opts).expect("build dvh + EFS HDD");
+    let (img, _layout) = build_sgi_disk(&opts).expect("build dvh + EFS HDD");
     let (offset, _size) = efs_slice(&img);
 
     let mut fs = fs_unix::efs::EfsFilesystem::open(Cursor::new(img), offset).expect("open EFS");

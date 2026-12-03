@@ -242,13 +242,7 @@ fn fourcc_to_string(code: u32) -> String {
     }
 }
 
-fn hex_lower(b: &[u8]) -> String {
-    let mut s = String::with_capacity(b.len() * 2);
-    for byte in b {
-        s.push_str(&format!("{:02x}", byte));
-    }
-    s
-}
+use crate::model::checksum::hex_lower;
 
 fn format_with_commas(n: u64) -> String {
     let s = n.to_string();

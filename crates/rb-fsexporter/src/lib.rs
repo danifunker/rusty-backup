@@ -357,10 +357,27 @@ pub const MAX_DEPTH: usize = 1024;
 
 /// Files (symlinks included) and bytes (both forks) below and including `entry`.
 pub fn count(fs: &mut dyn Filesystem, entry: &FileEntry) -> Result<(usize, u64)> {
-    count_at(fs, entry, 0)
+    count_at(fs, entry, 0, None)
 }
 
-fn count_at(fs: &mut dyn Filesystem, entry: &FileEntry, depth: usize) -> Result<(usize, u64)> {
+/// [`count`] as [`extract`] with `opts` walks: subfolders only when recursive, symlinks only
+/// when created (FEX-009), so a progress bar built from it reaches its end.
+pub fn count_for(
+    fs: &mut dyn Filesystem,
+    entry: &FileEntry,
+    opts: &Options,
+) -> Result<(usize, u64)> {
+    count_at(fs, entry, 0, Some(opts))
+}
+
+fn count_at(
+    fs: &mut dyn Filesystem,
+    entry: &FileEntry,
+    depth: usize,
+    opts: Option<&Options>,
+) -> Result<(usize, u64)> {
+    let skip_links = opts.is_some_and(|o| o.symlinks == Symlinks::Skip);
+    let flat = opts.is_some_and(|o| !o.recursive);
     Ok(match entry.entry_type {
         EntryType::File => (
             1,
@@ -368,15 +385,25 @@ fn count_at(fs: &mut dyn Filesystem, entry: &FileEntry, depth: usize) -> Result<
                 .size
                 .saturating_add(entry.resource_fork_size.unwrap_or(0)),
         ),
+        EntryType::Symlink if skip_links => (0, 0),
         EntryType::Symlink => (1, 0),
         EntryType::Special => (0, 0),
+        // Only the starting folder is entered without `recursive`, as the walker does (it also
+        // enters a nameless child when no volume folder is made).
+        EntryType::Directory
+            if flat
+                && depth > 0
+                && !(is_volume_root(entry) && opts.is_some_and(|o| !o.volume_folder)) =>
+        {
+            (0, 0)
+        }
         EntryType::Directory => {
             if depth >= MAX_DEPTH {
                 bail!("{}: folders nest deeper than {MAX_DEPTH}", entry.path);
             }
             let mut total = (0usize, 0u64);
             for child in fs.list_directory(entry)? {
-                let (f, b) = count_at(fs, &child, depth + 1)?;
+                let (f, b) = count_at(fs, &child, depth + 1, opts)?;
                 total = (total.0.saturating_add(f), total.1.saturating_add(b));
             }
             total
@@ -618,11 +645,14 @@ impl Walker<'_> {
     fn file(&mut self, entry: &FileEntry, dest: &Path, name: &str) -> Result<()> {
         let mode = self.opts.fork_mode;
         let target = fork_export::primary_output_path(entry, dest, name, mode);
-        if !self.settle_existing(target.as_path())? {
+        // Every file this writes, so a `._name` left without its data file is not overwritten unasked (FEX-011).
+        let outputs = output_paths(entry, dest, name, mode, true);
+        let taken = outputs.iter().find(|p| p.symlink_metadata().is_ok());
+        if !self.settle_existing(taken.unwrap_or(&target))? {
             return Ok(());
         }
         // Only what this mode writes, so an unrelated `name.bin` link is left alone.
-        for path in output_paths(entry, dest, name, mode, true) {
+        for path in outputs {
             self.clear_symlink(path.as_path())?;
         }
         self.host.started(entry);

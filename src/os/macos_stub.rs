@@ -208,10 +208,6 @@ fn open_error(path: &Path, e: std::io::Error) -> anyhow::Error {
     anyhow::Error::new(e).context(format!("cannot open {}", path.display()))
 }
 
-pub(crate) fn open_device_for_inspect(path: &Path) -> Result<File> {
-    File::open(path).map_err(|e| open_error(path, e))
-}
-
 /// `/dev/disk2` -> `/dev/rdisk2`. The raw node is unbuffered, which is what the
 /// native module writes through and what makes a restore run at disk speed
 /// rather than through the buffer cache.

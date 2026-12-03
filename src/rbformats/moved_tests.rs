@@ -18,7 +18,7 @@ mod qcow2 {
     /// one path.
     #[test]
     fn acceptance_apm_hfs_round_trip_through_qcow2_edit() {
-        use crate::fs::hfs_clone::emit_apm_disk_with_hfs;
+        use crate::fs::hfs_clone::emit_apm_disk_from;
         use disk_core::filesystem::CreateFileOptions;
         use fs_mac::hfs::create_blank_hfs;
         use part_tables::apm::build_minimal_apm;
@@ -43,13 +43,14 @@ mod qcow2 {
             .expect("create_blank_hfs");
         let mut raw_disk: Vec<u8> = Vec::new();
         let src_len = source.len() as u64;
-        emit_apm_disk_with_hfs(
+        emit_apm_disk_from(
             &mut Cursor::new(source),
             src_len,
-            &hfs,
+            &mut Cursor::new(&hfs[..]),
+            hfs.len() as u64,
             &mut Cursor::new(&mut raw_disk),
         )
-        .expect("emit_apm_disk_with_hfs");
+        .expect("emit_apm_disk_from");
         let disk_size = raw_disk.len() as u64;
         let hfs_partition_offset = (hfs_start as u64) * 512;
 

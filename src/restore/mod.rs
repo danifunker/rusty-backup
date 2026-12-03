@@ -271,13 +271,12 @@ pub fn calculate_restore_layout(
                 .find(|s| s.index == pm.index)
                 .map(|s| &s.size_choice)
                 .unwrap_or(&RestoreSizeChoice::Original);
-            let size = compute_partition_size(
-                choice,
-                pm,
-                0,
-                target_size,
-                restore_size_floor(metadata, pm),
-            );
+            let floor = restore_size_floor(metadata, pm);
+            let size = compute_partition_size(choice, pm, 0, target_size, floor);
+            // The same floor every partitioned layout is held to below (RST-019).
+            if size < floor {
+                bail!("The volume's size ({size}) is smaller than its minimum ({floor})");
+            }
             return Ok(vec![PartitionSizeOverride {
                 index: 0,
                 start_lba: 0,
@@ -1699,42 +1698,7 @@ fn run_single_file_chd_restore_resize(
         );
     }
 
-    // Pre-flight: reject Custom shrinks that would clobber live filesystem
-    // data. `compute_partition_size` accepts any 512-aligned Custom value;
-    // the per-FS `resize_filesystem_for` would later refuse, but the
-    // failure surfaces mid-restore — half the new partition table written,
-    // half the body copied. Catch it here using the minimum-size hints
-    // persisted at backup time (or `imaged_size_bytes` as a last resort).
-    for ov in &overrides {
-        let pm = match metadata.partitions.iter().find(|p| p.index == ov.index) {
-            Some(p) => p,
-            None => continue,
-        };
-        // Floor uses the smallest known-safe size for this partition:
-        // defragmented < minimum < imaged. If none is known, skip the
-        // check (we'd rather attempt the resize than spuriously refuse).
-        let floor = pm.defragmented_min_size_bytes.or(pm.minimum_size_bytes).or(
-            if pm.imaged_size_bytes > 0 {
-                Some(pm.imaged_size_bytes)
-            } else {
-                None
-            },
-        );
-        if let Some(min) = floor {
-            if ov.export_size < min {
-                bail!(
-                    "partition-{} target size ({} bytes) is below its filesystem \
-                     minimum ({} bytes). Pick \"Minimum\" instead, or raise the \
-                     custom size to at least {} bytes.",
-                    ov.index,
-                    ov.export_size,
-                    min,
-                    min,
-                );
-            }
-        }
-    }
-
+    // A Custom size below the filesystem's floor was already refused by `calculate_restore_layout` (RST-019).
     set_operation(&progress, "Opening the disk image...");
     let (mut image, _) = crate::model::source_reader::open_disk_container(&container_path)
         .with_context(|| format!("failed to open {}", container_path.display()))?;
@@ -3364,6 +3328,23 @@ mod tests {
             bad_sectors: vec![],
             extended_container: None,
         }
+    }
+
+    #[test]
+    fn a_superfloppy_custom_size_below_its_floor_is_refused() {
+        const MIB: u64 = 1024 * 1024;
+        let mut metadata = apm_metadata(vec![apm_part(0, 0, 8 * MIB, 4 * MIB)], 8 * MIB);
+        metadata.partition_table_type = "None".to_string();
+        let size = |bytes| {
+            [RestorePartitionSize {
+                index: 0,
+                size_choice: RestoreSizeChoice::Custom(bytes),
+            }]
+        };
+        let al = RestoreAlignment::Original;
+        assert!(calculate_restore_layout(&metadata, &al, &size(2 * MIB), 64 * MIB).is_err());
+        let ok = calculate_restore_layout(&metadata, &al, &size(6 * MIB), 64 * MIB).unwrap();
+        assert_eq!(ok[0].export_size, 6 * MIB);
     }
 
     /// The 2026-08-04 report: a 119.2 GiB APM disk restored onto 111.8 GiB with

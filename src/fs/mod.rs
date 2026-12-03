@@ -2467,7 +2467,13 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                 // own contents - FAT under 0x07 is the common case. Hand it to
                 // full detection rather than refusing on the strength of a
                 // label the disk has already contradicted.
-                _ => open_filesystem_with_passphrase(reader, partition_offset, 0x00, None, None),
+                _ => open_filesystem_with_passphrase(
+                    reader,
+                    partition_offset,
+                    0x00,
+                    None,
+                    passphrase,
+                ),
             }
         }
         // Linux — detect ext / btrfs / xfs by magic bytes.
@@ -3597,30 +3603,12 @@ fn compact_partition_reader_by_string<R: Read + Seek + Send + 'static>(
                 })?;
             Ok(Some((Box::new(compact), info)))
         }
-        "Apple_UNIX_SVR2" | "Apple_UNIX_SRVR2" => {
-            let fs_type = detect_filesystem_type(&mut reader, partition_offset);
-            match fs_type {
-                "ext" => {
-                    let (compact, info) =
-                        CompactExtReader::new(reader, partition_offset).map_err(|e| {
-                            format!(
-                                "CompactExtReader::new failed at offset {partition_offset}: {e}"
-                            )
-                        })?;
-                    Ok(Some((Box::new(compact), info)))
-                }
-                "btrfs" => {
-                    let (compact, info) = CompactBtrfsReader::new(reader, partition_offset)
-                        .map_err(|e| {
-                            format!(
-                                "CompactBtrfsReader::new failed at offset {partition_offset}: {e}"
-                            )
-                        })?;
-                    Ok(Some((Box::new(compact), info)))
-                }
-                _ => Ok(None),
-            }
-        }
+        // A/UX and Linux-on-Mac put any Unix filesystem here (ext, btrfs, XFS, UFS, JFS): the content decides (FSG-013).
+        "Apple_UNIX_SVR2" | "Apple_UNIX_SRVR2" => Ok(compact_reader_for_detected(
+            reader,
+            partition_offset,
+            keep_swap,
+        )),
         // Rhapsody's NeXT label rides in front of the UFS; see the read path's arm.
         "Apple_Rhapsody_UFS" => Ok(next_label_compact_reader(reader, partition_offset)),
         "Apple_PRODOS" | "Apple_ProDOS" => {

@@ -1412,7 +1412,6 @@ fn run_backup_inner(
         factory,
         &partitions,
         config.sector_by_sector,
-        is_superfloppy,
         config.precomputed_minimum_sizes.as_deref(),
         &progress,
     );
@@ -1629,44 +1628,6 @@ fn run_backup_inner(
     let split_bytes = config.split_size_mib.map(|mib| mib as u64 * 1024 * 1024);
     let mut partition_metadata = Vec::new();
     let mut overall_bytes_done: u64 = 0;
-
-    // Export mbr-min.bin for MBR tables: a copy of the MBR with each
-    // partition's total_sectors reduced to the effective (imaged) size.
-    if let PartitionTable::Mbr(_) = &table {
-        let mut min_sectors: Vec<(usize, u32)> = Vec::new();
-        for (i, part) in partitions.iter().enumerate() {
-            if part.is_logical {
-                continue; // logical partitions live in EBRs, not the MBR
-            }
-            if part.is_extended_container {
-                // Sum effective sizes of all logical partitions inside this container
-                let logical_sum: u64 = partitions
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.is_logical)
-                    .map(|(j, _)| effective_sizes[j])
-                    .sum();
-                let new_sectors = (logical_sum / 512) as u32;
-                min_sectors.push((part.index, new_sectors));
-            } else {
-                let new_sectors = (effective_sizes[i] / 512) as u32;
-                min_sectors.push((part.index, new_sectors));
-            }
-        }
-        if let Err(e) = format::export_mbr_min(&mbr_bytes, &min_sectors, &backup_folder) {
-            log(
-                &progress,
-                LogLevel::Warning,
-                format!("Failed to export mbr-min.bin: {e}"),
-            );
-        } else {
-            log(
-                &progress,
-                LogLevel::Info,
-                "Exported minimum-size MBR (mbr-min.bin)",
-            );
-        }
-    }
 
     let sizes::BackupTotals {
         total_display_bytes,

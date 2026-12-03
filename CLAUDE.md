@@ -52,7 +52,7 @@ only: `CARGO_PROFILE_DEV_DEBUG=2 cargo build` (or `cargo test`). Never put
 - Version is set at compile time via `APP_VERSION` environment variable in `build.rs`
 - Debug builds: `{version}-dev` (e.g., `0.1.0-dev`)
 - Release builds: `RELEASE_VERSION` env var or falls back to `CARGO_PKG_VERSION`
-- CI/CD uses date-based versioning: `YYYYMMDDHHMM` format
+- CI/CD uses date-based versioning: `YYYY-MM-DD-HH-MM` (UTC), tagged `v<version>`
 
 ### Cross-Platform Icons
 - Icons are embedded at compile time from `assets/icons/`

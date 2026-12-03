@@ -4,7 +4,7 @@
 
 use fs_mac::hfs::create_blank_hfs;
 use part_tables::apm::build_minimal_apm;
-use rusty_backup::fs::hfs_clone::emit_apm_disk_with_hfs;
+use rusty_backup::fs::hfs_clone::emit_apm_disk_from;
 use std::io::Cursor;
 
 fn main() {
@@ -25,10 +25,11 @@ fn main() {
     let hfs = create_blank_hfs((total_blocks - hfs_start) as u64 * 512, 4096, "TestDisk").unwrap();
     let mut out: Vec<u8> = Vec::new();
     let src_len = source.len() as u64;
-    emit_apm_disk_with_hfs(
+    emit_apm_disk_from(
         &mut Cursor::new(source),
         src_len,
-        &hfs,
+        &mut Cursor::new(&hfs[..]),
+        hfs.len() as u64,
         &mut Cursor::new(&mut out),
     )
     .unwrap();

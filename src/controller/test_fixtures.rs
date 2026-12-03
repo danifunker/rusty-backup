@@ -32,8 +32,8 @@ pub fn mbr_with_gap(dir: &std::path::Path) -> std::path::PathBuf {
 
 /// A 64 MiB IRIX disk: an SGI volume header and one EFS partition.
 pub fn sgi_efs_disk(dir: &std::path::Path) -> std::path::PathBuf {
-    use crate::partition::sgi_hdd_builder::{build_sgi_efs_hdd, SgiHddOptions};
-    let (img, _) = build_sgi_efs_hdd(&SgiHddOptions::new(64 << 20, "tui")).expect("SGI disk");
+    use crate::partition::sgi_hdd_builder::{build_sgi_disk, SgiHddOptions};
+    let (img, _) = build_sgi_disk(&SgiHddOptions::new(64 << 20, "tui")).expect("SGI disk");
     let path = dir.join("irix.img");
     std::fs::write(&path, img).expect("write irix.img");
     path

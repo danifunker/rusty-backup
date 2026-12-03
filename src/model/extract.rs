@@ -198,7 +198,7 @@ impl Plan<'_> {
             }
             return Ok(0);
         }
-        let (files, bytes) = rb_fsexporter::count(fs, entry)?;
+        let (files, bytes) = rb_fsexporter::count_for(fs, entry, &opts)?;
         if let Ok(mut g) = status.lock() {
             g.files_total = files;
             g.bytes_total = bytes;

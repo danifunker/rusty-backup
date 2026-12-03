@@ -12,8 +12,3 @@ pub fn write_sgi_efs_hdd<W: Write + Seek>(
 ) -> Result<SgiHddLayout> {
     write_sgi_disk(sink, opts)
 }
-
-/// The name the app's tests have always called; same as [`build_sgi_disk`].
-pub fn build_sgi_efs_hdd(opts: &SgiHddOptions) -> Result<(Vec<u8>, SgiHddLayout)> {
-    build_sgi_disk(opts)
-}

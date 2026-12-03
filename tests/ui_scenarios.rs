@@ -2253,9 +2253,9 @@ impl ResizeTarget {
         use rusty_backup::controller::inspect::{
             InspectAction, InspectController, InspectServices, InspectSource, JobRegistry, NoNotify,
         };
-        use rusty_backup::partition::sgi_hdd_builder::{build_sgi_efs_hdd, SgiHddOptions};
-        let (img, _) = build_sgi_efs_hdd(&SgiHddOptions::new(64 << 20, "scenario"))
-            .map_err(|e| e.to_string())?;
+        use rusty_backup::partition::sgi_hdd_builder::{build_sgi_disk, SgiHddOptions};
+        let (img, _) =
+            build_sgi_disk(&SgiHddOptions::new(64 << 20, "scenario")).map_err(|e| e.to_string())?;
         let path = self.dir.path().join("irix.img");
         std::fs::write(&path, img).map_err(|e| e.to_string())?;
         let mut inspect = InspectController::new(InspectServices {

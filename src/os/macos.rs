@@ -36,7 +36,7 @@ use anyhow::{bail, Context, Result};
 use libc::statfs;
 use objc2_core_foundation::{
     kCFRunLoopDefaultMode, CFBoolean, CFDictionary, CFMutableDictionary, CFNumber, CFRunLoop,
-    CFString, CFURL,
+    CFString, CFType, ConcreteType, CFURL,
 };
 
 use objc2_disk_arbitration::{
@@ -117,7 +117,7 @@ pub fn get_device_size(file: &std::fs::File) -> Option<u64> {
 
 /// Whether the kernel will accept writes to the media behind `file`; `None`
 /// for anything that is not a disk device. A locked SD card answers `false`.
-pub fn media_is_writable(file: &File) -> Option<bool> {
+fn media_is_writable(file: &File) -> Option<bool> {
     use std::os::unix::io::AsRawFd;
     let mut writable: u32 = 0;
     let r = unsafe { libc::ioctl(file.as_raw_fd(), DKIOCISWRITABLE, &mut writable) };
@@ -131,44 +131,34 @@ pub fn media_is_writable(file: &File) -> Option<bool> {
 // Helper: extract typed values from an untyped CFDictionary
 // ---------------------------------------------------------------------------
 
-/// Extract a `CFString` value from an untyped `CFDictionary` using a known key.
-unsafe fn dict_get_string(dict: &CFDictionary, key: &CFString) -> Option<String> {
+/// The value under `key` when it is a `T`: a CF value of another type reads as absent, not
+/// as a `T` (OSD-019). Safety: `dict` is a live CF dictionary keyed by CF strings.
+unsafe fn dict_get<'a, T: ConcreteType>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a T> {
     let raw = unsafe { dict.value((key as *const CFString).cast()) };
     if raw.is_null() {
         return None;
     }
-    let cf_str = unsafe { &*(raw as *const CFString) };
-    Some(cf_str.to_string())
+    unsafe { &*(raw as *const CFType) }.downcast_ref::<T>()
+}
+
+/// Extract a `CFString` value from an untyped `CFDictionary`.
+unsafe fn dict_get_string(dict: &CFDictionary, key: &CFString) -> Option<String> {
+    unsafe { dict_get::<CFString>(dict, key) }.map(|s| s.to_string())
 }
 
 /// Extract a `CFBoolean` value from an untyped `CFDictionary`.
 unsafe fn dict_get_bool(dict: &CFDictionary, key: &CFString) -> Option<bool> {
-    let raw = unsafe { dict.value((key as *const CFString).cast()) };
-    if raw.is_null() {
-        return None;
-    }
-    let cf_bool = unsafe { &*(raw as *const CFBoolean) };
-    Some(cf_bool.as_bool())
+    unsafe { dict_get::<CFBoolean>(dict, key) }.map(|b| b.as_bool())
 }
 
 /// Extract a `CFNumber` value as `i64` from an untyped `CFDictionary`.
 unsafe fn dict_get_number(dict: &CFDictionary, key: &CFString) -> Option<i64> {
-    let raw = unsafe { dict.value((key as *const CFString).cast()) };
-    if raw.is_null() {
-        return None;
-    }
-    let cf_num = unsafe { &*(raw as *const CFNumber) };
-    cf_num.as_i64()
+    unsafe { dict_get::<CFNumber>(dict, key) }.and_then(|n| n.as_i64())
 }
 
 /// Extract a `CFURL` value and convert to a `PathBuf`.
 unsafe fn dict_get_url_path(dict: &CFDictionary, key: &CFString) -> Option<PathBuf> {
-    let raw = unsafe { dict.value((key as *const CFString).cast()) };
-    if raw.is_null() {
-        return None;
-    }
-    let cf_url = unsafe { &*(raw as *const CFURL) };
-    cf_url.to_file_path()
+    unsafe { dict_get::<CFURL>(dict, key) }.and_then(|u| u.to_file_path())
 }
 
 // ---------------------------------------------------------------------------
@@ -902,6 +892,9 @@ fn reuse_elevated_device(path: &str, needs_write: bool) -> Option<SharedDevice> 
 /// covers the requested access.
 fn cached_authopen(path: &str, flags: libc::c_int) -> Result<SharedDevice> {
     let needs_write = flags & libc::O_ACCMODE != libc::O_RDONLY;
+    // One escalation at a time, so a second asker reuses the first's descriptor, not a second dialog (OSD-020).
+    static ESCALATING: Mutex<()> = Mutex::new(());
+    let _one = ESCALATING.lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(shared) = reuse_elevated_device(path, needs_write) {
         return Ok(shared);
@@ -1026,7 +1019,7 @@ const AUTHOPEN_TIMEOUT: libc::time_t = 120;
 
 /// `authopen` answered but handed back no descriptor (R11).
 #[derive(Debug)]
-pub struct AuthopenRefused {
+struct AuthopenRefused {
     /// errno the helper reported; `ECANCELED` when the user dismissed the dialog.
     errno: i32,
     /// What the helper printed to stderr, if anything.
@@ -1071,7 +1064,7 @@ impl std::error::Error for AuthopenRefused {}
 
 /// Whether an escalation error is the user cancelling the dialog, through any
 /// context layers the callers added.
-pub fn is_authorization_cancelled(err: &anyhow::Error) -> bool {
+fn is_authorization_cancelled(err: &anyhow::Error) -> bool {
     err.downcast_ref::<AuthopenRefused>()
         .is_some_and(AuthopenRefused::cancelled)
 }
