@@ -454,9 +454,7 @@ impl RestoreState {
 
     fn move_focus(&mut self, delta: isize) {
         let fields = self.fields();
-        let n = fields.len() as isize;
-        let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0);
-        self.focus = fields[((at as isize + delta).rem_euclid(n)) as usize];
+        self.focus = super::step_in(&fields[..], self.focus, delta);
     }
 
     /// Keep the focus on a row that still exists (the form follows the controller).

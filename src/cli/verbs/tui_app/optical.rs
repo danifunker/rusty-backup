@@ -27,8 +27,7 @@ use super::{
 };
 #[cfg(feature = "chd")]
 use crate::controller::app::chd::{
-    codec_choices, codec_label, hunk_presets, modes_for, unit_size_for, ChdOptionsControl,
-    ChdOptionsMode,
+    codec_choices, hunk_presets, modes_for, ChdOptionsControl, ChdOptionsMode,
 };
 use crate::controller::app::{RateTracker, RecentHandle, RecentMode};
 #[cfg(feature = "chd")]
@@ -317,9 +316,7 @@ impl OpticalState {
 
     fn move_focus(&mut self, delta: isize) {
         let rows = self.rows();
-        let at = rows.iter().position(|r| *r == self.focus).unwrap_or(0) as isize;
-        let n = rows.len() as isize;
-        self.focus = rows[((at + delta).rem_euclid(n)) as usize];
+        self.focus = super::step_in(&rows[..], self.focus, delta);
     }
 
     /// Step the focused row's choice; `false` leaves Left / Right to tab switching.
@@ -490,16 +487,8 @@ impl OpticalState {
     }
 
     fn chd_info_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Esc | KeyCode::Enter => {
-                self.chd_scroll = 0;
-                self.act(OpticalAction::CloseChdInfo);
-            }
-            KeyCode::Up | KeyCode::Char('k') => self.chd_scroll = self.chd_scroll.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.chd_scroll += 1,
-            KeyCode::PageUp => self.chd_scroll = self.chd_scroll.saturating_sub(10),
-            KeyCode::PageDown => self.chd_scroll += 10,
-            _ => {}
+        if super::text_window_key(code, &mut self.chd_scroll) {
+            self.act(OpticalAction::CloseChdInfo);
         }
     }
 
@@ -1063,28 +1052,13 @@ impl App {
 
     #[cfg(feature = "chd")]
     fn optical_chd_row(&self, o: &OpticalState, row: ORow) -> (&'static str, String) {
-        match row {
-            ORow::ChdMode => ("CHD:", format!("< {} >", o.chd.mode.label())),
-            ORow::ChdHunk => {
-                let h = o.chd.custom.hunk_size;
-                let unit = unit_size_for(ChdProfile::Cd);
-                let err = o
-                    .chd
-                    .validate(ChdProfile::Cd)
-                    .err()
-                    .map(|e| format!("  {e}"))
-                    .unwrap_or_default();
-                ("  Hunk:", format!("< {h} >  (unit {unit} bytes){err}"))
-            }
-            ORow::ChdCodec(slot) => {
-                let label = ["  Codec 1:", "  Codec 2:", "  Codec 3:", "  Codec 4:"][slot.min(3)];
-                (
-                    label,
-                    format!("< {} >", codec_label(o.chd.custom.codecs[slot])),
-                )
-            }
-            _ => ("", String::new()),
-        }
+        let row = match row {
+            ORow::ChdMode => super::ChdRow::Mode,
+            ORow::ChdHunk => super::ChdRow::Hunk,
+            ORow::ChdCodec(slot) => super::ChdRow::Codec(slot),
+            _ => return ("", String::new()),
+        };
+        super::chd_option_row(&o.chd, ChdProfile::Cd, row)
     }
 
     #[cfg(not(feature = "chd"))]

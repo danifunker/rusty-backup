@@ -437,6 +437,7 @@ pub(crate) fn level_of(message: &str) -> (LogLevel, &str) {
 }
 
 /// A `Send` sink for engine callbacks that queues each line at the level it is marked with.
+#[cfg(feature = "chd")]
 fn log_sink(progress: &Arc<Mutex<BackupProgress>>) -> impl Fn(&str) + Send + Sync + 'static {
     let progress = Arc::clone(progress);
     move |msg: &str| {

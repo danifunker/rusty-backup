@@ -92,9 +92,7 @@ impl DialogWindow {
     }
 
     fn step(&mut self, rows: &[DRow], delta: isize) {
-        let n = rows.len() as isize;
-        let at = rows.iter().position(|r| *r == self.sel).unwrap_or(0);
-        self.sel = rows[((at as isize + delta).rem_euclid(n)) as usize];
+        self.sel = super::step_in(rows, self.sel, delta);
     }
 
     /// Move the cursor; `None` when the key is not a move.

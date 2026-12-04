@@ -102,9 +102,7 @@ impl WriterWindow {
 
     fn step(&mut self, w: &DiskWriteController, delta: isize) {
         let rows = Self::rows(w);
-        let n = rows.len() as isize;
-        let at = rows.iter().position(|r| *r == self.sel).unwrap_or(0);
-        self.sel = rows[((at as isize + delta).rem_euclid(n)) as usize];
+        self.sel = super::step_in(&rows[..], self.sel, delta);
     }
 
     /// Keep the cursor on a row that is still shown.

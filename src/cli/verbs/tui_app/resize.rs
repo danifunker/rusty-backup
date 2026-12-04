@@ -81,9 +81,7 @@ impl ResizeWindow {
 
     fn step(&mut self, c: &ResizeController, delta: isize) {
         let rows = Self::rows(c);
-        let n = rows.len() as isize;
-        let at = rows.iter().position(|r| *r == self.sel).unwrap_or(0);
-        self.sel = rows[((at as isize + delta).rem_euclid(n)) as usize];
+        self.sel = super::step_in(&rows[..], self.sel, delta);
     }
 
     /// Keep the cursor on a row that is still shown.

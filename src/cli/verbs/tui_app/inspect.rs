@@ -637,9 +637,7 @@ impl InspectState {
 
     fn emove(&mut self, delta: isize) {
         let rows = self.erows();
-        let n = rows.len() as isize;
-        let at = rows.iter().position(|r| *r == self.esel).unwrap_or(0);
-        self.esel = rows[((at as isize + delta).rem_euclid(n)) as usize];
+        self.esel = super::step_in(&rows[..], self.esel, delta);
         self.mib_typing = None;
     }
 
@@ -834,14 +832,8 @@ impl InspectState {
     }
 
     fn chd_info_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Esc => {
-                self.scroll = 0;
-                self.act(InspectAction::CloseChdInfo);
-            }
-            KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.scroll += 1,
-            _ => {}
+        if super::text_window_key(code, &mut self.scroll) {
+            self.act(InspectAction::CloseChdInfo);
         }
     }
 
@@ -1650,8 +1642,10 @@ impl App {
             );
             frame.render_widget(Clear, popup);
             frame.render_widget(
-                Paragraph::new(Text::from(lines))
-                    .block(self.pane_block("CHD Info  (Up/Down scroll, Esc close)", true)),
+                Paragraph::new(Text::from(lines)).block(self.pane_block(
+                    "CHD Info  (Up/Down, PgUp/PgDn scroll, Esc/Enter close)",
+                    true,
+                )),
                 popup,
             );
         }
