@@ -1030,6 +1030,12 @@ impl BrowserPaneController {
         if self.queue_locked() {
             return "Wait for the apply to finish first.".to_string();
         }
+        if self.listing.path_is_shared(edit.entry()) {
+            return format!(
+                "This folder lists more than one entry named '{}'; it can't be changed here.",
+                edit.entry().name
+            );
+        }
         let said = self.queue.stage_metadata(edit);
         self.auto_apply();
         said

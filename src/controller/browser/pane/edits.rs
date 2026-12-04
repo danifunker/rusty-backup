@@ -721,9 +721,9 @@ impl BrowserPaneController {
         Ok(fx)
     }
 
+    /// The listed entry a row's name stands for (a duplicated name's row is `NAME [2]`, MCM-009).
     pub(super) fn entry_named(&self, name: &str) -> Option<FileEntry> {
-        let entries = self.listing.entries();
-        entries.iter().find(|e| e.name == name).cloned()
+        self.listing.entry_by_handle(name).cloned()
     }
 
     fn delete(&mut self) -> Vec<Effect> {
@@ -746,6 +746,9 @@ impl BrowserPaneController {
         let pairs = self.selected_pairs();
         if pairs.is_empty() {
             return msg("nothing selected to delete.");
+        }
+        if let Some((_, e)) = pairs.iter().find(|(_, e)| self.listing.path_is_shared(e)) {
+            return msg(duplicate_refusal(&e.name));
         }
         if !self.listing.is_host() && !self.profile.staging {
             let n = pairs.len();
@@ -821,10 +824,22 @@ impl BrowserPaneController {
             return deep;
         };
         let adds = self.queue.pending_adds_for(&cwd.path);
+        // Built once: a lookup per selected row rebuilt them all, quadratic in a big folder.
+        let listed: Vec<(String, &FileEntry)> = self
+            .listing
+            .handles()
+            .into_iter()
+            .zip(self.listing.entries())
+            .collect();
         let names = self.listing.selection().iter();
         let top = names.filter_map(|n| {
             let add = adds.iter().find(|e| &e.name == n).cloned();
-            add.or_else(|| self.entry_named(n))
+            add.or_else(|| {
+                listed
+                    .iter()
+                    .find(|(h, _)| h == n)
+                    .map(|(_, e)| (*e).clone())
+            })
         });
         top.map(|e| (cwd.clone(), e)).chain(deep).collect()
     }
@@ -930,6 +945,9 @@ impl BrowserPaneController {
         }
         if !self.can_edit_names() {
             return Vec::new();
+        }
+        if self.listing.path_is_shared(&entry) {
+            return msg(duplicate_refusal(&entry.name));
         }
         let name = entry.name.clone();
         let mut spec = self.name_spec(purpose::RENAME, &parent.path, Some(&name));
@@ -1491,6 +1509,14 @@ impl BrowserPaneController {
         self.poll_wrapper();
         fx
     }
+}
+
+/// Why an edit to one of two same-named entries is refused: edits are kept by path, which they share.
+fn duplicate_refusal(name: &str) -> String {
+    format!(
+        "this folder lists more than one entry named '{name}'; they can be copied out, but not \
+         changed here"
+    )
 }
 
 #[cfg(test)]

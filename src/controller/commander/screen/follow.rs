@@ -91,7 +91,11 @@ impl CommanderController {
 
     /// The View menu for the active pane: its listing styles, quick view, the log and help.
     pub fn view_menu(&self) -> Vec<ViewMenuItem> {
-        let side = self.active;
+        self.view_menu_for(self.active)
+    }
+
+    /// The View menu of `side`'s own button: that pane's listing styles, then the shared toggles.
+    pub fn view_menu_for(&self, side: Side) -> Vec<ViewMenuItem> {
         let pane = self.pane(side);
         let mut items: Vec<ViewMenuItem> = pane
             .profile()

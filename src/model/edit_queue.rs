@@ -527,6 +527,21 @@ pub enum MetadataEdit {
     },
 }
 
+impl MetadataEdit {
+    /// The entry the edit changes.
+    pub fn entry(&self) -> &FileEntry {
+        match self {
+            MetadataEdit::TypeCreator { entry, .. }
+            | MetadataEdit::ProdosType { entry, .. }
+            | MetadataEdit::Dates { entry, .. }
+            | MetadataEdit::Permissions { entry, .. }
+            | MetadataEdit::Owner { entry, .. }
+            | MetadataEdit::SetXattr { entry, .. }
+            | MetadataEdit::RemoveXattr { entry, .. } => entry,
+        }
+    }
+}
+
 /// Staged-edit queue with the predicates and mutations the GUI needs while the
 /// user is staging changes. The queue is "dumb" — applying edits is still done
 /// via [`apply_edit`]; this type only owns the list and answers questions

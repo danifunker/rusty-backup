@@ -72,6 +72,8 @@ pub fn build_display_rows(
     remote_host: bool,
 ) -> Vec<DisplayRow> {
     let cwd_path = listing.cwd_path().to_string();
+    // A duplicated name's rows carry their handles, so an action names one entry (MCM-009).
+    let mut handles = listing.handles().into_iter();
     let mut base: Vec<DisplayRow> = listing
         .current_rows()
         .into_iter()
@@ -96,7 +98,13 @@ pub fn build_display_rows(
                 in_folder: false,
                 loading: false,
             },
-            Row::Entry(e) => entry_row(e, queue, wrapper_tree, remote_host, 0),
+            Row::Entry(e) => {
+                let mut row = entry_row(e, queue, wrapper_tree, remote_host, 0);
+                if let Some(h) = handles.next() {
+                    row.name = h;
+                }
+                row
+            }
         })
         .collect();
 

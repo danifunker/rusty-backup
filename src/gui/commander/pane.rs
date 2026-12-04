@@ -85,7 +85,8 @@ impl PaneView {
         out: &mut Vec<CommanderAction>,
     ) {
         let pane = ctl.pane(self.side);
-        self.source_bar(ui, pane, out);
+        let view = ctl.view_menu_for(self.side);
+        self.source_bar(ui, pane, &view, out);
         self.path_line(ui, pane, out);
         ui.separator();
 
@@ -223,9 +224,11 @@ impl PaneView {
         &self,
         ui: &mut egui::Ui,
         pane: &BrowserPaneController,
+        view: &[rusty_backup::controller::commander::ViewMenuItem],
         out: &mut Vec<CommanderAction>,
     ) {
         let mut source_action = None;
+        let mut view_action = None;
 
         // Row 1: source selection + pane lifecycle (Close / Apply / Discard).
         // Wrapped so the picker + lifecycle buttons flow onto a second line on a
@@ -334,6 +337,13 @@ impl PaneView {
         // overlapping the New Folder button.
         if pane.listing.is_loaded() {
             ui.horizontal_wrapped(|ui| {
+                // This pane's own View menu: its listing style, then the shared toggles.
+                ui.menu_button("View", |ui| {
+                    if let Some(action) = super::view_menu_body(ui, view) {
+                        view_action = Some(action);
+                        ui.close();
+                    }
+                });
                 // Filesystem / partition dropdown (image panes only; host
                 // folders have none). An optical disc lists its filesystems
                 // (ISO 9660 + any hybrid Mac side); every other image lists its
@@ -403,6 +413,7 @@ impl PaneView {
         if let Some(action) = source_action {
             self.pane_action(out, action);
         }
+        out.extend(view_action);
     }
 
     /// The "Pending edits" list: every staged edit in plain words, in apply order, each removable.

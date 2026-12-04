@@ -194,6 +194,25 @@ impl DirListing {
             .unwrap_or(&[])
     }
 
+    /// The current rows' handles, in [`entries`](Self::entries) order: a name the folder holds
+    /// more than once reads `NAME [2]`, `NAME [3]`... after its first, so one row is one entry (MCM-009).
+    pub fn handles(&self) -> Vec<String> {
+        unique_handles(self.entries())
+    }
+
+    /// True when another entry in the current folder has `e`'s path (a duplicated name), so edits,
+    /// which are kept by path, could not tell the two apart.
+    pub fn path_is_shared(&self, e: &FileEntry) -> bool {
+        self.entries().iter().filter(|x| x.path == e.path).count() > 1
+    }
+
+    /// The current folder's entry with this row handle.
+    pub fn entry_by_handle(&self, handle: &str) -> Option<&FileEntry> {
+        let handles = self.handles();
+        let at = handles.iter().position(|h| h == handle)?;
+        self.entries().get(at)
+    }
+
     /// Rows to render: a leading `..` when [`show_parent`](Self::show_parent)
     /// is set, then each sorted child.
     pub fn current_rows(&self) -> Vec<Row<'_>> {
@@ -214,9 +233,8 @@ impl DirListing {
     /// a directory here, or if no source is loaded.
     pub fn enter(&mut self, name: &str) -> Result<(), FilesystemError> {
         let child = self
-            .entries()
-            .iter()
-            .find(|e| e.is_directory() && e.name == name)
+            .entry_by_handle(name)
+            .filter(|e| e.is_directory())
             .cloned()
             .ok_or_else(|| FilesystemError::NotFound(format!("directory '{name}'")))?;
         let entries = self.list_children(&child)?;
@@ -229,9 +247,8 @@ impl DirListing {
     /// (remote) read can run on a worker; hand the result to [`finish_enter`](Self::finish_enter).
     pub fn begin_enter(&mut self, name: &str) -> Result<PendingEnter, FilesystemError> {
         let child = self
-            .entries()
-            .iter()
-            .find(|e| e.is_directory() && e.name == name)
+            .entry_by_handle(name)
+            .filter(|e| e.is_directory())
             .cloned()
             .ok_or_else(|| FilesystemError::NotFound(format!("directory '{name}'")))?;
         let fs = match &mut self.source {
@@ -429,7 +446,28 @@ impl DirListing {
             self.sort = col;
             self.descending = false;
         }
+        // A duplicated name's handle follows its position, so the selection is carried by entry.
+        let key = |e: &FileEntry| (e.path.clone(), e.location);
+        let picked: Vec<_> = self.selected_entries().into_iter().map(key).collect();
+        let anchor = self
+            .anchor
+            .as_deref()
+            .and_then(|h| self.entry_by_handle(h))
+            .map(key);
         self.sort_current();
+        let moved: Vec<(String, (String, u64))> = self
+            .handles()
+            .into_iter()
+            .zip(self.entries().iter().map(key))
+            .collect();
+        self.selected = moved
+            .iter()
+            .filter(|(_, k)| picked.contains(k))
+            .map(|(h, _)| h.clone())
+            .collect();
+        if let Some(a) = anchor {
+            self.anchor = moved.iter().find(|(_, k)| *k == a).map(|(h, _)| h.clone());
+        }
     }
 
     /// Sort the current frame's children in place: by the active column /
@@ -447,7 +485,7 @@ impl DirListing {
 
     /// Names of the current rows in display order, excluding `..`.
     fn ordered_names(&self) -> Vec<String> {
-        self.entries().iter().map(|e| e.name.clone()).collect()
+        self.handles()
     }
 
     /// Plain click: select exactly `name`, set it as the range anchor.
@@ -501,9 +539,12 @@ impl DirListing {
     /// The selected entries, resolved against the current directory (selection
     /// names that no longer match an entry are skipped).
     pub fn selected_entries(&self) -> Vec<&FileEntry> {
+        let handles = self.handles();
         self.entries()
             .iter()
-            .filter(|e| self.is_selected(&e.name))
+            .zip(handles)
+            .filter(|(_, h)| self.is_selected(h))
+            .map(|(e, _)| e)
             .collect()
     }
 
@@ -515,6 +556,27 @@ impl DirListing {
             _ => None,
         }
     }
+}
+
+/// Each entry's row handle: its name, or for a name already used above it, `NAME [n]` with the
+/// lowest `n` from 2 that no entry is called.
+pub fn unique_handles(entries: &[FileEntry]) -> Vec<String> {
+    let names: std::collections::HashSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for e in entries {
+        if used.insert(e.name.clone()) {
+            out.push(e.name.clone());
+            continue;
+        }
+        let handle = (2..)
+            .map(|n| format!("{} [{n}]", e.name))
+            .find(|h| !names.contains(h.as_str()) && !used.contains(h))
+            .unwrap_or_default();
+        used.insert(handle.clone());
+        out.push(handle);
+    }
+    out
 }
 
 /// Sort `entries` by `col` (flipped when `desc`), folders first, as a listing sorts its folder.
@@ -777,6 +839,28 @@ mod tests {
         let host = listing(vec![file("a", 1)], true);
         assert!(host.show_parent());
         assert_eq!(row_names(&host), vec!["..", "a"]);
+    }
+
+    #[test]
+    fn a_duplicated_name_gets_its_own_handle_and_selects_one_entry() {
+        // CP/M user areas, for one, can list the same name twice in a folder (MCM-009).
+        let at = |size, loc| FileEntry::new_file("A.TXT".into(), "/A.TXT".into(), size, loc);
+        assert_eq!(
+            unique_handles(&[at(1, 10), at(2, 20), file("A.TXT [2]", 3)]),
+            ["A.TXT", "A.TXT [3]", "A.TXT [2]"]
+        );
+        let mut l = listing(vec![at(1, 10), at(2, 20)], false);
+        let handles = l.handles();
+        assert_eq!(handles, ["A.TXT", "A.TXT [2]"]);
+        l.click(&handles[1]);
+        let before: Vec<u64> = l.selected_entries().iter().map(|e| e.location).collect();
+        assert_eq!(before.len(), 1, "one entry, not every match");
+        assert!(l.path_is_shared(&l.entries()[0].clone()));
+        // A re-sort moves the handles; the selection stays on the same entry.
+        l.resort(SortColumn::Size);
+        l.resort(SortColumn::Size);
+        let after: Vec<u64> = l.selected_entries().iter().map(|e| e.location).collect();
+        assert_eq!(before, after);
     }
 
     #[test]
