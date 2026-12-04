@@ -431,26 +431,12 @@ fn copy_glob(
     let dst_root = args.dst.trim_end_matches('/').to_string();
     for (_, entry, full) in matches {
         let rel = strip_root_prefix(&full, &glob_root);
-        let (rel_dir, base) = match rel.rsplit_once('/') {
-            Some((d, b)) => (d.to_string(), b.to_string()),
-            None => (
-                String::new(),
-                if rel.is_empty() {
-                    entry.name.clone()
-                } else {
-                    rel.clone()
-                },
-            ),
-        };
-        // The typed destination takes the escape grammar; the walked names are taken as they are,
-        // or a source folder named `foo\` or `..` was read as an escape or a step up.
+        // A name's own `/` or `\` arrives escaped, so the walked components are the real names,
+        // taken as they are (a folder named `foo\` or `..` is a name, not an escape or a step up).
+        let mut walked = crate::cli::glob::split_walked(&rel);
+        let base = walked.pop().unwrap_or_else(|| entry.name.clone());
         let mut parts = crate::cli::parse::split_image_path(&dst_root, false);
-        parts.extend(
-            rel_dir
-                .split('/')
-                .filter(|c| !c.is_empty())
-                .map(str::to_string),
-        );
+        parts.extend(walked);
         let parent = ensure_dir_components(dst, &parts)?;
         copy::copy_into(src, &entry, dst, &parent, &base, opts, stats, &logger)?;
     }

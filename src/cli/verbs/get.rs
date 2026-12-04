@@ -770,9 +770,10 @@ fn ensure_dir(p: &Path) -> Result<()> {
 /// host paths don't get confused.
 fn join_relative(base: &Path, rel: &str) -> PathBuf {
     let mut out = base.to_path_buf();
-    // Catalog names are data: `..` or an absolute name must stay under `base`.
-    for component in rel.split('/').filter(|c| !c.is_empty()) {
-        out.push(fs_mac::resource_fork::sanitize_filename(component));
+    // Catalog names are data: `..` or an absolute name must stay under `base`; a name's own `/`
+    // arrives escaped from the walker, so the components are the real names.
+    for component in crate::cli::glob::split_walked(rel) {
+        out.push(fs_mac::resource_fork::sanitize_filename(&component));
     }
     out
 }

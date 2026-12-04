@@ -207,14 +207,26 @@ pub fn collect_matches(
 ) -> Result<Vec<(FileEntry, FileEntry, String)>> {
     let root = fs.root().map_err(|e| anyhow!("root: {e}"))?;
     let mut out = Vec::new();
-    walk(fs, &root, "", includes, excludes, &mut out)?;
+    walk(fs, &root, "", "", includes, excludes, &mut out)?;
     Ok(out)
+}
+
+/// A walked name in the path grammar: `\` for a backslash and `\/` for a slash the name holds
+/// (classic Mac names may), so splitting with [`split_walked`] gives the name back whole.
+pub fn escape_name(name: &str) -> String {
+    name.replace('\\', "\\\\").replace('/', "\\/")
+}
+
+/// A matched path's names, unescaped: the inverse of joining [`escape_name`]s with `/`.
+pub fn split_walked(path: &str) -> Vec<String> {
+    crate::cli::parse::split_image_path(path, false)
 }
 
 fn walk(
     fs: &mut dyn Filesystem,
     parent: &FileEntry,
     parent_path: &str,
+    parent_probe: &str,
     includes: &[Pattern],
     excludes: &[Pattern],
     out: &mut Vec<(FileEntry, FileEntry, String)>,
@@ -225,18 +237,16 @@ fn walk(
         .map_err(|e| anyhow!("list_directory({parent_path:?}): {e}"))?;
     let parent_entry = parent.clone();
     for child in children {
-        let full = if parent_path.is_empty() {
-            format!("/{}", child.name)
-        } else {
-            format!("{parent_path}/{}", child.name)
-        };
-        let match_in = includes.iter().any(|p| p.is_match(&full));
-        let match_ex = excludes.iter().any(|p| p.is_match(&full));
+        let full = format!("{parent_path}/{}", escape_name(&child.name));
+        // Matched with a name's own `/` swapped for U+2215, so `*` takes `a/b` as one name.
+        let probe = format!("{parent_probe}/{}", child.name.replace('/', "\u{2215}"));
+        let match_in = includes.iter().any(|p| p.is_match(&probe));
+        let match_ex = excludes.iter().any(|p| p.is_match(&probe));
         if match_in && !match_ex {
             out.push((parent_entry.clone(), child.clone(), full.clone()));
         }
         if child.is_directory() {
-            walk(fs, &child, &full, includes, excludes, out)?;
+            walk(fs, &child, &full, &probe, includes, excludes, out)?;
         }
     }
     Ok(())

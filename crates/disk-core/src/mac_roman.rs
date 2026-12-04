@@ -22,9 +22,86 @@ pub static MAC_ROMAN_TABLE: [char; 128] = [
     '\u{00AF}', '\u{02D8}', '\u{02D9}', '\u{02DA}', '\u{00B8}', '\u{02DD}', '\u{02DB}', '\u{02C7}',
 ];
 
+/// MacRoman's precomposed letters as `(base, combining mark, letter)`, from Unicode's canonical
+/// decompositions of the table: HFS+, APFS and a macOS host hand names over decomposed.
+const COMPOSE: [(char, char, char); 53] = [
+    ('A', '\u{0308}', 'Ä'),
+    ('A', '\u{030A}', 'Å'),
+    ('C', '\u{0327}', 'Ç'),
+    ('E', '\u{0301}', 'É'),
+    ('N', '\u{0303}', 'Ñ'),
+    ('O', '\u{0308}', 'Ö'),
+    ('U', '\u{0308}', 'Ü'),
+    ('a', '\u{0301}', 'á'),
+    ('a', '\u{0300}', 'à'),
+    ('a', '\u{0302}', 'â'),
+    ('a', '\u{0308}', 'ä'),
+    ('a', '\u{0303}', 'ã'),
+    ('a', '\u{030A}', 'å'),
+    ('c', '\u{0327}', 'ç'),
+    ('e', '\u{0301}', 'é'),
+    ('e', '\u{0300}', 'è'),
+    ('e', '\u{0302}', 'ê'),
+    ('e', '\u{0308}', 'ë'),
+    ('i', '\u{0301}', 'í'),
+    ('i', '\u{0300}', 'ì'),
+    ('i', '\u{0302}', 'î'),
+    ('i', '\u{0308}', 'ï'),
+    ('n', '\u{0303}', 'ñ'),
+    ('o', '\u{0301}', 'ó'),
+    ('o', '\u{0300}', 'ò'),
+    ('o', '\u{0302}', 'ô'),
+    ('o', '\u{0308}', 'ö'),
+    ('o', '\u{0303}', 'õ'),
+    ('u', '\u{0301}', 'ú'),
+    ('u', '\u{0300}', 'ù'),
+    ('u', '\u{0302}', 'û'),
+    ('u', '\u{0308}', 'ü'),
+    ('=', '\u{0338}', '≠'),
+    ('A', '\u{0300}', 'À'),
+    ('A', '\u{0303}', 'Ã'),
+    ('O', '\u{0303}', 'Õ'),
+    ('y', '\u{0308}', 'ÿ'),
+    ('Y', '\u{0308}', 'Ÿ'),
+    ('A', '\u{0302}', 'Â'),
+    ('E', '\u{0302}', 'Ê'),
+    ('A', '\u{0301}', 'Á'),
+    ('E', '\u{0308}', 'Ë'),
+    ('E', '\u{0300}', 'È'),
+    ('I', '\u{0301}', 'Í'),
+    ('I', '\u{0302}', 'Î'),
+    ('I', '\u{0308}', 'Ï'),
+    ('I', '\u{0300}', 'Ì'),
+    ('O', '\u{0301}', 'Ó'),
+    ('O', '\u{0302}', 'Ô'),
+    ('O', '\u{0300}', 'Ò'),
+    ('U', '\u{0301}', 'Ú'),
+    ('U', '\u{0302}', 'Û'),
+    ('U', '\u{0300}', 'Ù'),
+];
+
+/// `s` with each base letter and combining mark MacRoman holds as one letter put back together,
+/// so a decomposed `o` + U+0308 encodes as MacRoman `ö` instead of failing.
+pub fn compose(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match next.and_then(|m| COMPOSE.iter().find(|(b, mk, _)| *b == c && *mk == m)) {
+            Some((_, _, letter)) => {
+                out.push(*letter);
+                chars.next();
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
 /// Mac Roman bytes for `s`, or `None` if a character has no Mac Roman form.
 pub fn encode(s: &str) -> Option<Vec<u8>> {
-    s.chars()
+    compose(s)
+        .chars()
         .map(|ch| {
             if (ch as u32) < 0x80 {
                 Some(ch as u8)
@@ -58,5 +135,17 @@ mod tests {
         let all: Vec<u8> = (0x20..=0xFFu8).filter(|&b| b != 0x7F).collect();
         assert_eq!(super::encode(&super::decode(&all)).unwrap(), all);
         assert!(super::encode("\u{4E00}").is_none());
+    }
+
+    #[test]
+    fn a_decomposed_name_encodes_as_its_precomposed_letters() {
+        // As HFS+ stores `Blödelhaus`: o + U+0308.
+        assert_eq!(
+            super::encode("Blo\u{308}delhaus").unwrap(),
+            b"Bl\x9Adelhaus"
+        );
+        assert_eq!(super::encode("E\u{301}cole").unwrap()[0], 0x83);
+        // A mark MacRoman has no letter for still fails, as before.
+        assert!(super::encode("q\u{308}").is_none());
     }
 }

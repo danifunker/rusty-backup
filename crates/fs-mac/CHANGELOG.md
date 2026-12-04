@@ -3,6 +3,18 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.6
+
+### Added
+- HFS+ `set_finder_info`: writes FInfo / FXInfo (DInfo / DXInfo for a folder) on
+  the catalog record. A copy onto HFS+ kept type and creator but dropped the
+  Finder flags (custom icon, bundle, invisible), with a "not supported" warning.
+
+### Fixed
+- Names arriving decomposed (from HFS+, APFS or a macOS host) are written to
+  HFS and MFS with their precomposed MacRoman letters, through disk-core 0.3.5;
+  `Blödelhaus` was renamed `Blo_delhaus`.
+
 ## 0.2.5
 
 ### Changed
