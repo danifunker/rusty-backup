@@ -22,8 +22,7 @@ use super::{
 };
 #[cfg(feature = "chd")]
 use crate::controller::app::chd::{
-    codec_choices, codec_label, hunk_presets, modes_for, unit_size_for, ChdOptionsControl,
-    ChdOptionsMode, ChdProfile,
+    codec_choices, hunk_presets, modes_for, ChdOptionsControl, ChdOptionsMode, ChdProfile,
 };
 use crate::controller::app::{RateTracker, RecentHandle, RecentMode};
 use crate::controller::backup::{
@@ -330,12 +329,11 @@ impl BackupState {
 
     fn move_focus(&mut self, delta: isize) {
         let fields = self.fields();
-        let n = fields.len() as isize;
         let at = fields
             .iter()
             .position(|f| *f == self.focus)
             .unwrap_or_else(|| fields.iter().position(|f| *f == Field::Output).unwrap_or(0));
-        self.focus = fields[((at as isize + delta).rem_euclid(n)) as usize];
+        self.focus = super::wrap_at(&fields[..], at, delta);
     }
 
     /// Space / Left / Right on a choice or toggle row; `false` when the row has none.
@@ -1307,28 +1305,13 @@ impl App {
 
     #[cfg(feature = "chd")]
     fn chd_row(&self, b: &BackupState, f: Field) -> (&'static str, String) {
-        match f {
-            Field::ChdMode => ("CHD:", format!("< {} >", b.chd.mode.label())),
-            Field::ChdHunk => {
-                let h = b.chd.custom.hunk_size;
-                let unit = unit_size_for(ChdProfile::Hd);
-                let err = b
-                    .chd
-                    .validate(ChdProfile::Hd)
-                    .err()
-                    .map(|e| format!("  {e}"))
-                    .unwrap_or_default();
-                ("  Hunk:", format!("< {h} >  (unit {unit} bytes){err}"))
-            }
-            Field::ChdCodec(slot) => {
-                let label = ["  Codec 1:", "  Codec 2:", "  Codec 3:", "  Codec 4:"][slot.min(3)];
-                (
-                    label,
-                    format!("< {} >", codec_label(b.chd.custom.codecs[slot])),
-                )
-            }
-            _ => ("", String::new()),
-        }
+        let row = match f {
+            Field::ChdMode => super::ChdRow::Mode,
+            Field::ChdHunk => super::ChdRow::Hunk,
+            Field::ChdCodec(slot) => super::ChdRow::Codec(slot),
+            _ => return ("", String::new()),
+        };
+        super::chd_option_row(&b.chd, ChdProfile::Hd, row)
     }
 
     #[cfg(not(feature = "chd"))]
