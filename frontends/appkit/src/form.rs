@@ -16,8 +16,8 @@ use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOn
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSButton, NSColor, NSControl, NSControlStateValueOff,
     NSControlStateValueOn, NSLineBreakMode, NSMenuItem, NSPopUpButton, NSProgressIndicator,
-    NSScrollView, NSSecureTextField, NSTextField, NSTextFieldCell, NSTextView, NSView, NSWindow,
-    NSWorkspace,
+    NSScrollView, NSSecureTextField, NSSecureTextFieldCell, NSTextField, NSTextFieldCell,
+    NSTextView, NSView, NSWindow, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSURL};
 use rusty_backup::controller::commander::Tone;
@@ -58,6 +58,31 @@ define_class!(
         #[unsafe(method(setObjectValue:))]
         fn set_object_value(&self, value: Option<&AnyObject>) {
             // SAFETY: the cell's own setter; the form hears of it after (its sync guard drops its own sets).
+            unsafe {
+                let _: () = msg_send![super(self), setObjectValue: value];
+            }
+            let f = self.ivars().borrow().clone();
+            if let Some(f) = f.filter(|_| !READING.with(|r| r.get())) {
+                f();
+            }
+        }
+    }
+);
+
+define_class!(
+    /// [`FieldCell`] for a secret field, so a password set over accessibility reaches the form (APK-011).
+    #[unsafe(super(NSSecureTextFieldCell, NSTextFieldCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RBSecureFieldCell"]
+    #[ivars = RefCell<Option<Rc<dyn Fn()>>>]
+    pub struct SecureFieldCell;
+
+    unsafe impl NSObjectProtocol for SecureFieldCell {}
+
+    impl SecureFieldCell {
+        #[unsafe(method(setObjectValue:))]
+        fn set_object_value(&self, value: Option<&AnyObject>) {
+            // SAFETY: the cell's own setter; the form hears of it after, as with FieldCell.
             unsafe {
                 let _: () = msg_send![super(self), setObjectValue: value];
             }
@@ -464,7 +489,22 @@ impl Host for AppKitHost {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 22.0));
         let slot = self.with(s, |r| r.slot.clone());
         let f: Retained<NSTextField> = if secret {
-            Retained::into_super(NSSecureTextField::initWithFrame(self.mtm.alloc(), frame))
+            let f = NSSecureTextField::initWithFrame(self.mtm.alloc(), frame);
+            let set = slot.clone();
+            let report: Rc<dyn Fn()> = Rc::new(move || fire(&set, c, Ev::ValueSet));
+            let this = self
+                .mtm
+                .alloc::<SecureFieldCell>()
+                .set_ivars(RefCell::new(None));
+            // SAFETY: NSTextFieldCell's text initialiser, which NSSecureTextFieldCell inherits.
+            let cell: Retained<SecureFieldCell> =
+                unsafe { msg_send![super(this), initTextCell: &*ns("")] };
+            cell.setEditable(true);
+            cell.setBezeled(true);
+            cell.setScrollable(true);
+            f.setCell(Some(&cell));
+            *cell.ivars().borrow_mut() = Some(report);
+            Retained::into_super(f)
         } else {
             let f = NSTextField::initWithFrame(self.mtm.alloc(), frame);
             let set = slot.clone();

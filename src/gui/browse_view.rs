@@ -358,7 +358,8 @@ impl BrowseView {
         let pane = self.ctl.pane(Side::Left);
         if pane.wants_sniff(entry) {
             let act = BrowserPaneAction::SniffArchive(entry.path.clone());
-            self.ctl.apply(CommanderAction::Pane(Side::Left, act));
+            let fx = self.ctl.apply(CommanderAction::Pane(Side::Left, act));
+            self.pending_fx.extend(fx);
             return None;
         }
         pane.archive_sniff(&entry.path).flatten()
@@ -610,7 +611,8 @@ impl BrowseView {
                             from: Side::Left,
                             choice: pick,
                         };
-                        self.ctl.apply(act);
+                        let fx = self.ctl.apply(act);
+                        self.pending_fx.extend(fx);
                     }
                     if btn.clicked() {
                         self.export_bar(ui.ctx());
@@ -638,7 +640,8 @@ impl BrowseView {
                 ui.menu_button("View", |ui| {
                     let items = self.ctl.view_menu();
                     if let Some(action) = super::commander::view_menu_body(ui, &items) {
-                        self.ctl.apply(action);
+                        let fx = self.ctl.apply(action);
+                        self.pending_fx.extend(fx);
                         ui.close();
                     }
                 });
@@ -827,7 +830,8 @@ impl BrowseView {
             });
             if super::progress::show_job(ui, &snap) {
                 let act = CommanderAction::Pane(Side::Left, BrowserPaneAction::CancelOpen);
-                self.ctl.apply(act);
+                let fx = self.ctl.apply(act);
+                self.pending_fx.extend(fx);
             }
             ui.label(
                 "Large volumes (e.g. HFS+ catalogs with hundreds of \
@@ -892,7 +896,8 @@ impl BrowseView {
             ui.menu_button("View", |ui| {
                 let items = self.ctl.view_menu();
                 if let Some(action) = super::commander::view_menu_body(ui, &items) {
-                    self.ctl.apply(action);
+                    let fx = self.ctl.apply(action);
+                    self.pending_fx.extend(fx);
                     ui.close();
                 }
             });
@@ -1225,7 +1230,8 @@ impl BrowseView {
         ui.separator();
         if clear {
             let act = CommanderAction::Pane(Side::Left, BrowserPaneAction::ClearSelection);
-            self.ctl.apply(act);
+            let fx = self.ctl.apply(act);
+            self.pending_fx.extend(fx);
         }
     }
 
@@ -1235,7 +1241,8 @@ impl BrowseView {
             return;
         }
         let fork = CommanderAction::SetForkMode(self.resource_fork_mode);
-        self.ctl.apply(fork);
+        let fx = self.ctl.apply(fork);
+        self.pending_fx.extend(fx);
         self.exporting = true;
         let ctx = ctx.clone();
         self.dispatch(&ctx, CommanderAction::ExportFromBar(Side::Left));
@@ -1299,7 +1306,8 @@ impl BrowseView {
                 cancel = super::progress::show_job(ui, snap);
             });
         if cancel {
-            self.ctl.apply(CommanderAction::CancelCopy);
+            let fx = self.ctl.apply(CommanderAction::CancelCopy);
+            self.pending_fx.extend(fx);
         }
     }
 
@@ -1616,7 +1624,8 @@ impl BrowseView {
             super::commander::detail_preview(ui, ed, "browse_wrapped", ui.available_height());
         }
         for e in staged {
-            self.ctl.apply(CommanderAction::StageMetadata(Box::new(e)));
+            let fx = self.ctl.apply(CommanderAction::StageMetadata(Box::new(e)));
+            self.pending_fx.extend(fx);
         }
         true
     }
@@ -1912,7 +1921,8 @@ impl BrowseView {
     /// Read the cursor's file for the editor through the pane (Edit Mode only).
     fn open_text_editor(&mut self) {
         let act = CommanderAction::Pane(Side::Left, BrowserPaneAction::EditText);
-        self.ctl.apply(act);
+        let fx = self.ctl.apply(act);
+        self.pending_fx.extend(fx);
         let said = self.ctl.status().to_string();
         if !said.is_empty() && self.ctl.pane(Side::Left).tool_working().is_none() {
             self.edit_result = Some(said);
@@ -2031,7 +2041,8 @@ impl BrowseView {
                 text: ed.text.clone(),
                 shape: ed.shape,
             };
-            self.ctl.apply(CommanderAction::Pane(Side::Left, act));
+            let fx = self.ctl.apply(CommanderAction::Pane(Side::Left, act));
+            self.pending_fx.extend(fx);
             if self.ctl.pane(Side::Left).queue.len() > before {
                 self.edit_result = Some(format!(
                     "Staged the new {}; Apply Edits writes it.",
@@ -2051,14 +2062,14 @@ impl BrowseView {
         if !self.ctl.unsaved_shown() {
             return;
         }
-        let count = self.ctl.pane(Side::Left).queue.len();
+        let heading = self.ctl.unsaved_heading();
         let mut choice = None;
         egui::Window::new("Unsaved Changes")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ui.ctx(), |ui| {
-                ui.label(format!("You have {count} unsaved edit(s)."));
+                ui.label(heading.as_str());
                 ui.add_space(4.0);
                 for line in self.ctl.pane(Side::Left).staged_summary() {
                     ui.label(line);
@@ -2443,7 +2454,8 @@ impl BrowseView {
             });
         if !open || dismiss {
             let act = BrowserPaneAction::DismissStagingErrors;
-            self.ctl.apply(CommanderAction::Pane(Side::Left, act));
+            let fx = self.ctl.apply(CommanderAction::Pane(Side::Left, act));
+            self.pending_fx.extend(fx);
         }
     }
 

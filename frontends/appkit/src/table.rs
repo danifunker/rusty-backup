@@ -255,12 +255,36 @@ impl Table {
             return;
         }
         let selected = self.selected();
+        let was = selected.and_then(|i| self.source.ivars().borrow().rows.get(i).cloned());
+        let old_len = self.len();
         self.source.ivars().borrow_mut().rows = rows;
         self.quietly(|| {
             self.view.reloadData();
         });
-        if let Some(i) = selected.filter(|i| *i < self.len()) {
-            self.select(i);
+        // A refresh must not slide the highlight onto another drive (APK-008): it follows its row
+        // when that row moved, stays put when the row only changed in place, and clears when gone.
+        let len = self.len();
+        let target = selected.and_then(|i| {
+            let row = was?;
+            let rows = &self.source.ivars().borrow().rows;
+            let hits: Vec<usize> = (0..rows.len()).filter(|&j| rows[j] == row).collect();
+            match hits.as_slice() {
+                [j] => Some(*j),
+                _ if hits.contains(&i) => Some(i),
+                [] if len == old_len && i < len => Some(i),
+                _ => None,
+            }
+        });
+        match target {
+            Some(j) => self.select(j),
+            None if selected.is_some() => {
+                let none = NSIndexSet::new();
+                self.quietly(|| {
+                    self.view
+                        .selectRowIndexes_byExtendingSelection(&none, false)
+                });
+            }
+            None => {}
         }
     }
 

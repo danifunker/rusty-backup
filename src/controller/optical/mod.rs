@@ -516,6 +516,11 @@ impl OpticalController {
         }
     }
 
+    /// The CD player is shut while a rip reads the drive it would play from.
+    pub fn audio_blocked(&self) -> bool {
+        self.is_running() && self.mode == SourceMode::PhysicalDrive
+    }
+
     /// Why Start is refused, or `None` when it can run.
     pub fn start_refusal(&self) -> Option<String> {
         if self.is_running() {
@@ -988,6 +993,9 @@ impl Controller for OpticalController {
                     self.answered(yes);
                 }
             }
+            // Playback and a rip would read the one drive at once (GUB-008); stopping is always allowed.
+            OpticalAction::Audio(AudioAction::Open | AudioAction::Play(_))
+                if self.audio_blocked() => {}
             OpticalAction::Audio(a) => {
                 #[cfg(feature = "audio")]
                 self.audio.apply(a);

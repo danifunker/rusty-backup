@@ -132,10 +132,11 @@ pub fn size_mode_row(
     match *choice {
         SizeMode::Custom => {
             let min_mib = (minimum_size / (1024 * 1024)).max(1) as u32;
+            // No hard ceiling: a caller with a target passes it; the controller checks the fit (GUB-011).
             let max_mib = opts
                 .max_size
-                .map(|b| (b / (1024 * 1024)).max(min_mib as u64) as u32)
-                .unwrap_or(2_097_152u32); // 2 TiB default ceiling
+                .map(|b| (b / (1024 * 1024)).clamp(min_mib as u64, u32::MAX as u64) as u32)
+                .unwrap_or(u32::MAX);
             let resp = ui.add(egui::DragValue::new(custom_mib).range(min_mib..=max_mib));
             if let Some(hover) = opts.max_size_hover {
                 resp.on_hover_text(hover);

@@ -505,6 +505,7 @@ impl RestoreTab {
                                 .size_mode_choices(row.index)
                                 .contains(&SizeMode::FillRemaining),
                             custom_seed: super::size_mode_row::CustomSeed::Original,
+                            max_size: Some(self.ctl.target_size()).filter(|&s| s > 0),
                             ..Default::default()
                         },
                     );

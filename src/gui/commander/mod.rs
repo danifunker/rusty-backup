@@ -578,10 +578,11 @@ impl CommanderMode {
         }
         // The preview arrives from a job after the window opens.
         if ed.content.is_none() {
-            ed.content = d
-                .preview
-                .as_ref()
-                .map(|data| file_detail::detect_content_type(&d.entry, data));
+            ed.content = d.preview.as_ref().map(|data| {
+                // As the browse view: a QNX 2 RS-text file reads as text, not hex (GUA-009).
+                let shown = rusty_backup::controller::commander::preview_bytes(&d.fs_type, data);
+                file_detail::detect_content_type(&d.entry, &shown)
+            });
         }
         let mut staged = Vec::new();
         let mut open = true;
@@ -787,10 +788,11 @@ fn quick_view(ui: &mut egui::Ui, ctl: &CommanderController, ed: &mut DetailEdito
         };
     }
     if ed.content.is_none() {
-        ed.content = d
-            .preview
-            .as_ref()
-            .map(|data| file_detail::detect_content_type(&d.entry, data));
+        ed.content = d.preview.as_ref().map(|data| {
+            // As the browse view: a QNX 2 RS-text file reads as text, not hex (GUA-009).
+            let shown = rusty_backup::controller::commander::preview_bytes(&d.fs_type, data);
+            file_detail::detect_content_type(&d.entry, &shown)
+        });
     }
     ui.strong(&d.entry.name);
     let queue = &ctl.pane(d.side).queue;
@@ -825,20 +827,18 @@ pub(crate) fn detail_meta(
     queue: &EditQueue,
     staged: &mut Vec<MetadataEdit>,
 ) {
-    let fs = d.fs_type.as_str();
-    let is_hfs = matches!(fs, "HFS" | "HFS+" | "HFSX");
-    let is_prodos = fs == "ProDOS";
+    let set = d.editor_set();
     let edit = d.editable;
     let entry = &d.entry;
     // The controller reports staging results in `d.result`; the editors' own line is unused.
     let mut unused = None;
     let mut sink = ToController { queue, staged };
-    file_detail::render_metadata_rows(ui, entry, is_hfs || is_prodos, Some(&d.id_names));
-    if is_hfs && entry.is_file() {
+    file_detail::render_metadata_rows(ui, entry, set.typed_rows, Some(&d.id_names));
+    if set.mac_codes {
         ui.separator();
         metadata_editor::render_hfs_type_row(ui, entry, edit, &mut sink, &mut ed.hfs, &mut unused);
     }
-    if fs == "HFS" {
+    if set.mac_dates {
         metadata_editor::render_hfs_dates_row(
             ui,
             entry,
@@ -848,7 +848,7 @@ pub(crate) fn detail_meta(
             &mut unused,
         );
     }
-    if is_prodos && entry.is_file() {
+    if set.prodos {
         ui.separator();
         metadata_editor::render_prodos_type_row(
             ui,
@@ -902,7 +902,11 @@ pub(crate) fn detail_meta(
     }
     if let Some(msg) = &d.result {
         ui.add_space(4.0);
-        ui.colored_label(super::theme::success(ui.visuals()), msg);
+        let colour = match d.result_refused {
+            true => super::theme::danger(ui.visuals()),
+            false => super::theme::success(ui.visuals()),
+        };
+        ui.colored_label(colour, msg);
     }
 }
 

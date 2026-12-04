@@ -379,6 +379,9 @@ impl RustyBackupApp {
             let mut ctx = context::TabContext::new(devices, log);
             self.inspect_tab.poll_background(&mut ctx);
         }
+        if hidden(AppTab::Archives) {
+            self.archives_tab.poll_background(&mut self.app.log);
+        }
     }
 
     /// The question a close held for a running job asks: keep it running, or quit anyway.

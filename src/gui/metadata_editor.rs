@@ -629,6 +629,8 @@ pub struct XattrEditorState {
     values: std::collections::HashMap<String, String>,
     new_name: String,
     new_value: String,
+    /// The last value that would not parse; kept until the next edit stages (GUA-006).
+    error: Option<String>,
 }
 
 /// Render the extended-attributes section: a list of `name = value` rows
@@ -676,6 +678,7 @@ pub fn render_xattr_section(
             values,
             new_name: String::new(),
             new_value: String::new(),
+            error: None,
         });
     }
 
@@ -734,7 +737,13 @@ pub fn render_xattr_section(
                 }
             }
         });
-        if let Some(e) = &err {
+        if stage_set.is_some() || stage_remove.is_some() {
+            state.error = None;
+        }
+        if let Some(e) = err.take() {
+            state.error = Some(e);
+        }
+        if let Some(e) = &state.error {
             ui.colored_label(super::theme::danger(ui.visuals()), e);
         }
     }

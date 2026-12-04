@@ -34,6 +34,29 @@ fn extract_initial_image_arg() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Run this binary again with `RUSTY_BACKUP_RENDERER=software` and exit with its status.
+#[cfg(feature = "gui")]
+fn relaunch_with_software_renderer() -> eframe::Result<()> {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            log::error!("cannot find this program to restart it with software rendering: {e}");
+            std::process::exit(1);
+        }
+    };
+    match std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("RUSTY_BACKUP_RENDERER", "software")
+        .status()
+    {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(e) => {
+            log::error!("restarting with software rendering failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     rusty_backup::fs::prodos_types::init_user_config_dir();
     // Windows installer/uninstaller association hooks (and launch-time refresh).
@@ -138,9 +161,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    // Pick up the file argv before the closure runs; the closure can fire
-    // multiple times under wgpu→glow fallback, and the arg should only be
-    // honored once (the first attempt).
+    // Read once; each renderer attempt that builds the app gets its own copy.
     let initial_image = extract_initial_image_arg();
     let run = |renderer: eframe::Renderer| {
         let initial = initial_image.clone();
@@ -177,10 +198,9 @@ fn main() -> eframe::Result {
                 result = match attempt {
                     Attempt::Wgpu => run(eframe::Renderer::Wgpu),
                     Attempt::Glow => run(eframe::Renderer::Glow),
-                    Attempt::Software => {
-                        force_software();
-                        run(eframe::Renderer::Glow)
-                    }
+                    // An earlier attempt may have built the app and started its threads, so the
+                    // env is set in a fresh process, never beside them (GUB-013).
+                    Attempt::Software => relaunch_with_software_renderer(),
                 };
                 match &result {
                     Ok(()) => break,

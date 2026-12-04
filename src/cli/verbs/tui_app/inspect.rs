@@ -175,6 +175,8 @@ pub(super) struct InspectState {
     pub(super) sel: usize,
     pub(super) window: Option<Win>,
     pub(super) esel: ERow,
+    /// A Custom MiB being typed (its config row and number); 0 is shown but not sent.
+    mib_typing: Option<(usize, u32)>,
     #[cfg(feature = "chd")]
     chd: ChdOptionsControl,
     /// The layout line's segments, refreshed each tick (the controller caches the disk size).
@@ -238,6 +240,7 @@ impl InspectState {
             sel: 0,
             window: None,
             esel: ERow::Format,
+            mib_typing: None,
             #[cfg(feature = "chd")]
             chd: ChdOptionsControl::new(ChdProfile::Hd),
             layout: Vec::new(),
@@ -637,6 +640,7 @@ impl InspectState {
         let n = rows.len() as isize;
         let at = rows.iter().position(|r| *r == self.esel).unwrap_or(0);
         self.esel = rows[((at as isize + delta).rem_euclid(n)) as usize];
+        self.mib_typing = None;
     }
 
     /// Left / Right / Space on a choice row; `false` when the row has none.
@@ -648,25 +652,30 @@ impl InspectState {
             .filter(|(_, on)| *on)
             .map(|(c, _)| c.format)
             .collect();
-        let s = self.ctl.export_settings_mut();
-        match row {
-            ERow::Layout => {
-                let whole = s.whole_disk;
-                s.set_whole_disk(!whole);
+        // Through the controller's actions, so it sees and normalizes every change (LTS-020).
+        let s = self.ctl.export_settings();
+        let action = match row {
+            ERow::Layout => InspectAction::SetExportWholeDisk(!s.whole_disk),
+            ERow::Format => {
+                InspectAction::SetExportFormat(cycle(formats.as_slice(), s.format, forward))
             }
-            ERow::Format => s.format = cycle(formats.as_slice(), s.format, forward),
             ERow::Size(i) => {
-                let Some(cfg) = s.configs.get_mut(i) else {
+                let Some(cfg) = s.configs.get(i) else {
                     return false;
                 };
-                let mode = cycle(cfg.mode_choices().as_slice(), cfg.choice, forward);
-                cfg.set_choice(mode);
+                InspectAction::SetExportSize {
+                    index: cfg.index,
+                    mode: cycle(cfg.mode_choices().as_slice(), cfg.choice, forward),
+                    custom_mib: cfg.custom_size_mib,
+                }
             }
             ERow::ChdMode | ERow::ChdHunk | ERow::ChdCodec(_) => {
                 return self.change_chd(row, forward)
             }
             _ => return false,
-        }
+        };
+        self.mib_typing = None;
+        self.act(action);
         true
     }
 
@@ -700,15 +709,29 @@ impl InspectState {
         let ERow::SizeMib(i) = self.esel else {
             return false;
         };
-        let Some(cfg) = self.ctl.export_settings_mut().configs.get_mut(i) else {
+        let Some(cfg) = self.ctl.export_settings().configs.get(i) else {
             return false;
         };
-        let n = cfg.custom_size_mib;
-        cfg.custom_size_mib = match c.and_then(|c| c.to_digit(10)) {
+        let (index, mode) = (cfg.index, cfg.choice);
+        // A number typed on another row, or before the cursor left this one, starts over.
+        let n = match self.mib_typing {
+            Some((row, n)) if row == i => n,
+            _ => cfg.custom_size_mib,
+        };
+        let n = match c.and_then(|c| c.to_digit(10)) {
             Some(d) => n.saturating_mul(10).saturating_add(d),
             None if c.is_none() => n / 10,
             None => return false,
         };
+        self.mib_typing = Some((i, n));
+        // The controller takes a non-zero size; an emptied field waits for the next digit.
+        if n > 0 {
+            self.act(InspectAction::SetExportSize {
+                index,
+                mode,
+                custom_mib: n,
+            });
+        }
         true
     }
 
@@ -1025,6 +1048,7 @@ impl InspectState {
             KeyCode::Char('e') if self.ctl.can_export() => {
                 self.act(InspectAction::OpenExport);
                 self.window = Some(Win::Export);
+                self.mib_typing = None;
                 self.esel = ERow::Format;
             }
             KeyCode::Char('x') if self.ctl.can_resize_image() && !self.wizard.is_running() => {
@@ -2089,9 +2113,10 @@ impl App {
                 ERow::SizeMib(i) => match settings.configs.get(i) {
                     Some(cfg) => {
                         let (lo, hi) = cfg.custom_bounds_mib();
+                        let typed = s.mib_typing.filter(|(row, _)| *row == i && sel);
                         format!(
                             "    MiB: {}{}  ({lo}-{hi})",
-                            cfg.custom_size_mib,
+                            typed.map_or(cfg.custom_size_mib, |(_, n)| n),
                             if sel { "_" } else { "" }
                         )
                     }
