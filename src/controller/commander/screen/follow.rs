@@ -206,6 +206,7 @@ impl CommanderController {
             id_names: IdNameMap::default(),
             size_plan: None,
             result: None,
+            result_refused: false,
             serial: self.detail_serial,
         };
         let slot = &mut self.follow[side.idx()];
@@ -268,11 +269,14 @@ impl CommanderController {
     }
 
     /// Record a staging result on whichever detail the edit came from.
-    pub(super) fn set_metadata_result(&mut self, result: String) {
-        if let Some(d) = self.detail.as_mut() {
+    pub(super) fn set_metadata_result(&mut self, result: String, refused: bool) {
+        let d = match self.detail.as_mut() {
+            Some(d) => Some(d),
+            None => self.follow[self.active.idx()].detail.as_mut(),
+        };
+        if let Some(d) = d {
             d.result = Some(result);
-        } else if let Some(d) = self.follow[self.active.idx()].detail.as_mut() {
-            d.result = Some(result);
+            d.result_refused = refused;
         }
     }
 }

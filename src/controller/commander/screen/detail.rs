@@ -293,10 +293,12 @@ impl CommanderController {
         };
         if !d.editable {
             d.result = Some("This entry is read-only here.".into());
+            d.result_refused = true;
             return Vec::new();
         }
         if !field.applies(&d.entry) {
             d.result = Some(format!("This entry has no {} to change.", field.label()));
+            d.result_refused = true;
             return Vec::new();
         }
         let (title, prompt) = match field {

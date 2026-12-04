@@ -282,6 +282,19 @@ impl CommanderController {
         self.modes.edit_mode && (!self.left.queue.is_empty() || self.modes.copy_dirty)
     }
 
+    /// The unsaved dialog's first line: the staged edits, or the CHD diff or archive copy that a
+    /// save has not written back yet ("0 unsaved edit(s)" said nothing, GUA-011).
+    pub fn unsaved_heading(&self) -> String {
+        match self.left.queue.len() {
+            0 if self.modes.chd.is_some() => {
+                "The edits written into this CHD's diff are not merged into the CHD yet.".into()
+            }
+            0 => "The edits written into the archive's working copy are not saved into it yet."
+                .into(),
+            n => format!("You have {n} unsaved edit(s)."),
+        }
+    }
+
     /// The source-level job in progress (CHD open or flatten, decompress, recompress, measure).
     pub fn mode_working(&self) -> Option<Snapshot> {
         Some(match self.modes.job.as_ref()? {

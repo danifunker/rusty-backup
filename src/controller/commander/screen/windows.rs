@@ -351,7 +351,10 @@ impl CommanderController {
             ));
         }
         if self.unsaved_shown() {
-            out.push(unsaved_window(pane.queue.len(), pane.staged_summary()));
+            out.push(unsaved_window(
+                self.unsaved_heading(),
+                pane.staged_summary(),
+            ));
         }
         if let Some(info) = self.chd_info() {
             out.push(PaneWindow {
@@ -810,14 +813,15 @@ fn tool_window(
     }
 }
 
-fn unsaved_window(n: usize, lines: Vec<String>) -> PaneWindow {
+fn unsaved_window(heading: String, lines: Vec<String>) -> PaneWindow {
     let answer = |c| vec![A::Mode(ModeAction::Unsaved(c))];
-    let mut parts = vec![text(format!("You have {n} unsaved edit(s)."))];
+    let key = format!("{heading}{lines:?}");
+    let mut parts = vec![text(heading)];
     parts.extend(lines.iter().map(|l| text(l.clone())));
     PaneWindow {
         side: None,
         kind: WindowKind::Unsaved,
-        key: format!("{n}{lines:?}"),
+        key,
         title: "Unsaved Changes".into(),
         size: (420, 0),
         parts,

@@ -18,7 +18,10 @@ pub fn show(ui: &mut egui::Ui, ctl: &OpticalController, out: &mut Vec<OpticalAct
     ui.horizontal(|ui| {
         ui.add_space(60.0);
         if ui
-            .button(format!("Audio Tracks ({n_audio})"))
+            .add_enabled(
+                !ctl.audio_blocked(),
+                egui::Button::new(format!("Audio Tracks ({n_audio})")),
+            )
             .on_hover_text(hints::AUDIO_TRACKS)
             .clicked()
         {

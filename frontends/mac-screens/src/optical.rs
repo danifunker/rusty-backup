@@ -690,6 +690,7 @@ impl OpticalScreen {
             let player = ctrl.audio();
             let tracks = player.audio_tracks().count();
             f.show(K::Audio, has_disc && player.has_audio());
+            f.enable(K::Audio, !ctrl.audio_blocked());
             f.set_title(K::Audio, &format!("Audio Tracks ({tracks})"));
             let now = player.readout().map(|r| r.line);
             f.line(K::NowPlaying, now.as_deref(), None);

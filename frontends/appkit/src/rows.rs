@@ -2,6 +2,7 @@
 //! row icons, tick boxes and indent, reporting what the user does as a `RowsEvent`. The shared
 //! `pane_view` turns those into its pane's events; the arrows, paging and Home / End stay here.
 
+use objc2_app_kit::NSAccessibility;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -255,6 +256,29 @@ fn icon_image(icon: RowIcon) -> Option<Retained<objc2_app_kit::NSImage>> {
     }
 }
 
+/// What the icon button does, for VoiceOver: open or shut a row that expands, else show the item.
+fn icon_label(icon: RowIcon, name: &str) -> String {
+    let open = match icon {
+        RowIcon::File {
+            expandable: true,
+            expanded,
+            ..
+        }
+        | RowIcon::Folder {
+            expandable: true,
+            expanded,
+            ..
+        } => Some(expanded),
+        RowIcon::TreeFolder { open } => Some(open),
+        _ => None,
+    };
+    match open {
+        Some(true) => format!("Collapse {name}"),
+        Some(false) => format!("Expand {name}"),
+        None => name.to_string(),
+    }
+}
+
 /// A name cell: indented by its depth, a tick box when marking with them, the icon (a button that
 /// opens or shuts an expandable row), then the name.
 fn name_cell(
@@ -275,6 +299,8 @@ fn name_cell(
             NSControlStateValueOff
         });
         b.setTag(TICK | row as isize);
+        // VoiceOver read these as plain "button" (APK-016).
+        b.setAccessibilityLabel(Some(&ns(&format!("Mark {name}"))));
         ui::hook(&b, target);
         b.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(18.0, 18.0)));
         cell.addSubview(&b);
@@ -285,6 +311,7 @@ fn name_cell(
         let b = unsafe { NSButton::buttonWithImage_target_action(&image, None, None, mtm) };
         b.setBordered(false);
         b.setTag(ICON | row as isize);
+        b.setAccessibilityLabel(Some(&ns(&icon_label(line.icon, name))));
         ui::hook(&b, target);
         b.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(18.0, 18.0)));
         cell.addSubview(&b);

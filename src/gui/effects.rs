@@ -77,9 +77,47 @@ impl EffectHost {
                     let dialog = dialog_for(&spec);
                     replies.extend(self.pick_own(ctx, spec.purpose, dialog, picker::Kind::Folder));
                 }
-                Effect::Confirm(spec) => self.confirm = Some(spec),
-                Effect::Choose(spec) => self.choice = Some(spec),
+                // A prompt still on screen is answered as a cancel before a new one takes its place
+                // (GUB-014): a controller waiting on its reply would otherwise stay stuck.
+                Effect::Confirm(spec) => {
+                    let same = self
+                        .confirm
+                        .as_ref()
+                        .is_some_and(|o| o.purpose == spec.purpose);
+                    if let Some(old) = self.confirm.replace(spec).filter(|_| !same) {
+                        replies.push(Reply::Confirmed {
+                            purpose: old.purpose,
+                            yes: false,
+                        });
+                    }
+                }
+                Effect::Choose(spec) => {
+                    let same = self
+                        .choice
+                        .as_ref()
+                        .is_some_and(|o| o.purpose == spec.purpose);
+                    if let Some(old) = self.choice.replace(spec).filter(|_| !same) {
+                        replies.push(Reply::Chose {
+                            purpose: old.purpose,
+                            choice: old.dismiss,
+                        });
+                    }
+                }
                 Effect::AskText(spec) => {
+                    // The same question asked again keeps its place, and what was typed.
+                    if self
+                        .text
+                        .as_ref()
+                        .is_some_and(|o| o.spec.purpose == spec.purpose)
+                    {
+                        continue;
+                    }
+                    if let Some(old) = self.text.take() {
+                        replies.push(Reply::Answered {
+                            purpose: old.spec.purpose,
+                            text: None,
+                        });
+                    }
                     self.text = Some(TextPrompt {
                         input: spec.initial.clone(),
                         spec,

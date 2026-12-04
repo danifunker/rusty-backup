@@ -86,6 +86,15 @@ impl ArchivesTab {
         }
     }
 
+    /// Drain the jobs while another tab is showing, so an extraction still logs, finishes and
+    /// hands its Mount over (GUB-009); prompts wait in `pending_fx` until the tab is back.
+    pub fn poll_background(&mut self, log: &mut LogStore) {
+        let fx = self.ctl.tick();
+        self.pending_fx.extend(fx);
+        self.carry_out_requests();
+        super::progress::drain_log_lines(self.ctl.take_log(), log);
+    }
+
     /// Run the controller's effects and its finished jobs; pickers answer back here.
     fn pump(&mut self, ctx: &egui::Context, log: &mut LogStore) {
         let fx = self.ctl.tick();

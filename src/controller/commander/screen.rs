@@ -492,10 +492,40 @@ pub struct FileDetail {
     pub size_plan: Option<SizePlan>,
     /// What the last staged edit did.
     pub result: Option<String>,
+    /// `result` says why the edit was refused, so a shell shows it as an error (GUA-006).
+    pub result_refused: bool,
     pub serial: u64,
 }
 
+/// The metadata editors File Info offers for an entry, decided here so no shell matches
+/// filesystem names itself (GUA-007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DetailEditorSet {
+    /// The Mac type / creator rows (and the Mac metadata lines above them).
+    pub mac_codes: bool,
+    /// Classic HFS's three dates.
+    pub mac_dates: bool,
+    /// The ProDOS file type and aux type.
+    pub prodos: bool,
+    /// The type / creator or ProDOS lines among the read-only metadata rows.
+    pub typed_rows: bool,
+}
+
 impl FileDetail {
+    /// Which editors this entry gets.
+    pub fn editor_set(&self) -> DetailEditorSet {
+        let fs = self.fs_type.as_str();
+        let mac = matches!(fs, "HFS" | "HFS+" | "HFSX");
+        let prodos = fs == "ProDOS";
+        let file = self.entry.is_file();
+        DetailEditorSet {
+            mac_codes: mac && file,
+            mac_dates: fs == "HFS",
+            prodos: prodos && file,
+            typed_rows: mac || prodos,
+        }
+    }
+
     /// The Owner row: `uid:gid` with the image's account names where it has them.
     pub fn owner(&self) -> Option<String> {
         let (u, g) = (self.entry.uid?, self.entry.gid?);
@@ -669,6 +699,14 @@ impl Controller for CommanderController {
         self.left.rebuild_rows();
         self.right.rebuild_rows();
         self.sync_follow();
+        // A screen-level message becomes the status line too, as a pane's does, so a shell that
+        // draws no log still shows it ("A write is still running...", GUA-005).
+        if let Some(m) = fx.iter().rev().find_map(|e| match e {
+            Effect::Message(m) => Some(m.clone()),
+            _ => None,
+        }) {
+            self.status = m;
+        }
         fx
     }
 
@@ -1691,6 +1729,7 @@ impl CommanderController {
             id_names: IdNameMap::default(),
             size_plan: None,
             result: None,
+            result_refused: false,
             serial: self.detail_serial,
         });
         self.detail_job = job;
@@ -1774,14 +1813,14 @@ impl CommanderController {
             return;
         };
         let pane = self.pane_mut(side);
-        let result = if !editable || pane.is_read_only() {
-            "This entry is read-only here.".to_string()
+        let (result, refused) = if !editable || pane.is_read_only() {
+            ("This entry is read-only here.".to_string(), true)
         } else if pane.is_busy() {
-            "Wait for the running apply to finish.".to_string()
+            ("Wait for the running apply to finish.".to_string(), true)
         } else {
-            pane.stage_metadata(edit)
+            (pane.stage_metadata(edit), false)
         };
-        self.set_metadata_result(result);
+        self.set_metadata_result(result, refused);
     }
 }
 

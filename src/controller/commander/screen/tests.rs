@@ -1077,6 +1077,7 @@ fn the_preview_shows_a_large_files_head_and_an_empty_data_forks_resource_fork() 
         id_names: IdNameMap::default(),
         size_plan: None,
         result: None,
+        result_refused: false,
         serial: 0,
     };
     let big = detail(

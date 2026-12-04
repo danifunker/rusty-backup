@@ -24,11 +24,11 @@ pub use screen::{
     default_export_format, default_volume_export, export_bar_choices, export_choices,
     export_format_named, export_format_of_path, extract_applies, extract_fork_modes, printable,
     volume_export_formats, BrowseCaps, BudgetAction, BudgetForm, BudgetMode, ChecksumRow,
-    Checksums, CommanderAction, CommanderController, DetailField, DetailMetadata, ExportChoice,
-    ExportFormat, ExtractApplies, ExtractOptions, FileDetail, HashAlgo, IdNameMap, MetadataEdit,
-    ModeAction, PanelActions, PanelPreview, ProdosExportMode, RenameNotice, ResourceForkMode,
-    RowMenuEntry, Side, SidePanel, SizePlan, SkippedReport, SpaceReadout, UnsavedChoice,
-    ViewItemKind, ViewMenuItem, VolumeLine, Xattr, FOLLOW_DELAY, MAX_PREVIEW_SIZE,
+    Checksums, CommanderAction, CommanderController, DetailEditorSet, DetailField, DetailMetadata,
+    ExportChoice, ExportFormat, ExtractApplies, ExtractOptions, FileDetail, HashAlgo, IdNameMap,
+    MetadataEdit, ModeAction, PanelActions, PanelPreview, ProdosExportMode, RenameNotice,
+    ResourceForkMode, RowMenuEntry, Side, SidePanel, SizePlan, SkippedReport, SpaceReadout,
+    UnsavedChoice, ViewItemKind, ViewMenuItem, VolumeLine, Xattr, FOLLOW_DELAY, MAX_PREVIEW_SIZE,
     MIN_NESTED_IMAGE_BYTES,
 };
 pub use screen::{
