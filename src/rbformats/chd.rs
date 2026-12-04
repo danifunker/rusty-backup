@@ -20,6 +20,8 @@ use super::{file_name, output_path};
 /// filesystem browsing without extracting to a temp file.
 pub struct ChdReader {
     chd: libchdman_rs::Chd,
+    /// A differencing CHD's parent chain; declared after `chd` so the child closes first.
+    _parent: Option<Box<OpenedChd>>,
     logical_size: u64,
     position: u64,
 }
@@ -38,18 +40,125 @@ impl ChdReader {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let path_str = path
-            .to_str()
-            .with_context(|| format!("CHD path is not valid UTF-8: {}", path.display()))?;
-        let chd = libchdman_rs::Chd::open(path_str, false, None)
-            .map_err(|e| anyhow::anyhow!("failed to open CHD {}: {:?}", path.display(), e))?;
+        let OpenedChd { chd, parent } = open_chd(path)?;
         let logical_size = chd.logical_bytes();
         Ok(Self {
             chd,
+            _parent: parent,
             logical_size,
             position: 0,
         })
     }
+}
+
+/// A CHD opened with the parent chain a differencing (child) CHD reads through. The child's C
+/// handle points at its parent's, so `chd` is declared, and dropped, first.
+pub struct OpenedChd {
+    pub chd: libchdman_rs::Chd,
+    parent: Option<Box<OpenedChd>>,
+}
+
+/// Open the CHD at `path` read-only. A differencing CHD (MAME's, or another tool's) gets its
+/// parent from beside it, found by the parent SHA-1 its header records.
+pub fn open_chd(path: &Path) -> Result<OpenedChd> {
+    open_chd_chain(path, 0)
+}
+
+fn open_chd_chain(path: &Path, depth: usize) -> Result<OpenedChd> {
+    let path_str = path
+        .to_str()
+        .with_context(|| format!("CHD path is not valid UTF-8: {}", path.display()))?;
+    // A child opens without its parent, then fails at the first read; its header says which it is.
+    let alone = libchdman_rs::Chd::open(path_str, false, None);
+    let needs_parent = match &alone {
+        Ok(_) => chd_header_sha1s(path).is_ok_and(|(_, parent)| parent != [0; 20]),
+        Err(e) => *e == libchdman_rs::ChdError::RequiresParent,
+    };
+    match alone {
+        Ok(chd) if !needs_parent => Ok(OpenedChd { chd, parent: None }),
+        Ok(_) | Err(libchdman_rs::ChdError::RequiresParent) => {
+            anyhow::ensure!(depth < 8, "{}: CHD parents nest too deep", path.display());
+            let (_, want) = chd_header_sha1s(path)?;
+            let parent_path = find_chd_parent(path, &want).with_context(|| {
+                format!(
+                    "this is a differencing CHD, and no CHD beside it has its parent's SHA-1 ({}); \
+                     keep the parent in the same folder",
+                    hex_lower(&want)
+                )
+            })?;
+            let parent = open_chd_chain(&parent_path, depth + 1)?;
+            let chd = libchdman_rs::Chd::open(path_str, false, Some(&parent.chd)).map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to open CHD {} against its parent {}: {e:?}",
+                    path.display(),
+                    parent_path.display()
+                )
+            })?;
+            Ok(OpenedChd {
+                chd,
+                parent: Some(Box::new(parent)),
+            })
+        }
+        Err(e) => anyhow::bail!("failed to open CHD {}: {e:?}", path.display()),
+    }
+}
+
+/// A CHD header's own SHA-1 and its parent's (all zero for a CHD with no parent); v3 to v5.
+fn chd_header_sha1s(path: &Path) -> Result<([u8; 20], [u8; 20])> {
+    let mut head = [0u8; 124];
+    let mut f = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let n = f.read(&mut head)?;
+    anyhow::ensure!(
+        n >= 16 && &head[..8] == b"MComprHD",
+        "{} is not a CHD",
+        path.display()
+    );
+    let version = u32::from_be_bytes([head[12], head[13], head[14], head[15]]);
+    let (own, parent) = match version {
+        3 => (80, 100),
+        4 => (48, 68),
+        5 => (84, 104),
+        v => anyhow::bail!("{}: CHD version {v} is not supported", path.display()),
+    };
+    anyhow::ensure!(
+        n >= parent + 20,
+        "{}: CHD header is cut short",
+        path.display()
+    );
+    let field = |at: usize| {
+        let mut s = [0u8; 20];
+        s.copy_from_slice(&head[at..at + 20]);
+        s
+    };
+    Ok((field(own), field(parent)))
+}
+
+/// The CHD beside `child` whose SHA-1 is `want`: the name with a diff suffix taken off first
+/// (`x.chd.diff.chd`, `x.edit-diff.chd`), then every other `.chd` in the folder.
+fn find_chd_parent(child: &Path, want: &[u8; 20]) -> Option<std::path::PathBuf> {
+    let dir = child
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = child.file_name()?.to_string_lossy().into_owned();
+    let lower = name.to_ascii_lowercase();
+    let mut guesses: Vec<std::path::PathBuf> = Vec::new();
+    for (suffix, add) in [(".diff.chd", ""), (".edit-diff.chd", ".chd")] {
+        if lower.ends_with(suffix) {
+            guesses.push(dir.join(format!("{}{add}", &name[..name.len() - suffix.len()])));
+        }
+    }
+    let mut others: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("chd")))
+        .collect();
+    others.sort();
+    guesses
+        .into_iter()
+        .chain(others)
+        .filter(|p| p.file_name() != child.file_name())
+        .find(|p| chd_header_sha1s(p).is_ok_and(|(own, _)| own == *want))
 }
 
 /// What a resize keeps from a CHD it re-encodes, and what makes one unfit to resize.
@@ -65,12 +174,9 @@ pub struct ChdShape {
 
 /// Read `path`'s [`ChdShape`].
 pub fn chd_shape(path: &Path) -> Result<ChdShape> {
-    let path_str = path
-        .to_str()
-        .with_context(|| format!("CHD path is not valid UTF-8: {}", path.display()))?;
-    let chd = libchdman_rs::Chd::open(path_str, false, None)
-        .map_err(|e| anyhow::anyhow!("failed to open CHD {}: {:?}", path.display(), e))?;
-    let info = chd
+    let opened = open_chd(path)?;
+    let info = opened
+        .chd
         .info()
         .map_err(|e| anyhow::anyhow!("failed to read CHD info: {:?}", e))?;
     Ok(ChdShape {
@@ -90,12 +196,9 @@ pub fn format_chd_info(path: &Path) -> Result<String> {
     use libchdman_rs::cd;
     use libchdman_rs::codec::codec_name;
 
-    let path_str = path
-        .to_str()
-        .with_context(|| format!("CHD path is not valid UTF-8: {}", path.display()))?;
-    let chd = libchdman_rs::Chd::open(path_str, false, None)
-        .map_err(|e| anyhow::anyhow!("failed to open CHD {}: {:?}", path.display(), e))?;
-    let info = chd
+    let opened = open_chd(path)?;
+    let info = opened
+        .chd
         .info()
         .map_err(|e| anyhow::anyhow!("failed to read CHD info: {:?}", e))?;
 
@@ -203,7 +306,7 @@ pub fn format_chd_info(path: &Path) -> Result<String> {
     }
 
     if info.is_cd || info.is_gd {
-        match cd::list_tracks(&chd) {
+        match cd::list_tracks(&opened.chd) {
             Ok(tracks) if !tracks.is_empty() => {
                 out.push_str("Tracks:\n");
                 for t in &tracks {
@@ -278,12 +381,9 @@ fn format_size_human(bytes: u64) -> String {
 /// which can't be parsed directly as a flat byte stream by ISO9660/UDF code.
 /// Use [`CdCookedReader::open_path`] to expose the cooked 2048-byte user data.
 pub fn chd_is_cd(path: &Path) -> Result<bool> {
-    let path_str = path
-        .to_str()
-        .with_context(|| format!("CHD path is not valid UTF-8: {}", path.display()))?;
-    let chd = libchdman_rs::Chd::open(path_str, false, None)
-        .map_err(|e| anyhow::anyhow!("failed to open CHD {}: {:?}", path.display(), e))?;
-    let info = chd
+    let opened = open_chd(path)?;
+    let info = opened
+        .chd
         .info()
         .map_err(|e| anyhow::anyhow!("failed to read CHD info: {:?}", e))?;
     Ok(info.is_cd)
@@ -300,12 +400,9 @@ pub enum ChdMedia {
 
 /// Read a CHD's header and say whether it is a hard disk, a CD or a DVD.
 pub fn chd_media(path: &Path) -> Result<ChdMedia> {
-    let path_str = path
-        .to_str()
-        .with_context(|| format!("CHD path is not valid UTF-8: {}", path.display()))?;
-    let chd = libchdman_rs::Chd::open(path_str, false, None)
-        .map_err(|e| anyhow::anyhow!("failed to open CHD {}: {:?}", path.display(), e))?;
-    let info = chd
+    let opened = open_chd(path)?;
+    let info = opened
+        .chd
         .info()
         .map_err(|e| anyhow::anyhow!("failed to read CHD info: {:?}", e))?;
     Ok(if info.is_cd {
@@ -326,6 +423,8 @@ pub fn chd_media(path: &Path) -> Result<ChdMedia> {
 /// libchdman-rs's `cdrom` shim so ISO9660/UDF code sees a flat 2048-byte stream.
 pub struct CdCookedReader {
     inner: libchdman_rs::cd::CdCookedReader,
+    /// Declared after `inner` so a differencing CHD closes before its parent.
+    _parent: Option<Box<OpenedChd>>,
 }
 
 // SAFETY: identical reasoning to ChdReader — single-threaded access via &mut self.
@@ -333,18 +432,17 @@ unsafe impl Send for CdCookedReader {}
 
 impl CdCookedReader {
     pub fn open_path(path: &Path) -> Result<Self> {
-        let path_str = path
-            .to_str()
-            .with_context(|| format!("CHD path is not valid UTF-8: {}", path.display()))?;
-        let chd = libchdman_rs::Chd::open(path_str, false, None)
-            .map_err(|e| anyhow::anyhow!("failed to open CHD {}: {:?}", path.display(), e))?;
+        let OpenedChd { chd, parent } = open_chd(path)?;
         let inner = libchdman_rs::cd::CdCookedReader::open(chd).map_err(|e| {
             anyhow::anyhow!(
                 "CHD is not a single-track MODE1 CD (multi-track CDs cannot be browsed in-place; extract to BIN/CUE first): {:?}",
                 e
             )
         })?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            _parent: parent,
+        })
     }
 
     pub fn logical_size(&self) -> u64 {
