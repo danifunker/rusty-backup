@@ -730,6 +730,8 @@ mod tests {
         let mut got = vec![0u8; data.len()];
         r.read_exact(&mut got).unwrap();
         assert!(got == data, "the diff's sector over the parent's bytes");
+        // Closed first: Windows refuses to delete a file that is still open.
+        drop(r);
 
         fs::remove_file(&parent).unwrap();
         let err = crate::rbformats::chd::ChdReader::open(&diff)
