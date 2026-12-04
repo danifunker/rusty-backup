@@ -14,6 +14,9 @@ which keeps the details.
 | OSL-009 | Solaris: `is_removable` opens every disk while listing them, though the listing is meant not to open devices. | A Solaris machine with removable and fixed disks. |
 | OSD-008 | PowerPC / Mac OS X 10.5 builds read a mounted volume through `/dev/diskN` without unmounting it first, so a backup images a live volume. | A PowerPC Mac on 10.5 (the G5 at 192.168.99.114 can boot 10.5.8). |
 | OSD-009 | PowerPC / 10.5 builds skip nested slices (`disk2s2s1`) when unmounting. | The same PowerPC Mac, with a disk that has nested slices. |
+| FSG-005, FSG-008, FSG-010 | Unaligned reads on a raw device during detection and FAT / NTFS resizing. | A spare USB stick or SD card that can be wiped, on macOS and again on Windows. |
+| OSC-010 | A device write that fails part way through a flush. | The same spare card, on macOS and Windows. |
+| PAR-011 | A restore with a resize onto a disk whose partition label has unused slots. | The same spare card, on macOS. |
 
 ## Needs fixture discs
 
@@ -34,3 +37,4 @@ which keeps the details.
 | RBF-019 | Flattening a CHD diff into its parent keeps custom geometry and ident metadata (GDDD/IDNT), and its codecs and hunk size when none are given. Needs `compress_chd` to take source metadata from libchdman. |
 | PAR-010 | Editing a GPT keeps each partition in its original slot instead of renumbering after a gap. Needs `part_tables::gpt` to keep empty slots. |
 | FSX-006 | Seeking in a `.zst` partition without keeping every decompressed byte. Needs a seekable-zstd index. |
+| (sample) | Apollo Domain/OS cartridge tapes: ANSI-labelled images (`VOL1` / `HDR1` / `UHL1`, owner `apollo`, 512-byte blocks) whose payload is a Domain/OS `wbak` backup (file ID `BACKUP`). Nothing reads ANSI tape labels or `wbak` yet. Samples on the NAS in `HP9000-400/hp9000433` (`019594-00{1,2,3}.CRTG_STD_SFW_*.ct.gz`, the SR10.4 standard software set). |

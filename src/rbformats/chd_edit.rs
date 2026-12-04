@@ -709,6 +709,36 @@ mod tests {
     }
 
     #[test]
+    fn a_differencing_chd_reads_through_the_parent_beside_it() {
+        let tmp = TempDir::new().unwrap();
+        let parent = tmp.path().join("Indy.chd");
+        let mut data = pseudo_random(1024 * 1024, 5);
+        make_compressed_chd(&parent, &data);
+        // Named as another tool names it; only the SHA-1 in its header ties it to the parent.
+        let diff = tmp.path().join("Indy.chd.diff.chd");
+        {
+            let mut session = ChdEditSession::open_with_diff(&parent, &diff).unwrap();
+            session.seek(SeekFrom::Start(4096)).unwrap();
+            session.write_all(&[0xA5; 512]).unwrap();
+            session.flush().unwrap();
+        }
+        data[4096..4608].copy_from_slice(&[0xA5; 512]);
+        let decoy = tmp.path().join("other.chd");
+        make_compressed_chd(&decoy, &pseudo_random(1024 * 1024, 9));
+
+        let mut r = crate::rbformats::chd::ChdReader::open(&diff).expect("opens with its parent");
+        let mut got = vec![0u8; data.len()];
+        r.read_exact(&mut got).unwrap();
+        assert!(got == data, "the diff's sector over the parent's bytes");
+
+        fs::remove_file(&parent).unwrap();
+        let err = crate::rbformats::chd::ChdReader::open(&diff)
+            .err()
+            .expect("no parent");
+        assert!(format!("{err:#}").contains("differencing CHD"), "{err:#}");
+    }
+
+    #[test]
     fn make_backup_copy_preserves_original() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("disk.chd");
