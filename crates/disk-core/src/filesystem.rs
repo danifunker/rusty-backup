@@ -653,7 +653,7 @@ pub trait EditableFilesystem: Filesystem {
     }
 
     /// Overwrite the full 16-byte FInfo and 16-byte FXInfo Finder metadata
-    /// on a file's catalog record. HFS today; others `Unsupported`. Used
+    /// on a file's catalog record. HFS and HFS+; others `Unsupported`. Used
     /// by the MacBinary put path to apply Finder flags / location / folder
     /// in one shot.
     fn set_finder_info(

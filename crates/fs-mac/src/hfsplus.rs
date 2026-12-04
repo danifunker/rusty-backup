@@ -4310,6 +4310,21 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for HfsPlusFilesystem<R> 
         result
     }
 
+    /// FInfo / DInfo at byte 48 of the file or folder record, FXInfo / DXInfo at 64 (TN1150).
+    fn set_finder_info(
+        &mut self,
+        entry: &FileEntry,
+        finfo: [u8; 16],
+        fxinfo: [u8; 16],
+    ) -> Result<(), FilesystemError> {
+        let frec = self.record_body_offset(entry.location as u32)?;
+        self.catalog_data[frec + 48..frec + 64].copy_from_slice(&finfo);
+        self.catalog_data[frec + 64..frec + 80].copy_from_slice(&fxinfo);
+        // Finder info is an attribute-only change, as type / creator is.
+        self.stamp_record_dates(frec, false);
+        Ok(())
+    }
+
     fn set_permissions(&mut self, entry: &FileEntry, mode: u32) -> Result<(), FilesystemError> {
         let frec = self.record_body_offset(entry.location as u32)?;
         let base = Self::bsd_type_bits(&self.catalog_data, frec, entry.is_directory());
@@ -6529,6 +6544,37 @@ mod tests {
         fs.delete_entry(&root, &e)
             .expect("delete by the listed name");
         assert!(fs.list_directory(&root).unwrap().is_empty());
+    }
+
+    /// Finder flags set after a copy reach the catalog and read back (a copy dropped them before).
+    #[test]
+    fn finder_info_is_written_and_read_back() {
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem, Filesystem};
+        let mut img = create_blank_hfsplus(8 << 20, 4096, "T", false);
+        {
+            let mut fs = HfsPlusFilesystem::open(std::io::Cursor::new(&mut img), 0).unwrap();
+            let root = fs.root().unwrap();
+            let opts = CreateFileOptions::default();
+            let e = fs
+                .create_file(&root, "App", &mut &b"hi"[..], 2, &opts)
+                .unwrap();
+            let mut finfo = [0u8; 16];
+            finfo[0..8].copy_from_slice(b"APPLCrEa");
+            finfo[8..10].copy_from_slice(&0x2400u16.to_be_bytes()); // hasBundle + hasCustomIcon
+            fs.set_finder_info(&e, finfo, [0; 16]).unwrap();
+            fs.sync_metadata().unwrap();
+        }
+        let mut fs = HfsPlusFilesystem::open(std::io::Cursor::new(&mut img), 0).unwrap();
+        let root = fs.root().unwrap();
+        let e = fs
+            .list_directory(&root)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(e.finder_flags, Some(0x2400));
+        assert_eq!(e.type_code, Some(*b"APPL"));
+        assert_eq!(e.creator_code, Some(*b"CrEa"));
     }
 
     /// A unit an older writer stored precomposed (U+0218, decomposed only since Unicode 3.0)

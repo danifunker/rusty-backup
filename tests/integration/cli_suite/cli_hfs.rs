@@ -404,3 +404,26 @@ fn get_copies_the_resource_fork_in_the_mode_asked() {
         .filter(|n| std::fs::read(both.join(n)).unwrap() == b"plain bin");
     assert_eq!(plain.count(), 1, "the real app.bin survives: {names:?}");
 }
+
+#[test]
+fn a_glob_copy_from_hfs_keeps_names_with_a_slash_and_mac_roman_symbols() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src.img");
+    let dst = dir.path().join("dst.img");
+    let (src_s, dst_s) = (src.to_str().unwrap(), dst.to_str().unwrap());
+    run(&["new", "volume", "hfs", "--size", "4M", src_s]);
+    run(&["new", "volume", "hfsplus", "--size", "8M", dst_s]);
+    let host = dir.path().join("f.txt");
+    std::fs::write(&host, b"x").unwrap();
+    // A classic Mac name may hold `/`; `*` must take it as one name, not a folder boundary.
+    for name in ["/a\\/b slash", "/Caf\u{e9} \u{2122}", "/Icon\r"] {
+        run(&["put", "--literal", src_s, host.to_str().unwrap(), name]);
+    }
+    let out = run(&["cp", src_s, "/*", dst_s, "/"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Copied 3 file(s)"),
+        "{out:?}"
+    );
+    let listed = String::from_utf8_lossy(&run(&["ls", dst_s, "/"]).stdout).into_owned();
+    assert!(listed.contains("a/b slash"), "{listed}");
+}
