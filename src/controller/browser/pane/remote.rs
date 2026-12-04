@@ -307,7 +307,7 @@ impl BrowserPaneController {
         if !self.is_remote_host() {
             return msg("open an image from a remote host listing.");
         }
-        let path = self.listing.entries().iter().find(|e| e.name == name);
+        let path = self.listing.entry_by_handle(name);
         let Some(path) = path.map(|e| e.path.clone()) else {
             return Vec::new();
         };

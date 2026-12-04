@@ -69,6 +69,8 @@ enum S {
     Free,
     ReadOnly,
     NewFolder,
+    /// The side's own View menu.
+    View,
     Apply,
     Discard,
     Edits,
@@ -88,7 +90,6 @@ enum S {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum T {
     Title,
-    View,
     Log,
     Close,
     CopyJob,
@@ -153,6 +154,7 @@ impl SideView {
         f.label(l(S::Free), "");
         f.label(l(S::ReadOnly), "Read-only");
         f.button(l(S::NewFolder), "New Folder...", names.new_folder);
+        f.button(l(S::View), "View...", names.view_menu);
         f.button(l(S::Apply), "Apply", names.apply);
         f.button(l(S::Discard), "Discard", names.discard);
         f.button(l(S::Edits), "Edits", names.edits);
@@ -240,6 +242,7 @@ impl SideView {
             b.loaded && b.parts.is_empty() && !b.no_parts.is_empty(),
         );
         f.show(self.l(S::NewFolder), b.new_folder);
+        f.show(self.l(S::View), b.loaded);
         f.set_text(self.l(S::Title), &b.title);
         f.show(self.l(S::Title), b.loaded);
         f.set_text(self.l(S::Free), b.free.as_deref().unwrap_or(""));
@@ -350,6 +353,7 @@ impl SideView {
             Node::Space(Size::Stretch(1)),
         ];
         let mut second = vec![
+            Node::button(l(S::View), 70),
             Node::leaf(
                 l(S::Partition),
                 Size::Fixed(170),
@@ -526,7 +530,6 @@ impl CommanderScreen {
             let f = &form;
             let t = Leaf::Top;
             f.label(t(T::Title), "Commander Mode");
-            f.button(t(T::View), "View...", ids::VIEW_MENU);
             f.button(t(T::Log), "Log (0)", ids::LOG);
             f.button(t(T::Close), "Close", ids::CLOSE);
             f.label(t(T::CopyJob), "");
@@ -762,7 +765,9 @@ impl CommanderScreen {
             let me = self.me.clone();
             self.ui.later(Box::new(move || {
                 if let Some(s) = me.upgrade() {
-                    s.view_menu();
+                    // The keyboard opens the active pane's menu, under that pane's button.
+                    let side = s.ctrl.borrow().active();
+                    s.view_menu(side);
                 }
             }));
         }
@@ -888,18 +893,24 @@ impl CommanderScreen {
         }
     }
 
-    fn view_menu(&self) {
+    /// `side`'s own View menu, popped under its button.
+    fn view_menu(&self, side: Side) {
         let items: Vec<MenuItem> = self
             .ctrl
             .borrow()
-            .view_menu()
+            .view_menu_for(side)
             .into_iter()
             .map(MenuItem::view)
             .collect();
         if self.ctrl.borrow().view_menu_shown() {
             self.apply(A::ShowViewMenu(false));
         }
-        let c = self.form.ctl(Leaf::Top(T::View));
+        // A pane with no source hides its button; the key's menu then hangs from the title.
+        let button = Leaf::Side(idx(side), S::View);
+        let c = match self.form.shown(button) {
+            true => self.form.ctl(button),
+            false => self.form.ctl(Leaf::Top(T::Title)),
+        };
         let (_, h) = self.ui.control_size(self.page, c);
         if let Some(a) = track(&*self.ui, self.page, c, items, 0.0, h + 2.0) {
             self.apply(a);
@@ -992,6 +1003,10 @@ impl CommanderScreen {
         let actions = match l {
             Leaf::Recent(i, n) => self.sides.get(i).and_then(|s| s.recent(n)),
             Leaf::Crumb(i, n) => self.sides.get(i).and_then(|s| s.crumb(n)),
+            Leaf::Side(i, S::View) => {
+                self.view_menu(SIDES[i]);
+                None
+            }
             Leaf::Side(i, s) => self.sides.get(i).and_then(|v| v.fired(&self.form, s)),
             Leaf::Top(t) => self.top_fired(t),
         };
@@ -1003,10 +1018,6 @@ impl CommanderScreen {
     fn top_fired(&self, t: T) -> Option<Vec<A>> {
         let f = &self.form;
         Some(vec![match t {
-            T::View => {
-                self.view_menu();
-                return None;
-            }
             T::Log => A::ShowLog(!self.ctrl.borrow().log_shown()),
             T::Close => A::RequestClose,
             T::CancelCopy => A::CancelCopy,
@@ -1051,7 +1062,6 @@ impl CommanderScreen {
                     Size::Fixed(150),
                     Size::Fixed(layout::ROW - 4),
                 ),
-                Node::button(top(T::View), 80),
                 Node::Space(Size::Stretch(1)),
                 Node::button(top(T::Log), 90),
                 Node::button(top(T::Close), 75),

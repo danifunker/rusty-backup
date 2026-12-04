@@ -637,6 +637,35 @@ fn primary_k_is_quick_view_and_primary_shift_k_connects() {
 }
 
 #[test]
+fn each_pane_has_its_own_view_menu() {
+    use crate::controller::browser::ListingStyle;
+    let host = tempfile::tempdir().unwrap();
+    let mut ctl = CommanderController::headless();
+    open_host(&mut ctl, Side::Left, host.path());
+    open_host(&mut ctl, Side::Right, host.path());
+    ctl.apply(A::Pane(
+        Side::Right,
+        P::SetListingStyle(ListingStyle::TreeAndList),
+    ));
+    let checked = |ctl: &CommanderController, side| {
+        ctl.view_menu_for(side)
+            .into_iter()
+            .find(|i| i.kind == ViewItemKind::Style && i.checked)
+            .map(|i| i.label)
+    };
+    assert_ne!(checked(&ctl, Side::Left), checked(&ctl, Side::Right));
+    // A style picked from the left pane's menu changes the left pane, whichever is active.
+    let pick = ctl
+        .view_menu_for(Side::Left)
+        .into_iter()
+        .find(|i| i.kind == ViewItemKind::Style && !i.checked)
+        .unwrap();
+    assert!(matches!(pick.action, A::Pane(Side::Left, _)));
+    ctl.apply(pick.action.clone());
+    assert_eq!(checked(&ctl, Side::Left), Some(pick.label));
+}
+
+#[test]
 fn left_and_right_stay_free_in_a_flat_list_and_expand_in_a_tree() {
     let host = tempfile::tempdir().unwrap();
     std::fs::create_dir(host.path().join("dir")).unwrap();

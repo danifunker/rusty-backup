@@ -388,11 +388,16 @@ impl BrowserPaneController {
     /// The names already in `folder` (listed or staged), for name checks.
     pub fn names_in(&self, folder: &str) -> Vec<String> {
         let listed: Vec<String> = if folder == self.listing.cwd_path() {
-            self.listing
+            // Real names and the `NAME [2]` row handles of duplicates, which a new name must not take.
+            let mut names: Vec<String> = self
+                .listing
                 .entries()
                 .iter()
                 .map(|e| e.name.clone())
-                .collect()
+                .collect();
+            names.extend(self.listing.handles());
+            names.dedup();
+            names
         } else {
             let kids = self.dirs.children.get(folder).map(|k| k.as_slice());
             kids.unwrap_or(&[]).iter().map(|e| e.name.clone()).collect()

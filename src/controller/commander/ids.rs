@@ -36,6 +36,8 @@ pub struct PaneIds {
     pub partition: &'static str,
     pub unlock: &'static str,
     pub cancel_open: &'static str,
+    /// The pane's own View menu button.
+    pub view_menu: &'static str,
 }
 
 pub const LEFT: PaneIds = PaneIds {
@@ -55,6 +57,7 @@ pub const LEFT: PaneIds = PaneIds {
     partition: "commander.left.partition",
     unlock: "commander.left.unlock",
     cancel_open: "commander.left.cancel_open",
+    view_menu: "commander.left.view_menu",
 };
 
 pub const RIGHT: PaneIds = PaneIds {
@@ -74,4 +77,5 @@ pub const RIGHT: PaneIds = PaneIds {
     partition: "commander.right.partition",
     unlock: "commander.right.unlock",
     cancel_open: "commander.right.cancel_open",
+    view_menu: "commander.right.view_menu",
 };

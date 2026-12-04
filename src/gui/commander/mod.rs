@@ -190,12 +190,6 @@ impl CommanderMode {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.heading("Commander Mode");
-                ui.menu_button("View", |ui| {
-                    if let Some(action) = view_menu_body(ui, &self.ctl.view_menu()) {
-                        acts.push(action);
-                        ui.close();
-                    }
-                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close").clicked() {
                         acts.push(A::RequestClose);
@@ -686,7 +680,7 @@ impl CommanderMode {
 }
 
 impl CommanderMode {
-    /// The View menu as a window, for the key that opens it (the menu bar has the same entries).
+    /// The View menu as a window, for the key that opens it (each pane's View button has its own).
     pub(crate) fn render_view_window(
         ctl: &CommanderController,
         ctx: &egui::Context,
