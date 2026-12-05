@@ -55,7 +55,7 @@ pub(super) struct ToolState {
     repack: Option<Job<()>>,
     pending_repack: Option<(u64, u64, String)>,
     swab: Option<Job<()>>,
-    /// Fix ICON Disk: the 1-based copy being written.
+    /// Convert ICON Disk: the copy being written for the other release.
     icon_rebase: Option<Job<Vec<crate::rbformats::icon_hd::Rebased>>>,
     hfs_summary: Option<Job<Result<crate::model::hfs_expand_runner::ExpandSource, String>>>,
     /// The partition Expand HFS reads, named for its dialog.
@@ -118,7 +118,7 @@ impl ToolState {
         } else if self.swab.is_some() {
             Some("Inspect: Swab16")
         } else if self.icon_rebase.is_some() {
-            Some("Inspect: Fix ICON Disk")
+            Some("Inspect: Convert ICON Disk")
         } else {
             None
         }
@@ -350,14 +350,20 @@ impl InspectController {
         self.tools.swab.is_some()
     }
 
-    /// An ICON disk whose QNX 2 starts are 0-based: Fix ICON Disk applies.
-    pub fn icon_disk_needs_fix(&self) -> bool {
-        self.found.icon_start_base == Some(crate::rbformats::icon_hd::StartBase::Zero)
+    /// An ICON disk whose start convention is known: Convert ICON Disk can move it to the
+    /// other release (4.10 stores starts 1-based, 5.00 0-based).
+    pub fn icon_disk_convertible(&self) -> bool {
+        self.found.icon_start_base.is_some()
     }
 
-    /// Whether Fix ICON Disk can start now (not while it, or a write, runs).
-    pub fn can_fix_icon_disk(&self) -> bool {
-        self.icon_disk_needs_fix() && !self.tools.writing()
+    /// The ICON release this disk's partition starts are stored for, when it is an ICON disk.
+    pub fn icon_disk_release(&self) -> Option<&'static str> {
+        self.found.icon_start_base.map(|b| b.release())
+    }
+
+    /// Whether Convert ICON Disk can start now (not while it, or a write, runs).
+    pub fn can_convert_icon_disk(&self) -> bool {
+        self.icon_disk_convertible() && !self.tools.writing()
     }
 
     pub fn fsck_view(&self) -> Option<FsckView<'_>> {
@@ -1142,47 +1148,27 @@ impl InspectController {
 
     // --- ICON partition-start convention -------------------------------------------------
 
-    /// Opening an ICON disk with 0-based starts asks once per image whether to fix it.
-    pub(super) fn offer_icon_fix(&mut self) -> Vec<Effect> {
-        if !self.icon_disk_needs_fix() {
-            return Vec::new();
-        }
-        let Some(path) = self.image_path().map(|p| p.to_path_buf()) else {
-            return Vec::new();
-        };
-        if self.icon_fix_asked.as_deref() == Some(path.as_path()) {
-            return Vec::new();
-        }
-        self.icon_fix_asked = Some(path.clone());
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        vec![Effect::Confirm(ConfirmSpec {
-            purpose: purpose::FIX_ICON_OFFER,
-            title: "Fix ICON disk?".into(),
-            message: format!(
-                "{name} is a Unisys ICON disk whose QNX 2 partition starts are stored \
-                 0-based. LEXICON drives and other ICON tools expect them 1-based.\n\n\
-                 Fix ICON Disk writes a fixed copy with 1-based starts. The original \
-                 image is not changed, and Rusty Backup reads either one."
-            ),
-            confirm_label: "Fix ICON Disk...".into(),
-            destructive: false,
-        })]
+    /// The release a converted copy targets: the one this disk's starts are not stored for.
+    fn icon_convert_target(&self) -> Option<crate::rbformats::icon_hd::StartBase> {
+        self.found.icon_start_base.map(|b| b.other())
     }
 
     pub(super) fn ask_icon_starts(&mut self) -> Vec<Effect> {
-        let Some(path) = self.image_path().filter(|_| self.icon_disk_needs_fix()) else {
-            self.error("Fix ICON Disk needs an ICON hard-disk image with 0-based starts.");
+        let (Some(path), Some(to)) = (self.image_path(), self.icon_convert_target()) else {
+            self.error("Convert ICON Disk needs an ICON hard-disk image with a QNX 2 partition.");
             return Vec::new();
         };
+        let tag = to.release().replace('.', "");
         let name = path
             .file_stem()
-            .map(|s| format!("{}-fixed.img", s.to_string_lossy()))
-            .unwrap_or_else(|| "icon-fixed.img".to_string());
-        let title = "Save the fixed ICON disk (1-based partition starts)";
-        let mut spec = Self::picker(purpose::FIX_ICON_DEST, title, true, name);
+            .map(|s| format!("{}-r{tag}.img", s.to_string_lossy()))
+            .unwrap_or_else(|| format!("icon-r{tag}.img"));
+        let title = format!(
+            "Save a copy for ICON release {} ({} partition starts)",
+            to.release(),
+            to.label()
+        );
+        let mut spec = Self::picker(purpose::ICON_CONVERT_DEST, &title, true, name);
         spec.filters = vec![(
             "Disk image".into(),
             vec!["img".into(), "raw".into(), "hd".into(), "bin".into()],
@@ -1194,9 +1180,9 @@ impl InspectController {
         let (Some(dest), Some(path)) = (dest, self.image_path().map(|p| p.to_path_buf())) else {
             return;
         };
-        if !self.icon_disk_needs_fix() {
+        let Some(to) = self.icon_convert_target() else {
             return;
-        }
+        };
         if crate::model::same_file(&dest, &path) {
             self.error("Pick a different destination; the source image is never rewritten.");
             return;
@@ -1205,12 +1191,13 @@ impl InspectController {
             self.error("Another tool is writing to this disk; wait for it to finish.");
             return;
         }
-        let to = crate::rbformats::icon_hd::StartBase::One;
         self.info(format!(
-            "Writing {}: the ICON disk with 1-based partition starts...",
-            dest.display()
+            "Writing {}: the disk for ICON release {} ({} partition starts)...",
+            dest.display(),
+            to.release(),
+            to.label()
         ));
-        self.tools.icon_rebase = Some(self.spawn("Fixing the ICON disk...", move |job| {
+        self.tools.icon_rebase = Some(self.spawn("Converting the ICON disk...", move |job| {
             let done = crate::rbformats::icon_hd::rebase_starts(&path, &dest, to, |n, total| {
                 job.set_bytes(n, total);
                 !job.is_cancelled()
@@ -1364,9 +1351,9 @@ impl InspectController {
                             r.to
                         ));
                     }
-                    self.info("ICON disk fixed.");
+                    self.info("ICON disk converted.");
                 }
-                Err(e) => self.error(format!("Fix ICON Disk failed: {e}")),
+                Err(e) => self.error(format!("Convert ICON Disk failed: {e}")),
             }
         }
         if let Some(done) = self.tools.swab.as_ref().and_then(finished) {

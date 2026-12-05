@@ -610,8 +610,8 @@ fn resize_partitions_is_refused_over_staged_browse_edits() {
 }
 
 #[test]
-fn a_zero_based_icon_disk_offers_a_fix_once_and_writes_a_1_based_copy() {
-    // ICONdrive2's shape: an ICON header, one type-07 entry whose QNX 2 root is at the stated start.
+fn an_icon_disk_converts_between_releases_only_when_asked() {
+    // A release 5.00 disk: an ICON header, one type-07 entry whose QNX 2 root is at the stated start.
     let dir = tempfile::tempdir().unwrap();
     let img = dir.path().join("disk.img");
     let mut bytes = vec![0u8; 64 * 512];
@@ -627,43 +627,35 @@ fn a_zero_based_icon_disk_offers_a_fix_once_and_writes_a_1_based_copy() {
     bytes[30 * 512 + 68 + 26] = 0x25;
     bytes[32 * 512 + 8..32 * 512 + 12].copy_from_slice(&4u32.to_le_bytes());
     std::fs::write(&img, &bytes).unwrap();
-    let mut ctl = controller();
-    ctl.apply(InspectAction::Load(InspectSource::Image {
-        path: img.clone(),
-        temp: None,
-    }));
-    // Opening it pops the offer up once; a re-inspect does not ask again.
-    let fx = settle(&mut ctl);
-    let offers = |fx: &[Effect]| {
-        fx.iter()
-            .filter(|e| matches!(e, Effect::Confirm(c) if c.purpose == purpose::FIX_ICON_OFFER))
-            .count()
+    let open = |path: &PathBuf| {
+        let mut ctl = controller();
+        ctl.apply(InspectAction::Load(InspectSource::Image {
+            path: path.clone(),
+            temp: None,
+        }));
+        let fx = settle(&mut ctl);
+        // Opening an ICON disk asks nothing: both conventions are right for their release.
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Confirm(_))));
+        ctl
     };
-    assert_eq!(offers(&fx), 1);
-    assert!(ctl.icon_disk_needs_fix());
-    ctl.apply(InspectAction::Reinspect);
-    assert_eq!(offers(&settle(&mut ctl)), 0);
-    // Yes to the pop-up asks where to save, as the button does.
-    let fx = ctl.apply(InspectAction::Confirmed {
-        purpose: purpose::FIX_ICON_OFFER,
-        yes: true,
-    });
-    assert!(matches!(&fx[..], [Effect::PickFile(s)] if s.purpose == purpose::FIX_ICON_DEST));
-    let fx = ctl.apply(InspectAction::FixIconDisk);
+    let mut ctl = open(&img);
+    assert_eq!(ctl.icon_disk_release(), Some("5.00"));
+    let fx = ctl.apply(InspectAction::ConvertIconDisk);
     let Some(Effect::PickFile(spec)) = fx.first() else {
         panic!("no picker");
     };
-    assert_eq!(spec.purpose, purpose::FIX_ICON_DEST);
-    assert_eq!(spec.file_name, "disk-fixed.img");
+    assert_eq!(spec.purpose, purpose::ICON_CONVERT_DEST);
+    assert_eq!(spec.file_name, "disk-r410.img");
+    assert!(spec.title.contains("release 4.10"));
     // The source itself is refused; another file gets the copy.
     ctl.apply(InspectAction::Picked {
-        purpose: purpose::FIX_ICON_DEST,
+        purpose: purpose::ICON_CONVERT_DEST,
         path: Some(img.clone()),
     });
     assert!(ctl.tool_jobs().is_empty());
     let out = dir.path().join("out.img");
     ctl.apply(InspectAction::Picked {
-        purpose: purpose::FIX_ICON_DEST,
+        purpose: purpose::ICON_CONVERT_DEST,
         path: Some(out.clone()),
     });
     settle(&mut ctl);
@@ -672,15 +664,13 @@ fn a_zero_based_icon_disk_offers_a_fix_once_and_writes_a_1_based_copy() {
     assert!(ctl
         .take_log()
         .iter()
-        .any(|(_, m)| m.contains("ICON disk fixed")));
-    // The fixed copy, and a disk that isn't ICON, offer nothing.
-    let mut fixed = controller();
-    fixed.apply(InspectAction::Load(InspectSource::Image {
-        path: out,
-        temp: None,
-    }));
-    assert_eq!(offers(&settle(&mut fixed)), 0);
-    assert!(!fixed.icon_disk_needs_fix());
+        .any(|(_, m)| m.contains("ICON disk converted")));
+    // The 4.10 copy offers the way back to 5.00.
+    let mut copy = open(&out);
+    assert_eq!(copy.icon_disk_release(), Some("4.10"));
+    let fx = copy.apply(InspectAction::ConvertIconDisk);
+    assert!(matches!(&fx[..], [Effect::PickFile(s)] if s.file_name == "out-r500.img"));
+    // A disk that isn't ICON offers nothing.
     let (_d, _i, plain) = opened_fat();
-    assert!(!plain.icon_disk_needs_fix());
+    assert!(!plain.icon_disk_convertible());
 }

@@ -3,6 +3,20 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.4.2
+
+### Added
+- `format` writes an empty QNX 2 volume of any size laid out as QNX's `dinit` does it
+  (block 1, a multi-block `bitmap` file from block 2, the root directory after it); a
+  1,280-block volume matches a 640K diskette `dinit` formatted byte for byte.
+- `MAX_BLOCKS`, the largest volume `format` makes (268,423,040 blocks, about 128 GiB).
+- `format_mbr_partition` formats a partition from an MBR entry, with the start read
+  1-based (ICON release 4.10) or 0-based (release 5.00).
+
+### Changed
+- The docs describe the ICON start convention by release: 4.10 disks store a QNX 2
+  partition's start 1-based, 5.00 disks 0-based.
+
 ## 0.4.1
 
 ### Added

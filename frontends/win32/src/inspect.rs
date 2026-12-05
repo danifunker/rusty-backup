@@ -292,7 +292,7 @@ impl InspectScreen {
         let convert_btn = ui::button(page, "Convert...", ids::CONVERT);
         let bootable = ui::button(page, "Make Bootable...", ids::MAKE_BOOTABLE);
         let chd = ui::button(page, "CHD Info", ids::CHD_INFO);
-        let icon_starts = ui::button(page, "Fix ICON Disk...", ids::FIX_ICON_DISK);
+        let icon_starts = ui::button(page, "Convert ICON Disk...", ids::CONVERT_ICON_DISK);
         let expand_image = ui::button(page, "Expand Image...", ids::EXPAND_IMAGE);
         let resize_btn = ui::button(page, "Resize Partitions...", ids::RESIZE);
         let export_btn = ui::button(page, "Export Disk Image...", ids::EXPORT);
@@ -911,8 +911,8 @@ impl InspectScreen {
             can_close: c.can_close(),
             has_chd: c.chd_path().is_some(),
             can_convert: c.convert_source().is_some(),
-            icon_starts: c.icon_disk_needs_fix(),
-            can_icon_starts: c.can_fix_icon_disk(),
+            icon_starts: c.icon_disk_convertible(),
+            can_icon_starts: c.can_convert_icon_disk(),
             check: c.check_report().map(|r| report::Shown {
                 headline: r.headline(),
                 stats: r.check.stats_line.clone(),
@@ -1408,7 +1408,7 @@ impl Handler for InspectScreen {
         } else if from == self.chd {
             InspectAction::ChdInfo
         } else if from == self.icon_starts {
-            InspectAction::FixIconDisk
+            InspectAction::ConvertIconDisk
         } else if from == self.expand_image {
             self.open_resize_image();
             return;

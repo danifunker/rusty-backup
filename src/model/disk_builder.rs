@@ -262,7 +262,7 @@ pub fn suggested_type(kind: TableKind, fs: FsKind, size: u64, fat32: bool) -> Op
                 fs_pc::fat::FatType::Fat32 => "0C",
             }
         }
-        (TableKind::Mbr, F::Ntfs | F::Hpfs | F::Exfat) => "07",
+        (TableKind::Mbr, F::Ntfs | F::Hpfs | F::Exfat | F::Qnx2) => "07",
         (TableKind::Mbr, F::Ext | F::Ext3 | F::Ext4 | F::Xfs) => "83",
         (TableKind::Mbr, F::Hfs | F::Hfsplus | F::Hfv) => "AF",
         (TableKind::Mbr, F::Bfs) => "EB",
