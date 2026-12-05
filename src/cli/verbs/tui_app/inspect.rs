@@ -2040,6 +2040,9 @@ impl App {
         if c.chd_path().is_some() {
             keys.push("i CHD info");
         }
+        if c.can_convert_icon_starts() {
+            keys.push("n ICON starts");
+        }
         if c.is_remote() {
             keys.push("u back up");
         }
