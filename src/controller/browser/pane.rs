@@ -1024,6 +1024,7 @@ mod tests {
             entry: gone,
         });
         vm.queue.push(StagedEdit::CreateDirectory {
+            source: None,
             parent: root,
             name: "new-dir".into(),
             qnx2_attrs: None,
@@ -1367,6 +1368,7 @@ mod tests {
         }
         assert!(!ro.can_receive() && !ro.can_new_folder() && ro.is_read_only());
         let out = ro.stage_edits(vec![StagedEdit::CreateDirectory {
+            source: None,
             parent: ro.listing.cwd().unwrap().clone(),
             name: "n".into(),
             qnx2_attrs: None,

@@ -1465,6 +1465,7 @@ pub(in crate::controller) mod tests {
         settle(&mut vm);
         let root = vm.listing.cwd().unwrap().clone();
         vm.queue.push(StagedEdit::CreateDirectory {
+            source: None,
             parent: root,
             name: "new".into(),
             qnx2_attrs: None,

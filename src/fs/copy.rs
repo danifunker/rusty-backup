@@ -137,7 +137,7 @@ pub struct CopyStats {
 /// Per-axis record of metadata that couldn't cross to the destination,
 /// folded into [`CopyStats`] and surfaced as warnings.
 #[derive(Debug, Default, Clone, Copy)]
-struct Dropped {
+pub(crate) struct Dropped {
     forks: bool,
     type_creator: bool,
     perms: bool,
@@ -544,7 +544,7 @@ fn source_times(e: &FileEntry) -> Option<disk_core::times::UnixTimes> {
 
 /// Build the [`CreateFileOptions`] carrying every metadata axis the
 /// destination supports, recording which axes had to be dropped.
-fn translate_metadata(
+pub(crate) fn translate_metadata(
     src: &FileEntry,
     _src_caps: &Capabilities,
     dst_caps: &Capabilities,

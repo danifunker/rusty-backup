@@ -145,6 +145,7 @@ mod tests {
 
     fn dir(parent: &str, name: &str) -> StagedEdit {
         StagedEdit::CreateDirectory {
+            source: None,
             parent: FileEntry::new_directory(leaf(parent), parent.into(), 0),
             name: name.into(),
             qnx2_attrs: None,
@@ -153,6 +154,7 @@ mod tests {
 
     fn file(parent: &str, name: &str) -> StagedEdit {
         StagedEdit::AddFile {
+            source: None,
             parent: FileEntry::new_directory(leaf(parent), parent.into(), 0),
             name: name.into(),
             host_path: PathBuf::new(),

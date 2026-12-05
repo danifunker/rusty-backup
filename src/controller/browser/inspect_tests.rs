@@ -86,6 +86,7 @@ fn folders_expand_in_place_and_survive_a_reopen_of_the_same_session() {
     ctl.host_pane()
         .queue
         .push(crate::model::edit_queue::StagedEdit::CreateDirectory {
+            source: None,
             parent: entry,
             name: "NEW".into(),
             qnx2_attrs: None,
@@ -141,6 +142,7 @@ fn a_staged_folder_shows_its_staged_contents_beneath_it() {
     let root = ctl.pane(Side::Left).entry_at("/").expect("the root entry");
     let staged_dir =
         |parent: &disk_core::entry::FileEntry, name: &str| StagedEdit::CreateDirectory {
+            source: None,
             parent: parent.clone(),
             name: name.into(),
             qnx2_attrs: None,
@@ -181,6 +183,7 @@ fn the_side_panel_takes_edits_only_while_writable_and_covers_staged_adds() {
     assert!(ctl.side_detail(Side::Left).unwrap().editable);
     let root = ctl.pane(Side::Left).entry_at("/").unwrap();
     ctl.host_pane().queue.push(StagedEdit::CreateDirectory {
+        source: None,
         parent: root,
         name: "NEWDIR".into(),
         qnx2_attrs: None,

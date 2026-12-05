@@ -52,6 +52,7 @@ fn mode(ctl: &mut CommanderController, m: ModeAction) {
 fn stage_folder(ctl: &mut CommanderController, name: &str) {
     let parent = ctl.pane(Side::Left).entry_at("/").unwrap();
     ctl.host_pane().queue.push(StagedEdit::CreateDirectory {
+        source: None,
         parent,
         name: name.into(),
         qnx2_attrs: None,
