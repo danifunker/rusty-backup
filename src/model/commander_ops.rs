@@ -656,7 +656,7 @@ fn stage_copy_into(
                 edits.push(StagedEdit::CreateDirectory {
                     parent: dest_parent.clone(),
                     name: entry.name.clone(),
-                    qnx2_attrs: entry.qnx2_attrs.filter(|_| keep_dates),
+                    qnx2_attrs: entry.qnx2_attrs.map(|a| qnx2_keeping(a, keep_dates)),
                 });
                 let child_parent = FileEntry::new_directory(
                     entry.name.clone(),
@@ -730,7 +730,13 @@ fn stage_copy_into(
                     dates: if keep_dates {
                         crate::model::edit_queue::PreservedDates::from_entry(entry)
                     } else {
-                        None
+                        // Permissions and owners are not dates: a QNX 2 source keeps them.
+                        entry
+                            .qnx2_attrs
+                            .map(|a| crate::model::edit_queue::PreservedDates {
+                                qnx2: Some(qnx2_keeping(a, false)),
+                                ..Default::default()
+                            })
                     },
                     on_conflict: crate::fs::replace::OnConflict::Fail,
                 });
@@ -748,6 +754,19 @@ fn stage_copy_into(
         }
     }
     Ok(())
+}
+
+/// A QNX 2 source entry's permissions and owner for a copy; without `keep_dates` its date
+/// becomes now, as the QNX 2 adapter stamps a new entry (the local wall clock, folded).
+fn qnx2_keeping(
+    mut a: disk_core::entry::Qnx2Attrs,
+    keep_dates: bool,
+) -> disk_core::entry::Qnx2Attrs {
+    if !keep_dates {
+        let wall = qnx2fs::adapter::unix_to_wall(chrono::Utc::now().timestamp());
+        a.date = qnx2fs::encode_date(qnx2fs::fold_date(wall));
+    }
+    a
 }
 
 /// Join a parent directory path and a child name, anchored at root.
@@ -2641,6 +2660,88 @@ mod tests {
             .map(|e| e.name)
             .collect();
         assert!(inner.iter().any(|n| n == "INNER.TXT"), "{inner:?}");
+    }
+
+    /// QNX 2 -> QNX 2: a copy keeps the ICON attribute letters and owners, dates on or off.
+    #[test]
+    fn a_qnx2_copy_keeps_permissions_and_owners() {
+        let blank = |path: &Path| {
+            let mut f = std::fs::File::create(path).unwrap();
+            f.set_len(2000 * 512).unwrap();
+            qnx2fs::format(&mut f, 0, 2000).unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.img");
+        blank(&src);
+        let attrs = |attr: u8| qnx2fs::Attributes {
+            attr,
+            group_perms: 0x09,
+            other_perms: 0x09,
+            member: 5,
+            group: 3,
+            date: [0x5242, 1000],
+        };
+        {
+            let img = std::fs::read(&src).unwrap();
+            let mut vol = qnx2fs::Volume::open(std::io::Cursor::new(img), 0).unwrap();
+            let with = |a: u8| qnx2fs::NewEntry {
+                attributes: Some(attrs(a)),
+                ..Default::default()
+            };
+            vol.mkdir("/bin", &with(0x35)).unwrap();
+            vol.put("/bin/prog", b"run me", &with(0x1F)).unwrap();
+            vol.put("/notes", b"text", &with(0x13)).unwrap();
+            std::fs::write(&src, vol.into_inner().into_inner()).unwrap();
+        }
+        let src_date = |path: &str| {
+            let img = std::fs::read(&src).unwrap();
+            let mut vol = qnx2fs::Volume::open(std::io::Cursor::new(img), 0).unwrap();
+            vol.lookup(path).unwrap().attributes().date
+        };
+        let session = |path: &Path| BrowseSession {
+            source_path: Some(path.to_path_buf()),
+            partition_type_string: Some("QNX2".into()),
+            ..Default::default()
+        };
+        for keep_dates in [true, false] {
+            let dst = dir.path().join(format!("dst-{keep_dates}.img"));
+            blank(&dst);
+            let mut src_fs = session(&src).open().unwrap();
+            let root = src_fs.root().unwrap();
+            let entries = src_fs.list_directory(&root).unwrap();
+            let entries: Vec<FileEntry> =
+                entries.into_iter().filter(|e| e.name != "bitmap").collect();
+            let temp = tempfile::tempdir().unwrap();
+            let edits = stage_copy(
+                src_fs.as_mut(),
+                &entries,
+                &FileEntry::root(),
+                temp.path(),
+                keep_dates,
+            )
+            .unwrap();
+            drop(src_fs);
+            apply_edits(&session(&dst), &edits).unwrap();
+            let img = std::fs::read(&dst).unwrap();
+            let mut vol = qnx2fs::Volume::open(std::io::Cursor::new(img), 0).unwrap();
+            for (path, attr) in [("/bin", 0x35u8), ("/bin/prog", 0x1F), ("/notes", 0x13)] {
+                let e = vol.lookup(path).unwrap();
+                let a = e.attributes();
+                assert_eq!(
+                    (
+                        a.attr & !0x20,
+                        a.group_perms,
+                        a.other_perms,
+                        a.member,
+                        a.group
+                    ),
+                    (attr & !0x20, 0x09, 0x09, 5, 3),
+                    "{path} with keep_dates = {keep_dates}"
+                );
+                // The checkbox decides only the date.
+                assert_eq!(a.date == src_date(path), keep_dates, "{path} date");
+            }
+        }
     }
 
     /// host -> image: stage real host files (a file + a subtree) onto an image
