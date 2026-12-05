@@ -19,7 +19,7 @@ pub use shell::{
     DropTargets, ElevationGate, ShareStep, MENU_SHORTCUTS, PHYSICAL_DEVICES_DISABLED,
 };
 #[cfg(any(feature = "gui", feature = "tui-update"))]
-pub use update::{InstallState, UpdateInfo};
+pub use update::{InstallState, UpdateBar, UpdateButton, UpdateInfo};
 
 use super::log::{capture, LogStore};
 use super::{Controller, Effect};
@@ -422,6 +422,28 @@ mod recent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_update_bar_offers_install_where_this_build_installs_itself() {
+        let mut app = AppController::headless();
+        assert!(app.update_bar().is_none());
+        app.set_update_info(UpdateInfo {
+            current_version: "1.0.0".into(),
+            latest_version: "2.0.0".into(),
+            releases_url: String::new(),
+            is_outdated: true,
+            asset_url: Some("https://github.com/x/y/releases/download/v2/a.zip".into()),
+            cli_asset_url: None,
+        });
+        let bar = app.update_bar().expect("an outdated build shows the bar");
+        assert!(bar.text.contains("2.0.0"), "{}", bar.text);
+        // Windows and macOS install in place (the Win32 shell lacked the button); Linux only links.
+        let installs = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(bar.buttons.contains(&UpdateButton::Install), installs);
+        assert!(bar.buttons.contains(&UpdateButton::ViewRelease));
+        app.apply(AppAction::DismissUpdate);
+        assert!(app.update_bar().is_none());
+    }
 
     #[test]
     fn copy_log_asks_the_shell_to_copy_every_line() {

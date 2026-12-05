@@ -7,6 +7,23 @@ use crate::model::job::{Job, Progress, Unit};
 
 pub use crate::update::UpdateInfo;
 
+/// A button the update bar offers, each one `AppAction`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateButton {
+    Install,
+    ViewRelease,
+    Dismiss,
+    Restart,
+    Retry,
+}
+
+/// The update bar a shell draws: its line and its buttons, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateBar {
+    pub text: String,
+    pub buttons: Vec<UpdateButton>,
+}
+
 /// Where the in-app install is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InstallState {
@@ -70,6 +87,35 @@ impl AppController {
             .info
             .as_ref()
             .filter(|i| i.is_outdated && !self.update.dismissed)
+    }
+
+    /// The update bar: the announced release with its offer, then the in-app install's state.
+    /// One answer for every shell, so a Windows shell offers Install as the egui app did.
+    pub fn update_bar(&self) -> Option<UpdateBar> {
+        use UpdateButton::*;
+        let announced = self.update_banner_text();
+        let state = self.install_state();
+        if announced.is_none() && state.is_none() {
+            return None;
+        }
+        let offer = || format!("Update: {}", announced.clone().unwrap_or_default());
+        let (text, buttons) = match state {
+            None if self.can_install_update() => (offer(), vec![Install, ViewRelease, Dismiss]),
+            None => (offer(), vec![ViewRelease, Dismiss]),
+            Some(InstallState::Downloading(Some(f))) => (
+                format!("Downloading update... {:.0}%", f * 100.0),
+                Vec::new(),
+            ),
+            Some(InstallState::Downloading(None)) => ("Downloading update...".into(), Vec::new()),
+            Some(InstallState::Ready) => ("Update installed.".into(), vec![Restart]),
+            Some(InstallState::Manual(why)) => {
+                (format!("Update: {why}"), vec![ViewRelease, Dismiss])
+            }
+            Some(InstallState::Failed(e)) => {
+                (format!("Update failed: {e}"), vec![Retry, ViewRelease])
+            }
+        };
+        Some(UpdateBar { text, buttons })
     }
 
     /// The banner's line for the announced release.

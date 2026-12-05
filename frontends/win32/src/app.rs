@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rusty_backup::controller::app::{
     about, app_version, elevation_button_hover, elevation_button_label, elevation_confirm,
-    elevation_gate, ids, AppAction, AppController, AppTab, ElevationGate,
+    elevation_gate, ids, AppAction, AppController, AppTab, ElevationGate, UpdateButton,
 };
 use rusty_backup::controller::log::{capture, LogLevel};
 use rusty_backup::controller::{Controller, Effect};
@@ -59,6 +59,10 @@ enum Part {
     Settings,
     About,
     BannerText,
+    /// Download and install the announced release in place, as the egui app did.
+    Install,
+    Restart,
+    Retry,
     ViewRelease,
     Dismiss,
     /// The screen switcher (D9).
@@ -279,6 +283,15 @@ impl App {
             ui::button(window, "About Rusty Backup", ids::ABOUT),
         );
         add(Part::BannerText, ui::label(window, ""));
+        add(
+            Part::Install,
+            ui::button(window, "Install", ids::UPDATE_INSTALL),
+        );
+        add(
+            Part::Restart,
+            ui::button(window, "Restart Now", ids::UPDATE_RESTART),
+        );
+        add(Part::Retry, ui::button(window, "Retry", ids::UPDATE_RETRY));
         add(
             Part::ViewRelease,
             ui::button(window, "View Release", ids::UPDATE_VIEW),
@@ -735,18 +748,39 @@ impl App {
             (
                 c.active_tab(),
                 c.shared_backup().is_some(),
-                c.update_banner_text(),
+                c.update_bar(),
                 c.log_auto_scroll(),
             )
         };
-        let banner_was = ui_visible(self.part(Part::BannerText));
+        let bar_parts = [
+            Part::BannerText,
+            Part::Install,
+            Part::Restart,
+            Part::Retry,
+            Part::ViewRelease,
+            Part::Dismiss,
+        ];
+        let banner_was: Vec<bool> = bar_parts
+            .iter()
+            .map(|p| ui_visible(self.part(*p)))
+            .collect();
         self.sync.run(|| {
             ui::set_visible(self.part(Part::CloseBackup), shared);
-            for p in [Part::BannerText, Part::ViewRelease, Part::Dismiss] {
-                ui::set_visible(self.part(p), banner.is_some());
+            // The controller says what the bar offers: Install / Restart / Retry follow the install.
+            let shows =
+                |b: UpdateButton| banner.as_ref().is_some_and(|bar| bar.buttons.contains(&b));
+            ui::set_visible(self.part(Part::BannerText), banner.is_some());
+            for (p, b) in [
+                (Part::Install, UpdateButton::Install),
+                (Part::Restart, UpdateButton::Restart),
+                (Part::Retry, UpdateButton::Retry),
+                (Part::ViewRelease, UpdateButton::ViewRelease),
+                (Part::Dismiss, UpdateButton::Dismiss),
+            ] {
+                ui::set_visible(self.part(p), shows(b));
             }
-            if let Some(text) = &banner {
-                ui::set_text(self.part(Part::BannerText), &format!("Update: {text}"));
+            if let Some(bar) = &banner {
+                ui::set_text(self.part(Part::BannerText), &bar.text);
             }
             let want = AppTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
             toolbar::check(self.part(Part::Screens), SCREEN_CMD + want as i32);
@@ -770,7 +804,12 @@ impl App {
             }
             ui::set_visible(self.disc_page, disc && tab == AppTab::Optical);
         });
-        if banner_was != banner.is_some() {
+        // The bar's buttons follow the install (Install, then none while it downloads, then Restart).
+        let banner_now: Vec<bool> = bar_parts
+            .iter()
+            .map(|p| ui_visible(self.part(*p)))
+            .collect();
+        if banner_was != banner_now {
             self.relayout();
         }
         self.sync_log(auto);
@@ -864,15 +903,24 @@ impl App {
             },
         ];
         if banner {
-            rows.push(Node::row(vec![
-                Node::leaf(
-                    p(Part::BannerText),
-                    Size::Stretch(1),
-                    Size::Fixed(layout::ROW - 8),
-                ),
-                Node::button(p(Part::ViewRelease), 100),
-                Node::button(p(Part::Dismiss), 200),
-            ]));
+            let mut row = vec![Node::leaf(
+                p(Part::BannerText),
+                Size::Stretch(1),
+                Size::Fixed(layout::ROW - 8),
+            )];
+            // Only the buttons the bar shows take a place, so none leaves a gap.
+            for (part, width) in [
+                (Part::Install, 80),
+                (Part::Restart, 100),
+                (Part::Retry, 70),
+                (Part::ViewRelease, 100),
+                (Part::Dismiss, 200),
+            ] {
+                if ui_visible(self.part(part)) {
+                    row.push(Node::button(p(part), width));
+                }
+            }
+            rows.push(Node::row(row));
         }
         // Every page takes the same place; the first stands for them in the tree.
         let page = self.pages[0].1;
@@ -955,6 +1003,9 @@ impl App {
                     about::WEBSITE
                 ),
             ),
+            Part::Install => self.apply(AppAction::InstallUpdate),
+            Part::Restart => self.apply(AppAction::RestartApp),
+            Part::Retry => self.apply(AppAction::RetryUpdate),
             Part::ViewRelease => self.apply(AppAction::ViewRelease),
             Part::Dismiss => self.apply(AppAction::DismissUpdate),
             Part::LogCopy => self.apply(AppAction::CopyLog),
