@@ -173,7 +173,7 @@ fn part_id(p: Part) -> Option<String> {
             Part::Export => ids::EXPORT,
             Part::Convert => ids::CONVERT,
             Part::Chd => ids::CHD_INFO,
-            Part::IconStarts => ids::ICON_STARTS,
+            Part::IconStarts => ids::FIX_ICON_DISK,
             Part::Close => ids::CLOSE,
             Part::EditTable => ids::EDIT_TABLE,
             Part::AddPartition => ids::ADD_PARTITION,
@@ -287,7 +287,7 @@ impl InspectScreen {
             f.button(Part::Export, "Export Disk Image...", ids::EXPORT);
             f.button(Part::Convert, "Convert...", ids::CONVERT);
             f.button(Part::Chd, "CHD Info", ids::CHD_INFO);
-            f.button(Part::IconStarts, "Convert ICON Starts...", ids::ICON_STARTS);
+            f.button(Part::IconStarts, "Fix ICON Disk...", ids::FIX_ICON_DISK);
             f.button(Part::Close, "Close", ids::CLOSE);
             f.button(Part::EditTable, "Edit Partition Table...", ids::EDIT_TABLE);
             f.button(Part::AddPartition, "Add Partition...", ids::ADD_PARTITION);
@@ -677,7 +677,7 @@ impl InspectScreen {
             ids::ROW_RESIZE_ALTO => return self.open_alto(),
             ids::MAKE_BOOTABLE => InspectAction::MakeBootable,
             ids::CHD_INFO => InspectAction::ChdInfo,
-            ids::ICON_STARTS => InspectAction::ConvertIconStarts,
+            ids::FIX_ICON_DISK => InspectAction::FixIconDisk,
             ids::CLOSE => InspectAction::Close,
             ids::CHECK_REPAIR => InspectAction::Repair,
             ids::CHECK_DEBUG => {
@@ -863,8 +863,8 @@ impl InspectScreen {
             can_close: c.can_close(),
             has_chd: c.chd_path().is_some(),
             can_convert: c.convert_source().is_some(),
-            icon_starts: c.icon_starts_offer().is_some(),
-            can_icon_starts: c.can_convert_icon_starts(),
+            icon_starts: c.icon_disk_needs_fix(),
+            can_icon_starts: c.can_fix_icon_disk(),
             check: c.check_report().map(|r| report::Shown {
                 headline: r.headline(),
                 stats: r.check.stats_line.clone(),

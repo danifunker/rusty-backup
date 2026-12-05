@@ -610,7 +610,7 @@ fn resize_partitions_is_refused_over_staged_browse_edits() {
 }
 
 #[test]
-fn an_icon_disk_is_offered_a_copy_with_the_other_start_convention() {
+fn a_zero_based_icon_disk_offers_a_fix_once_and_writes_a_1_based_copy() {
     // ICONdrive2's shape: an ICON header, one type-07 entry whose QNX 2 root is at the stated start.
     let dir = tempfile::tempdir().unwrap();
     let img = dir.path().join("disk.img");
@@ -632,26 +632,38 @@ fn an_icon_disk_is_offered_a_copy_with_the_other_start_convention() {
         path: img.clone(),
         temp: None,
     }));
-    settle(&mut ctl);
-    assert_eq!(
-        ctl.icon_starts_offer().as_deref(),
-        Some("Make ICON Starts 1-based...")
-    );
-    let fx = ctl.apply(InspectAction::ConvertIconStarts);
+    // Opening it pops the offer up once; a re-inspect does not ask again.
+    let fx = settle(&mut ctl);
+    let offers = |fx: &[Effect]| {
+        fx.iter()
+            .filter(|e| matches!(e, Effect::Confirm(c) if c.purpose == purpose::FIX_ICON_OFFER))
+            .count()
+    };
+    assert_eq!(offers(&fx), 1);
+    assert!(ctl.icon_disk_needs_fix());
+    ctl.apply(InspectAction::Reinspect);
+    assert_eq!(offers(&settle(&mut ctl)), 0);
+    // Yes to the pop-up asks where to save, as the button does.
+    let fx = ctl.apply(InspectAction::Confirmed {
+        purpose: purpose::FIX_ICON_OFFER,
+        yes: true,
+    });
+    assert!(matches!(&fx[..], [Effect::PickFile(s)] if s.purpose == purpose::FIX_ICON_DEST));
+    let fx = ctl.apply(InspectAction::FixIconDisk);
     let Some(Effect::PickFile(spec)) = fx.first() else {
         panic!("no picker");
     };
-    assert_eq!(spec.purpose, purpose::ICON_STARTS_DEST);
-    assert_eq!(spec.file_name, "disk-1-based.img");
+    assert_eq!(spec.purpose, purpose::FIX_ICON_DEST);
+    assert_eq!(spec.file_name, "disk-fixed.img");
     // The source itself is refused; another file gets the copy.
     ctl.apply(InspectAction::Picked {
-        purpose: purpose::ICON_STARTS_DEST,
+        purpose: purpose::FIX_ICON_DEST,
         path: Some(img.clone()),
     });
     assert!(ctl.tool_jobs().is_empty());
     let out = dir.path().join("out.img");
     ctl.apply(InspectAction::Picked {
-        purpose: purpose::ICON_STARTS_DEST,
+        purpose: purpose::FIX_ICON_DEST,
         path: Some(out.clone()),
     });
     settle(&mut ctl);
@@ -660,8 +672,15 @@ fn an_icon_disk_is_offered_a_copy_with_the_other_start_convention() {
     assert!(ctl
         .take_log()
         .iter()
-        .any(|(_, m)| m.contains("ICON start conversion complete")));
-    // A disk that isn't ICON offers nothing.
+        .any(|(_, m)| m.contains("ICON disk fixed")));
+    // The fixed copy, and a disk that isn't ICON, offer nothing.
+    let mut fixed = controller();
+    fixed.apply(InspectAction::Load(InspectSource::Image {
+        path: out,
+        temp: None,
+    }));
+    assert_eq!(offers(&settle(&mut fixed)), 0);
+    assert!(!fixed.icon_disk_needs_fix());
     let (_d, _i, plain) = opened_fat();
-    assert!(plain.icon_starts_offer().is_none());
+    assert!(!plain.icon_disk_needs_fix());
 }

@@ -96,10 +96,10 @@ impl ToolBar {
              checking the volumes before and after.",
         ));
         let chd = live("CHD Info", ids::CHD_INFO, send, || InspectAction::ChdInfo);
-        let icon_starts = live("Convert ICON Starts...", ids::ICON_STARTS, send, || {
-            InspectAction::ConvertIconStarts
+        let icon_starts = live("Fix ICON Disk...", ids::FIX_ICON_DISK, send, || {
+            InspectAction::FixIconDisk
         });
-        icon_starts.set_tooltip_text(Some(hints::ICON_STARTS));
+        icon_starts.set_tooltip_text(Some(hints::FIX_ICON_DISK));
         let close = live("Close", ids::CLOSE, send, || InspectAction::Close);
 
         let root = flow();

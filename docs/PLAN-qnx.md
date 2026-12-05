@@ -194,12 +194,13 @@ school's ICON drive with a different fdisk convention:
   software, `dos` partition images, `oess` courseware and 337 student home
   folders. fsck finds 4 block-count mismatches and 939 orphaned blocks.
   Student names make it a private fixture, never a repository one.
-- `rb-cli icon-starts IN OUT [--to one-based|zero-based]` and Inspect's
-  *Convert ICON Starts...* write a copy whose QNX 2 entries (types 07-09) use
-  the other convention; every other byte is copied, the CHS fields and the FAT
-  entry are left alone, and the source is never changed (the drive's own fdisk
-  wrote it 0-based, so it may need to stay that way on real hardware). A
-  converted copy converts back byte-identical.
+- Inspect asks once per image, when a 0-based ICON disk opens, whether to fix
+  it: *Fix ICON Disk...* (also a button, and the TUI's `n`) writes a copy whose
+  QNX 2 entries (types 07-09) are 1-based. `rb-cli icon-starts IN OUT [--to
+  one-based|zero-based]` converts either way. Every other byte is copied, the
+  CHS fields and the FAT entry are left alone, and the source is never changed
+  (the drive's own fdisk wrote it 0-based, so it may need to stay that way on
+  real hardware). A converted copy converts back byte-identical.
 
 ## Writing QNX 2 (done 2026-10-28, verified in icon-emu)
 
