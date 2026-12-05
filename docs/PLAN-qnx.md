@@ -202,7 +202,8 @@ Sector 0 also carries the ICON drive record, read by `rbformats::icon_hd`:
 
 - `+0x10` = `02`, heads at `+0x13`, u32 total sectors at `+0x14`, sectors per
   cylinder at `+0x18`, sectors per track at `+0x1C`, and at `+0x1E` the first
-  sector number on a track (1 for a PC BIOS, 0 for the WD1002). `+0x2F` = `03`.
+  sector number on a track (1 for a PC BIOS, 0 for the WD1002). `+0x2A` = 3:
+  release 5.00 cannot start its system tasks without it. `+0x2F` = `03`.
 - The bad-block record at `+0x30`: spares at `+0x33`, a u16 table start block
   at `+0x35` and length at `+0x39`.
 - The boot loader's block and length: `+0x02` / `+0x04` for the ICON ROM,
@@ -232,7 +233,7 @@ the repository.
 volume matches a 640K diskette `dinit` formatted byte for byte. Rusty Backup
 exposes it as `rb-cli new volume qnx2` / `new floppy qnx2` and
 `rb-cli new hd icon IMG --size N`, a release 5.00 disk: the drive record for 8
-heads x 32 sectors (`+0x1E` = 0), the bad-block record (64 spares, a 5-block
+heads x 32 sectors (`+0x1E` = 0, `+0x2A` = 3), the bad-block record (64 spares, a 5-block
 table at block 2) and one bootable type-07 partition from sector 2048, stored
 0-based, formatted empty. The layout follows icon-emu's `blank_disk`. The
 drive record's other bytes (the loader fields and `+0x11` / `+0x12`) and the

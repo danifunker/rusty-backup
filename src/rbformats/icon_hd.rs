@@ -241,6 +241,8 @@ pub fn blank_header(total: u64) -> io::Result<[u8; 512]> {
     s[0x18..0x1A].copy_from_slice(&((BLANK_HEADS * BLANK_SPT) as u16).to_le_bytes());
     s[0x1C] = BLANK_SPT as u8;
     // +0x1E: the first sector number on a track (0 here, as the WD1002 counts; a PC BIOS says 1).
+    // Release 5.00 cannot start its system tasks without +0x2A = 3.
+    s[0x2A] = 0x03;
     s[0x2F] = 0x03;
     s[0x30] = 0x02;
     s[0x33] = 64;
@@ -596,7 +598,7 @@ mod tests {
         write_blank_disk(&mut img, total).unwrap();
         let s0 = &img.get_ref()[..512];
         assert!(is_icon_header(s0));
-        assert_eq!((s0[0x13], s0[0x1C], s0[0x1E]), (8, 32, 0));
+        assert_eq!((s0[0x13], s0[0x1C], s0[0x1E], s0[0x2A]), (8, 32, 0, 3));
         assert_eq!(&s0[0x18..0x1A], &256u16.to_le_bytes());
         assert_eq!(start_base(&mut img), Some(StartBase::Zero));
         let mut vol = qnx2fs::Volume::open(img, BLANK_FIRST_SECTOR * 512).unwrap();
