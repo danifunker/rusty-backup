@@ -31,6 +31,11 @@ pub mod hints {
         "Write a copy of this image with the two bytes of every 16-bit word \
          exchanged, fixing a capture taken through a controller that reverses \
          words. The operation is its own inverse.";
+    pub const ICON_STARTS: &str =
+        "Write a copy of this Unisys ICON disk with its QNX 2 partition starts \
+         stored the other way: 1-based as on LEXICON drives, or 0-based as a \
+         later ICON fdisk writes them. Rusty Backup reads both; the original \
+         image is not changed.";
     pub const DEFRAGMENT: &str = "Repack this Human68k volume so its files are stored \
                                   contiguously, reclaiming holes left by deleted files. \
                                   Rewrites the partition in place - back up first.";

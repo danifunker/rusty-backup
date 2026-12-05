@@ -406,6 +406,49 @@ fn qnx2_hard_disk_one_based_start_is_corrected() {
     assert_eq!(plain.entries[0].start_lba, 30);
 }
 
+/// An ICON disk whose fdisk wrote starts 0-based (ICONdrive2, 64 x 32 geometry) keeps them.
+#[test]
+fn icon_disk_with_zero_based_start_is_left_alone() {
+    let disk = |root_sector: usize| {
+        let mut img = vec![0u8; 64 * 512];
+        img[0x10] = 0x02;
+        img[0x2F] = 0x03;
+        img[0x1BE + 4] = 0x07;
+        img[0x1BE + 8..0x1BE + 12].copy_from_slice(&30u32.to_le_bytes());
+        img[0x1BE + 12..0x1BE + 16].copy_from_slice(&34u32.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        let b1 = root_sector * 512;
+        img[b1 + 68] = 0x40;
+        img[b1 + 68 + 1..b1 + 68 + 5].copy_from_slice(&3u32.to_le_bytes());
+        img[b1 + 68 + 26] = 0x25;
+        let ext = (root_sector + 2) * 512;
+        img[ext + 8..ext + 12].copy_from_slice(&4u32.to_le_bytes());
+        img
+    };
+    for (root, want) in [(30, 30), (29, 29)] {
+        let img = disk(root);
+        let mut first = [0u8; 512];
+        first.copy_from_slice(&img[..512]);
+        let mut mbr = Mbr::parse(&first).unwrap();
+        qnx2_one_based_starts(&mut std::io::Cursor::new(img), &mut mbr, &first);
+        assert!(mbr.icon_qnx2);
+        assert_eq!(mbr.entries[0].start_lba, want, "root at sector {root}");
+        assert_eq!(mbr.icon_blank, 0);
+    }
+    // A blank second partition follows the disk's convention, not the 1-based default.
+    let mut img = disk(30);
+    img[0x1CE + 4] = 0x08;
+    img[0x1CE + 8..0x1CE + 12].copy_from_slice(&50u32.to_le_bytes());
+    img[0x1CE + 12..0x1CE + 16].copy_from_slice(&10u32.to_le_bytes());
+    let mut first = [0u8; 512];
+    first.copy_from_slice(&img[..512]);
+    let mut mbr = Mbr::parse(&first).unwrap();
+    qnx2_one_based_starts(&mut std::io::Cursor::new(img), &mut mbr, &first);
+    assert_eq!(mbr.entries[1].start_lba, 50);
+    assert_eq!(mbr.icon_blank, 0b10);
+}
+
 #[test]
 fn detect_superfloppy_qdos_fat_without_jump_bytes() {
     // The QDOS `work.ph` boot sector: "IBM  2.0", 202 x 512-byte sectors, media F8, no jump.

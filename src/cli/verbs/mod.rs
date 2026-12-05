@@ -29,6 +29,7 @@ pub mod floppy;
 pub mod fsck;
 pub mod get;
 pub mod grow;
+pub mod icon_starts;
 pub mod import;
 pub mod inspect;
 pub mod locate;

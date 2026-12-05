@@ -82,6 +82,7 @@ pub mod purpose {
     pub const APPLY_TABLE: &str = "inspect.apply_table";
     pub const BOOT_DONOR: &str = "inspect.boot_donor";
     pub const SWAB_DEST: &str = "inspect.swab_dest";
+    pub const ICON_STARTS_DEST: &str = "inspect.icon_starts_dest";
     pub const EXPORT_DISK: &str = "inspect.export_disk";
     pub const EXPORT_FOLDER: &str = "inspect.export_folder";
     pub const EXPORT_HFV: &str = "inspect.export_hfv";
@@ -104,6 +105,7 @@ pub mod ids {
     pub const MAKE_BOOTABLE: &str = "inspect.make_bootable";
     pub const RESIZE: &str = "inspect.resize";
     pub const CHD_INFO: &str = "inspect.chd_info";
+    pub const ICON_STARTS: &str = "inspect.icon_starts";
     pub const CLOSE: &str = "inspect.close";
     /// The partition switcher in the browse view's header.
     pub const BROWSE_PARTITION: &str = "inspect.browse_partition";
@@ -221,6 +223,8 @@ pub enum InspectAction {
     /// Open Expand HFS on the partition with this index (summarised in a job first).
     ExpandHfs(usize),
     SwapWordOrder,
+    /// Write a copy of an ICON disk with its QNX 2 starts in the other convention.
+    ConvertIconStarts,
     MakeBootable,
     /// Grow the image file by this many bytes of zeros.
     ExpandImage(u64),
@@ -417,6 +421,8 @@ struct Found {
     error: Option<String>,
     /// The CHD every partition probe reads through, when the source is one.
     chd_path: Option<PathBuf>,
+    /// An ICON hard disk's QNX 2 start convention, from the inspect job.
+    icon_start_base: Option<crate::rbformats::icon_hd::StartBase>,
     /// The single-file-CHD backup this CHD is the body of, and whether it was sector-by-sector.
     chd_backup: Option<(PathBuf, bool)>,
     /// macOS: the elevated device handle and claim, reused by browse and Calc min.
@@ -1282,6 +1288,7 @@ impl Controller for InspectController {
                 Vec::new()
             }
             InspectAction::SwapWordOrder => self.ask_swab(),
+            InspectAction::ConvertIconStarts => self.ask_icon_starts(),
             InspectAction::MakeBootable => {
                 self.make_bootable();
                 Vec::new()
@@ -1407,6 +1414,7 @@ impl InspectController {
             }
             purpose::BOOT_DONOR => self.boot_donor_picked(path),
             purpose::SWAB_DEST => self.swab_picked(path),
+            purpose::ICON_STARTS_DEST => self.icon_starts_picked(path),
             purpose::EXPORT_DISK | purpose::EXPORT_FOLDER | purpose::EXPORT_HFV => {
                 self.export_picked(purpose, path)
             }

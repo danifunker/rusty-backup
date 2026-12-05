@@ -55,6 +55,8 @@ pub(super) struct ToolState {
     repack: Option<Job<()>>,
     pending_repack: Option<(u64, u64, String)>,
     swab: Option<Job<()>>,
+    /// Convert ICON Starts: the copy being written, and the convention it writes.
+    icon_rebase: Option<Job<Vec<crate::rbformats::icon_hd::Rebased>>>,
     hfs_summary: Option<Job<Result<crate::model::hfs_expand_runner::ExpandSource, String>>>,
     /// The partition Expand HFS reads, named for its dialog.
     hfs_place: Option<crate::model::hfs_expand_runner::PartitionPlace>,
@@ -94,6 +96,7 @@ impl ToolState {
             || self.expand.is_some()
             || self.repack.is_some()
             || self.swab.is_some()
+            || self.icon_rebase.is_some()
     }
 
     /// A write job is running (`writing` without the donor question still being asked).
@@ -104,6 +107,7 @@ impl ToolState {
             || self.expand.is_some()
             || self.repack.is_some()
             || self.swab.is_some()
+            || self.icon_rebase.is_some()
     }
 
     pub fn running(&self) -> Option<&'static str> {
@@ -113,6 +117,8 @@ impl ToolState {
             Some("Inspect: Repack")
         } else if self.swab.is_some() {
             Some("Inspect: Swab16")
+        } else if self.icon_rebase.is_some() {
+            Some("Inspect: Convert ICON Starts")
         } else {
             None
         }
@@ -327,7 +333,8 @@ impl InspectController {
         let expand = self.tools.expand.as_ref().map(|j| j.snapshot());
         let repack = self.tools.repack.as_ref().map(|j| j.snapshot());
         let chd = self.tools.chd_info.as_ref().map(|j| j.snapshot());
-        [fsck, table, boot, expand, repack, chd]
+        let icon = self.tools.icon_rebase.as_ref().map(|j| j.snapshot());
+        [fsck, table, boot, expand, repack, chd, icon]
             .into_iter()
             .flatten()
             .collect()
@@ -341,6 +348,17 @@ impl InspectController {
 
     pub fn swabbing(&self) -> bool {
         self.tools.swab.is_some()
+    }
+
+    /// The Convert ICON Starts button's label, when the image is an ICON disk it can convert.
+    pub fn icon_starts_offer(&self) -> Option<String> {
+        let to = self.found.icon_start_base?.other();
+        Some(format!("Make ICON Starts {}...", to.label()))
+    }
+
+    /// Whether Convert ICON Starts can start now (not while it, or a write, runs).
+    pub fn can_convert_icon_starts(&self) -> bool {
+        self.icon_starts_offer().is_some() && !self.tools.writing()
     }
 
     pub fn fsck_view(&self) -> Option<FsckView<'_>> {
@@ -1123,6 +1141,58 @@ impl InspectController {
         }));
     }
 
+    // --- ICON partition-start convention -------------------------------------------------
+
+    pub(super) fn ask_icon_starts(&mut self) -> Vec<Effect> {
+        let (Some(path), Some(base)) = (self.image_path(), self.found.icon_start_base) else {
+            self.error("Convert ICON Starts needs an ICON hard-disk image file.");
+            return Vec::new();
+        };
+        let to = base.other();
+        let name = path
+            .file_stem()
+            .map(|s| format!("{}-{}.img", s.to_string_lossy(), to.label()))
+            .unwrap_or_else(|| format!("icon-{}.img", to.label()));
+        let title = format!("Save a copy with {} ICON partition starts", to.label());
+        let mut spec = Self::picker(purpose::ICON_STARTS_DEST, &title, true, name);
+        spec.filters = vec![(
+            "Disk image".into(),
+            vec!["img".into(), "raw".into(), "hd".into(), "bin".into()],
+        )];
+        vec![Effect::PickFile(spec)]
+    }
+
+    pub(super) fn icon_starts_picked(&mut self, dest: Option<PathBuf>) {
+        let (Some(dest), Some(path), Some(base)) = (
+            dest,
+            self.image_path().map(|p| p.to_path_buf()),
+            self.found.icon_start_base,
+        ) else {
+            return;
+        };
+        if crate::model::same_file(&dest, &path) {
+            self.error("Pick a different destination; the source image is never rewritten.");
+            return;
+        }
+        if self.tools.writing() {
+            self.error("Another tool is writing to this disk; wait for it to finish.");
+            return;
+        }
+        let to = base.other();
+        self.info(format!(
+            "Writing {} with {} ICON partition starts...",
+            dest.display(),
+            to.label()
+        ));
+        self.tools.icon_rebase = Some(self.spawn("Converting ICON starts...", move |job| {
+            let done = crate::rbformats::icon_hd::rebase_starts(&path, &dest, to, |n, total| {
+                job.set_bytes(n, total);
+                !job.is_cancelled()
+            })?;
+            Ok(done)
+        }));
+    }
+
     // --- word-order swap ----------------------------------------------------------------
 
     pub(super) fn ask_swab(&mut self) -> Vec<Effect> {
@@ -1254,6 +1324,23 @@ impl InspectController {
                     self.reinspect();
                 }
                 Err(e) => self.error(format!("Defragment failed: {e}")),
+            }
+        }
+        if let Some(done) = self.tools.icon_rebase.as_ref().and_then(finished) {
+            self.tools.icon_rebase = None;
+            match done {
+                Ok(rebased) => {
+                    for r in rebased {
+                        self.info(format!(
+                            "Partition {}: start {} -> {}",
+                            r.slot + 1,
+                            r.from,
+                            r.to
+                        ));
+                    }
+                    self.info("ICON start conversion complete.");
+                }
+                Err(e) => self.error(format!("ICON start conversion failed: {e}")),
             }
         }
         if let Some(done) = self.tools.swab.as_ref().and_then(finished) {

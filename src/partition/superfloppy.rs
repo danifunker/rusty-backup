@@ -110,9 +110,8 @@ pub(super) fn probe_apm_without_ddr(reader: &mut (impl Read + Seek)) -> Option<A
     None
 }
 
-/// QNX 2 hard disks store each partition's start 1-based. On an ICON / LEXICON disk (its header
-/// says so) every type 07 / 08 / 09 entry moves back one sector; elsewhere only a type-07 entry
-/// whose QNX 2 root sits one sector early does. See `docs/PLAN-qnx.md`.
+/// QNX 2 starts are often 1-based: an ICON disk's 07-09 entries follow its roots' convention,
+/// other type-07 entries move back when the root sits a sector early. See `docs/PLAN-qnx.md`.
 pub(super) fn qnx2_one_based_starts(
     reader: &mut (impl Read + Seek),
     mbr: &mut Mbr,
@@ -120,9 +119,15 @@ pub(super) fn qnx2_one_based_starts(
 ) {
     let icon = crate::rbformats::icon_hd::is_icon_header(sector0);
     mbr.icon_qnx2 = icon;
+    // One convention per disk, read from its formatted partitions; 1-based unless they say 0.
+    let zero_based = icon
+        && crate::rbformats::icon_hd::start_base(reader)
+            == Some(crate::rbformats::icon_hd::StartBase::Zero);
     for (i, e) in mbr.entries.iter_mut().enumerate() {
         if icon && matches!(e.partition_type, 0x07..=0x09) && e.start_lba >= 1 {
-            e.start_lba -= 1;
+            if !zero_based {
+                e.start_lba -= 1;
+            }
             let mut head = [0u8; 1024];
             let blank = reader
                 .seek(SeekFrom::Start(u64::from(e.start_lba) * 512))

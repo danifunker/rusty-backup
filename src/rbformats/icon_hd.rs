@@ -195,6 +195,176 @@ impl<T: Seek> Seek for IconHd<T> {
     }
 }
 
+// ---- Partition-start convention
+
+/// How an ICON disk's QNX 2 entries (types 07-09) count their starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartBase {
+    /// The entry names the QNX 2 volume's first sector (the SCSI-era fdisk, ICONdrive2).
+    Zero,
+    /// The entry names the sector after it (LEXICON, ST-251).
+    One,
+}
+
+impl StartBase {
+    pub fn other(self) -> Self {
+        match self {
+            StartBase::Zero => StartBase::One,
+            StartBase::One => StartBase::Zero,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StartBase::Zero => "0-based",
+            StartBase::One => "1-based",
+        }
+    }
+
+    /// The CLI spelling: `zero-based` / `one-based`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "zero-based" | "0-based" | "zero" | "0" => Some(StartBase::Zero),
+            "one-based" | "1-based" | "one" | "1" => Some(StartBase::One),
+            _ => None,
+        }
+    }
+}
+
+/// An ICON table's QNX 2 entries: (slot, stored start).
+fn qnx2_entries(sector0: &[u8]) -> Vec<(usize, u32)> {
+    (0..4)
+        .filter_map(|i| {
+            let e = &sector0[0x1BE + 16 * i..0x1BE + 16 * (i + 1)];
+            let start = u32::from_le_bytes([e[8], e[9], e[10], e[11]]);
+            (matches!(e[4], 0x07..=0x09) && start >= 1).then_some((i, start))
+        })
+        .collect()
+}
+
+/// Which convention an ICON disk's QNX 2 entries use, judged by where their roots are.
+/// `None` for a disk that isn't ICON, has no formatted QNX 2 partition, or mixes the two.
+pub fn start_base<R: Read + Seek>(r: &mut R) -> Option<StartBase> {
+    let mut s0 = [0u8; 512];
+    r.seek(SeekFrom::Start(0)).ok()?;
+    r.read_exact(&mut s0).ok()?;
+    if !is_icon_header(&s0) {
+        return None;
+    }
+    let mut found = None;
+    for (_, start) in qnx2_entries(&s0) {
+        let at = u64::from(start) * SECTOR;
+        let base = if crate::fs::qnx2::looks_like_qnx2(r, at) {
+            StartBase::Zero
+        } else if crate::fs::qnx2::looks_like_qnx2(r, at - SECTOR) {
+            StartBase::One
+        } else {
+            continue;
+        };
+        if found.is_some_and(|f| f != base) {
+            return None;
+        }
+        found = Some(base);
+    }
+    let _ = r.seek(SeekFrom::Start(0));
+    found
+}
+
+/// [`start_base`] of the image file at `path`, read through its drive geometry.
+pub fn start_base_of_path(path: &Path) -> Option<StartBase> {
+    let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    match layout_for_path(path) {
+        Some(layout) => start_base(&mut IconHd::new(f, layout)),
+        None => start_base(&mut f),
+    }
+}
+
+/// One rewritten entry: its slot (0-based) and stored start before and after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rebased {
+    pub slot: usize,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// Copy the ICON disk at `src` to `dest` with its QNX 2 entries stored `to` the other
+/// convention; every other byte is copied as is. `progress(done, total)` returning false cancels.
+pub fn rebase_starts(
+    src: &Path,
+    dest: &Path,
+    to: StartBase,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> io::Result<Vec<Rebased>> {
+    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
+    // Creating the output would truncate the input it names.
+    if crate::model::same_file(src, dest) {
+        return Err(bad("the output is the input; pick another file".into()));
+    }
+    let from = start_base_of_path(src)
+        .ok_or_else(|| bad("not an ICON hard disk with a QNX 2 partition".into()))?;
+    if from == to {
+        return Err(bad(format!(
+            "its partition starts are already {}",
+            to.label()
+        )));
+    }
+    let mut input = std::fs::File::open(src)?;
+    let total = input.metadata()?.len();
+    let mut s0 = [0u8; 512];
+    input.read_exact(&mut s0)?;
+    let mut rebased = Vec::new();
+    for (slot, start) in qnx2_entries(&s0) {
+        let moved = match to {
+            StartBase::One => start.checked_add(1),
+            StartBase::Zero => start.checked_sub(1),
+        };
+        let Some(moved) = moved else {
+            return Err(bad(format!("partition {} has no room to move", slot + 1)));
+        };
+        rebased.push(Rebased {
+            slot,
+            from: start,
+            to: moved,
+        });
+    }
+    for r in &rebased {
+        let at = 0x1BE + 16 * r.slot + 8;
+        s0[at..at + 4].copy_from_slice(&r.to.to_le_bytes());
+    }
+    // A failed or cancelled copy leaves no partial image behind.
+    let copied = copy_after_header(&mut input, dest, &s0, total, &mut progress);
+    if copied.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    copied.map(|_| rebased)
+}
+
+/// Write `s0` then the rest of `input` (positioned just past its first sector) to `dest`.
+fn copy_after_header(
+    input: &mut std::fs::File,
+    dest: &Path,
+    s0: &[u8; 512],
+    total: u64,
+    progress: &mut impl FnMut(u64, u64) -> bool,
+) -> io::Result<()> {
+    let mut out = std::fs::File::create(dest)?;
+    out.write_all(s0)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut done = SECTOR;
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+        done += n as u64;
+        if !progress(done, total) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+    }
+    out.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +439,69 @@ mod tests {
         img[0x1FF] = 0xAA;
         let layout = read_layout(&mut Cursor::new(&img), img.len() as u64).unwrap();
         assert!(!layout.needs_mapping());
+    }
+
+    /// An ICON disk (no padding) whose one QNX 2 entry stores `stored` and whose root is at `root`.
+    fn icon_disk(stored: u32, root: usize) -> Vec<u8> {
+        let mut img = vec![0u8; 64 * 512];
+        img[0x10] = 0x02;
+        img[0x2F] = 0x03;
+        img[0x1BE + 4] = 0x07;
+        img[0x1BE + 8..0x1BE + 12].copy_from_slice(&stored.to_le_bytes());
+        img[0x1BE + 12..0x1BE + 16].copy_from_slice(&34u32.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        let b1 = root * 512;
+        img[b1 + 68] = 0x40;
+        img[b1 + 68 + 1..b1 + 68 + 5].copy_from_slice(&3u32.to_le_bytes());
+        img[b1 + 68 + 26] = 0x25;
+        let ext = (root + 2) * 512;
+        img[ext + 8..ext + 12].copy_from_slice(&4u32.to_le_bytes());
+        img
+    }
+
+    #[test]
+    fn start_base_reads_where_the_root_is() {
+        assert_eq!(
+            start_base(&mut Cursor::new(icon_disk(30, 30))),
+            Some(StartBase::Zero)
+        );
+        assert_eq!(
+            start_base(&mut Cursor::new(icon_disk(30, 29))),
+            Some(StartBase::One)
+        );
+        let mut plain = icon_disk(30, 30);
+        plain[0x10] = 0;
+        assert_eq!(start_base(&mut Cursor::new(plain)), None);
+    }
+
+    #[test]
+    fn rebasing_moves_only_the_qnx2_starts_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, one, back) = (
+            dir.path().join("zero.img"),
+            dir.path().join("one.img"),
+            dir.path().join("back.img"),
+        );
+        let original = icon_disk(30, 30);
+        std::fs::write(&src, &original).unwrap();
+        let got = rebase_starts(&src, &one, StartBase::One, |_, _| true).unwrap();
+        assert_eq!(
+            got,
+            vec![Rebased {
+                slot: 0,
+                from: 30,
+                to: 31
+            }]
+        );
+        let written = std::fs::read(&one).unwrap();
+        assert_eq!(&written[0x1BE + 8..0x1BE + 12], &31u32.to_le_bytes());
+        assert_eq!(written[512..], original[512..]);
+        assert_eq!(start_base_of_path(&one), Some(StartBase::One));
+        // Already 1-based, and writing over the input, are both refused.
+        assert!(rebase_starts(&one, &back, StartBase::One, |_, _| true).is_err());
+        assert!(rebase_starts(&src, &src, StartBase::One, |_, _| true).is_err());
+        rebase_starts(&one, &back, StartBase::Zero, |_, _| true).unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), original);
     }
 }

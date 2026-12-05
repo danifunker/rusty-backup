@@ -310,6 +310,10 @@ pub enum Command {
     /// disks); the transform is its own inverse.
     Swab16(verbs::swab16::Swab16Args),
 
+    /// Copy a Unisys ICON hard disk with its QNX 2 partition starts stored the other way:
+    /// 1-based (LEXICON) or 0-based (later ICON fdisk). The source is never changed.
+    IconStarts(verbs::icon_starts::IconStartsArgs),
+
     /// Apply a JSON-described sequence of FS operations to an image as
     /// one transaction-like batch.
     Batch(verbs::batch::BatchArgs),
@@ -550,6 +554,7 @@ pub fn dispatch(command: Command) -> Result<()> {
         Command::Write(args) => verbs::write::run(args),
         Command::Convert(args) => verbs::convert::run(args),
         Command::Swab16(args) => verbs::swab16::run(args),
+        Command::IconStarts(args) => verbs::icon_starts::run(args),
         Command::Batch(args) => verbs::batch::run(args),
         Command::BatchTemplate(args) => verbs::batch_template::run(args),
         Command::Config { cmd } => verbs::config::run(cmd),

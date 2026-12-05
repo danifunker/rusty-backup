@@ -168,6 +168,39 @@ unused; every entry here is unused).
   0xFFFFFFFF. `rb-cli convert` now exports what the read layer decodes for any
   container the image detector sees as raw (it used to copy flux files as is).
 
+## ICON disks with 0-based starts: ICONdrive1 and 2 (2026-12-05)
+
+`ICONdrive2.img` (NAS `rb-fixtures/to-fix`, 336 MB, 656,365 sectors) is a
+school's ICON drive with a different fdisk convention:
+
+- Sector 0 is a genuine ICON drive record, but with translated geometry: 64
+  heads x 32 sectors (not 17), 64 spares, a 5-block bad-block table at block 2
+  (sectors 1-5, every entry unused), the ICON boot loader in sectors 6-15 and
+  the formatter's `0x6C` fill elsewhere.
+- Its MBR entries are cylinder-aligned on that geometry and **0-based**: a
+  30 MB FAT16 partition (type 04, LBA 2048, `MSDOS5.0` boot sector, empty) and
+  a bootable 287 MB QNX 2 partition (type 07, LBA 63488) whose root sits at the
+  stated start.
+- The old rule (every ICON 07-09 entry moves back one sector) put it on the FAT
+  partition's last sector and the volume fell back to carving. Now one
+  convention is read per disk (`rbformats::icon_hd::start_base`): 0-based when
+  the formatted partitions' roots sit at their stated starts, else 1-based as
+  before. Never-formatted partitions follow the disk's convention.
+- `ICONdrive1.img` is a second drive of the same model (identical
+  header and size) with a single bootable 319 MB QNX 2 partition
+  (type 07, LBA 2048, 0-based): 11,294 files / 3,409 dirs, 146 MB, dates to
+  December 1995, 62 home folders; fsck finds only 2,724 orphaned blocks.
+- ICONdrive2 contents: 7,604 files / 706 dirs, dates to December 1995: ICON system
+  software, `dos` partition images, `oess` courseware and 337 student home
+  folders. fsck finds 4 block-count mismatches and 939 orphaned blocks.
+  Student names make it a private fixture, never a repository one.
+- `rb-cli icon-starts IN OUT [--to one-based|zero-based]` and Inspect's
+  *Convert ICON Starts...* write a copy whose QNX 2 entries (types 07-09) use
+  the other convention; every other byte is copied, the CHS fields and the FAT
+  entry are left alone, and the source is never changed (the drive's own fdisk
+  wrote it 0-based, so it may need to stay that way on real hardware). A
+  converted copy converts back byte-identical.
+
 ## Writing QNX 2 (done 2026-10-28, verified in icon-emu)
 
 icon-emu (`github.com/danifunker/icon-emu`, CLI `icon-cli serve` + `icon-ci`;

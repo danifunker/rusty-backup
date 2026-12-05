@@ -757,6 +757,8 @@ impl InspectScreen {
                 can_close: ctrl.can_close(),
                 has_chd: ctrl.chd_path().is_some(),
                 can_convert: ctrl.convert_source().is_some(),
+                icon_starts: ctrl.icon_starts_offer().is_some(),
+                can_icon_starts: ctrl.can_convert_icon_starts(),
             },
             error: ctrl.last_error().map(str::to_string),
             backup: ctrl.backup_summary(),

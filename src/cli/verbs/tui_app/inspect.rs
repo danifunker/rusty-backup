@@ -109,6 +109,10 @@ pub(super) const HINTS_INSPECT_SOURCE: &[KeyHint] = &[
     ),
     hint("B", "Make Bootable (classic Mac disks)"),
     hint("w", "Swap the 16-bit word order into a new image"),
+    hint(
+        "n",
+        "ICON disk: copy it with the other partition-start convention",
+    ),
     hint("i", "CHD Info"),
     hint("u", "Back up the remote image to a folder"),
     hint("R", "Remote: connect, or pick another remote image"),
@@ -1058,6 +1062,9 @@ impl InspectState {
             {
                 self.act(InspectAction::SwapWordOrder)
             }
+            KeyCode::Char('n') if self.ctl.can_convert_icon_starts() => {
+                self.act(InspectAction::ConvertIconStarts)
+            }
             KeyCode::Char('i') if self.ctl.chd_path().is_some() => {
                 self.scroll = 0;
                 self.act(InspectAction::ChdInfo)
@@ -1105,6 +1112,9 @@ impl InspectState {
             }
             KeyCode::Char('s') if self.resize.is_running() => {
                 self.note = Some("A resize is already running.".into())
+            }
+            KeyCode::Char('n') if self.ctl.icon_starts_offer().is_some() => {
+                self.note = Some("Wait for the running tool to finish.".into())
             }
             KeyCode::Char('w') if self.ctl.swabbing() => {
                 self.note = Some("The byte-order swap is already running.".into())
@@ -1781,6 +1791,10 @@ impl App {
                     "  w swaps the word order"
                 };
                 lines.push(kv("Word order:", format!("{order} (16-bit words){tail}")));
+            }
+            if let Some(offer) = c.icon_starts_offer() {
+                let offer = offer.trim_end_matches("...");
+                lines.push(kv("ICON starts:", format!("n: {offer} (a copy)")));
             }
         }
         if let Some(a) = c.alignment() {

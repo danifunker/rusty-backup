@@ -23,6 +23,9 @@ pub struct ToolState {
     pub can_close: bool,
     pub has_chd: bool,
     pub can_convert: bool,
+    /// Convert ICON Starts applies (an ICON disk), and whether it can run now.
+    pub icon_starts: bool,
+    pub can_icon_starts: bool,
 }
 
 pub struct ToolBar {
@@ -36,6 +39,7 @@ pub struct ToolBar {
     resize: gtk::Button,
     convert: gtk::Button,
     chd: gtk::Button,
+    icon_starts: gtk::Button,
     close: gtk::Button,
 }
 
@@ -92,11 +96,25 @@ impl ToolBar {
              checking the volumes before and after.",
         ));
         let chd = live("CHD Info", ids::CHD_INFO, send, || InspectAction::ChdInfo);
+        let icon_starts = live("Convert ICON Starts...", ids::ICON_STARTS, send, || {
+            InspectAction::ConvertIconStarts
+        });
+        icon_starts.set_tooltip_text(Some(hints::ICON_STARTS));
         let close = live("Close", ids::CLOSE, send, || InspectAction::Close);
 
         let root = flow();
         for b in [
-            &reinspect, &export, &convert, &edit, &add, &expand, &bootable, &resize, &chd, &close,
+            &reinspect,
+            &export,
+            &convert,
+            &edit,
+            &add,
+            &expand,
+            &bootable,
+            &resize,
+            &chd,
+            &icon_starts,
+            &close,
         ] {
             root.append(b);
         }
@@ -111,6 +129,7 @@ impl ToolBar {
             resize,
             convert,
             chd,
+            icon_starts,
             close,
         }
     }
@@ -131,6 +150,8 @@ impl ToolBar {
             .set_sensitive(state.can_edit_table && !state.resizing);
         flow_show(&self.convert, state.can_convert);
         flow_show(&self.chd, state.has_chd);
+        flow_show(&self.icon_starts, state.icon_starts);
+        self.icon_starts.set_sensitive(state.can_icon_starts);
         flow_show(&self.close, state.can_close);
     }
 }
