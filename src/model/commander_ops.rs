@@ -2698,6 +2698,9 @@ mod tests {
             vol.mkdir("/bin", &with(0x35)).unwrap();
             vol.put("/bin/prog", b"run me", &with(0x1F)).unwrap();
             vol.put("/notes", b"text", &with(0x13)).unwrap();
+            // Writing /bin/prog restamped /bin as now; pin it so "now" on the copy differs.
+            let bin = vol.lookup("/bin").unwrap();
+            vol.set_attributes(&bin, attrs(0x35)).unwrap();
             std::fs::write(&src, vol.into_inner().into_inner()).unwrap();
         }
         let src_date = |path: &str| {
