@@ -74,6 +74,7 @@ pub enum FsKind {
     Dfs,
     Rsdos,
     DragonDos,
+    Qnx2,
 }
 
 /// A per-filesystem option a front-end may show; [`FsCaps::options`] lists the ones that apply.
@@ -130,7 +131,7 @@ impl FsCaps {
 }
 
 impl FsKind {
-    pub const ALL: [FsKind; 39] = [
+    pub const ALL: [FsKind; 40] = [
         FsKind::Hfs,
         FsKind::Hfsplus,
         FsKind::Hfv,
@@ -170,6 +171,7 @@ impl FsKind {
         FsKind::Dfs,
         FsKind::Rsdos,
         FsKind::DragonDos,
+        FsKind::Qnx2,
     ];
 
     /// The stable id, which is also the CLI's value name.
@@ -214,6 +216,7 @@ impl FsKind {
             FsKind::Dfs => "dfs",
             FsKind::Rsdos => "rsdos",
             FsKind::DragonDos => "dragondos",
+            FsKind::Qnx2 => "qnx2",
         }
     }
 
@@ -264,6 +267,7 @@ impl FsKind {
             FsKind::Dfs => "Acorn DFS (BBC Micro)",
             FsKind::Rsdos => "RS-DOS (TRS-80 Color Computer)",
             FsKind::DragonDos => "DragonDOS (Dragon 32 / 64)",
+            FsKind::Qnx2 => "QNX 2 (Unisys ICON)",
         }
     }
 
@@ -405,6 +409,10 @@ impl FsKind {
                 min_size: 0,
                 max_size: 0,
                 ..fixed(0, 0)
+            },
+            FsKind::Qnx2 => FsCaps {
+                floppy: true,
+                ..c(2 * KIB, u64::from(qnx2fs::MAX_BLOCKS) * 512, true, 0)
             },
         }
     }
@@ -863,6 +871,11 @@ fn format_volume<W: Write + Seek>(
         FsKind::Ufs => format_ufs(w, size, opts, fs_unix::ufs::CgLayout::Modern, false),
         FsKind::Ufs43 => format_ufs(w, size, opts, fs_unix::ufs::CgLayout::Bsd43, false),
         FsKind::UfsSun => format_ufs(w, size, opts, fs_unix::ufs::CgLayout::Modern, true),
+        FsKind::Qnx2 => {
+            let blocks = blocks_512(size, "QNX 2")?;
+            qnx2fs::format(w, 0, blocks).map_err(|e| anyhow!("{e}"))?;
+            Ok(done(u64::from(blocks) * 512, "QNX 2".to_string()))
+        }
     }
 }
 

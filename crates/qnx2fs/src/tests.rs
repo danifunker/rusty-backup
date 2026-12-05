@@ -536,3 +536,68 @@ fn an_extent_running_past_the_volume_is_refused() {
     let mut vol = Volume::open(Cursor::new(img), 0).unwrap();
     assert!(vol.remove("/HELLO").is_err());
 }
+
+#[test]
+fn format_writes_what_dinit_writes_on_a_640k_diskette() {
+    let Some(dinit) = blank_640k() else {
+        return;
+    };
+    let mut ours = Cursor::new(vec![0u8; 655_360]);
+    format(&mut ours, 0, 1280).unwrap();
+    assert_eq!(
+        ours.get_ref()[..3 * 512],
+        dinit.get_ref()[..3 * 512],
+        "blocks 1-3 differ from dinit's"
+    );
+}
+
+#[test]
+fn a_256_mb_volume_has_a_128_block_bitmap_and_takes_a_100k_file() {
+    // 256 MB less the 2,048 sectors before the partition.
+    let blocks = 522_240u32;
+    let offset = 3 * 512;
+    let mut dev = Cursor::new(vec![0u8; offset as usize + blocks as usize * 512]);
+    format(&mut dev, offset, blocks).unwrap();
+    let mut vol = Volume::open(dev, offset).unwrap();
+    assert_eq!(vol.total_blocks(), u64::from(blocks));
+    assert_eq!(vol.free_blocks(), 522_110);
+    let root = vol.list("/").unwrap();
+    assert_eq!(root.len(), 1);
+    assert_eq!((root[0].name.as_str(), root[0].first), ("bitmap", 2));
+    let data: Vec<u8> = (0..100 * 1024).map(|i| (i % 251) as u8).collect();
+    vol.put("/big", &data, &NewEntry::default()).unwrap();
+    assert_eq!(vol.get("/big").unwrap(), data);
+    let report = vol.check().unwrap();
+    assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
+fn format_refuses_volumes_with_no_room_or_a_root_past_65535() {
+    let mut dev = Cursor::new(vec![0u8; 8 * 512]);
+    assert!(format(&mut dev, 0, 3).is_err());
+    format(&mut dev, 0, 4).unwrap();
+    assert!(Volume::open(dev, 0).is_ok());
+    // MAX_BLOCKS puts the root at block 65,535; one more block needs a 65,534-block bitmap.
+    assert_eq!(format::layout(MAX_BLOCKS).unwrap().2, 65_535);
+    assert!(format(&mut Cursor::new(Vec::new()), 0, MAX_BLOCKS + 1).is_err());
+}
+
+#[test]
+fn format_mbr_partition_honours_the_start_convention() {
+    let disk = |start: u32| {
+        let mut img = vec![0u8; 2048 * 512];
+        img[0x1BE + 4] = 0x07;
+        img[0x1BE + 8..0x1BE + 12].copy_from_slice(&start.to_le_bytes());
+        img[0x1BE + 12..0x1BE + 16].copy_from_slice(&1000u32.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        Cursor::new(img)
+    };
+    let mut zero = disk(100);
+    format_mbr_partition(&mut zero, 0, false).unwrap();
+    assert!(looks_like_qnx2(&mut zero, 100 * 512));
+    let mut one = disk(100);
+    format_mbr_partition(&mut one, 0, true).unwrap();
+    assert!(looks_like_qnx2(&mut one, 99 * 512));
+    assert!(format_mbr_partition(&mut disk(100), 1, false).is_err());
+}

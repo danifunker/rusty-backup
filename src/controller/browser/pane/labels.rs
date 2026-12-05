@@ -296,6 +296,7 @@ mod tests {
             entry,
         });
         vm.queue.push(StagedEdit::CreateDirectory {
+            source: None,
             parent: root,
             name: "new".into(),
             qnx2_attrs: None,

@@ -26,6 +26,7 @@
 <li><a href="new-hd-x68k-table.html"><code>x68k-table</code></a><span class="desc">Sharp X68000 SCSI/SASI table with partitions you size yourself. Unlike `x68k` this writes only the table -- no IPL stub, no Human68k formatting -- so it is a data disk, not a bootable one</span></li>
 <li><a href="new-hd-atari.html"><code>atari</code></a><span class="desc">Atari ST / TT / Falcon AHDI disk with partitions you size and type yourself. Types are the 3-character tags GEM / BGM / RAW; a GEM partition over 16 MiB is promoted to BGM, which is what TOS needs</span></li>
 <li><a href="new-hd-bsd-alpha.html"><code>bsd-alpha</code></a><span class="desc">FreeBSD/Alpha disk: a 4.4BSD label in sector 0 (byte 64) with partitions you size, which FreeBSD 4.x / 5.x installs onto; `--format` makes the 4.2BSD ones UFS1</span></li>
+<li><a href="new-hd-icon.html"><code>icon</code></a><span class="desc">Unisys ICON hard disk as release 5.00 lays it out: an ICON drive record (8 heads x 32 sectors), a bad-block table, and one bootable QNX 2 partition from sector 2048 (start stored 0-based), formatted empty as `dinit` does</span></li>
 </ul>
 <footer>Auto-generated from the clap argument definitions in <code>src/cli/</code>. Re-run <code>cargo run --example generate_cli_docs</code> after grammar changes. rb-cli version reflects the binary built when this bundle was generated.</footer>
 </body></html>

@@ -2163,11 +2163,13 @@ fn test_pfs3_staged_edits_round_trip() {
 
     let edits = vec![
         StagedEdit::CreateDirectory {
+            source: None,
             parent: root.clone(),
             name: "Sub".to_string(),
             qnx2_attrs: None,
         },
         StagedEdit::AddFile {
+            source: None,
             parent: root.clone(),
             name: "hello.txt".to_string(),
             host_path: host_file.clone(),
@@ -2757,11 +2759,13 @@ fn test_affs_staged_edits_round_trip() {
     let root = efs.root().expect("root");
     let edits = vec![
         StagedEdit::CreateDirectory {
+            source: None,
             parent: root.clone(),
             name: "Sub".to_string(),
             qnx2_attrs: None,
         },
         StagedEdit::AddFile {
+            source: None,
             parent: root.clone(),
             name: "hello.txt".to_string(),
             host_path: host_file.clone(),
@@ -2857,11 +2861,13 @@ fn test_sfs_staged_edits_round_trip() {
     let root = efs.root().expect("root");
     let edits = vec![
         StagedEdit::CreateDirectory {
+            source: None,
             parent: root.clone(),
             name: "Sub".to_string(),
             qnx2_attrs: None,
         },
         StagedEdit::AddFile {
+            source: None,
             parent: root.clone(),
             name: "hello.txt".to_string(),
             host_path: host_file.clone(),

@@ -11,6 +11,8 @@ fileserver.
   (`replace`), keeping permissions, owners and dates.
   Writes follow what QNX 4.10.01 itself writes, and were checked with its
   `chkfsys` on the [icon-emu](https://github.com/danifunker/icon-emu) emulator.
+- Create an empty volume (`format`), laid out exactly as QNX's `dinit` does it:
+  a 640K diskette comes out byte-identical to one `dinit` formatted.
 - Convert text: QNX 2 ends lines with RS (`0x1E`) instead of LF.
 
 It has no dependencies and works on any `Read + Seek` (and `Write` for edits)
@@ -30,9 +32,23 @@ std::fs::write("diskette.img", vol.into_inner().into_inner())?;
 ```
 
 A volume inside a partitioned hard disk is opened at its byte offset. On ICON
-hard disks, partition types 07, 08 and 09 hold QNX 2, and the partition's start
-field is a 1-based block number: the volume starts at byte
-`(start - 1) * 512`.
+hard disks, partition types 07, 08 and 09 hold QNX 2, and how the partition's
+start field counts depends on the system release that wrote the disk: release
+4.10 (LEXICON) stores it 1-based, so the volume starts at byte
+`(start - 1) * 512`; release 5.00 stores it 0-based, at `start * 512`. Each
+release's disk driver, loader and `mount` read only their own convention.
+
+```rust
+// A 256 MB release 5.00 disk: the volume fills the partition from sector 2048.
+let mut disk = std::fs::OpenOptions::new().read(true).write(true).open("icon.img")?;
+qnx2fs::format(&mut disk, 2048 * 512, 522_240)?;
+// Or from MBR slot 0, saying how the disk stores its start.
+qnx2fs::format_mbr_partition(&mut disk, 0, /* one_based */ false)?;
+```
+
+`format` writes block 1 (boot data and the root entry), the `bitmap` file from
+block 2 (one bit per block, its own blocks and block 1 marked in use) and the
+root directory after it; the rest of the volume is left as it is.
 
 ## Dates
 

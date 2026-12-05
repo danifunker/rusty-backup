@@ -1,11 +1,17 @@
 //! ICON / LEXICON hard-disk images: undo head padding and apply the bad-block table.
 //!
 //! An ICON hard disk starts with a header block (block 1): a geometry record at +0x10
-//! (`02`, heads at +0x13, u32 total blocks at +0x14, 17 sectors per track, `03` at
-//! +0x2F) and a bad-block-table record at +0x30 (spares +0x33, u16 BBT start block
-//! +0x35, u16 BBT length +0x39). The BBT holds 8-byte entries `{u32 bad, u32
-//! replacement}` (1-based blocks); a bad block of 0 marks an unused entry, so on a
-//! healthy drive nothing is remapped.
+//! (`02`, heads at +0x13, u32 total blocks at +0x14, sectors per cylinder at +0x18, sectors
+//! per track at +0x1C, the first sector number on a track at +0x1E (1 for a PC BIOS, 0 for
+//! the WD1002), `03` at +0x2F) and a bad-block-table record at +0x30 (spares +0x33, u16 BBT
+//! start block +0x35, u16 BBT length +0x39). The boot loader's block and length are at +0x02 /
+//! +0x04 for the ICON ROM and at +0x24 / +0x28 for the PC netcard ROM. The BBT holds 8-byte
+//! entries `{u32 bad, u32 replacement}` (1-based blocks); a bad block of 0 marks an unused
+//! entry, so on a healthy drive nothing is remapped.
+//!
+//! The MBR table in the same block stores a QNX 2 partition's start 1-based on release 4.10
+//! (LEXICON) disks and 0-based on release 5.00 disks; [`start_base`] tells them apart and
+//! [`rebase_starts`] moves a disk between releases. [`write_blank_disk`] makes a 5.00 disk.
 //!
 //! The MFM reader that images these drives can write 8 heads per cylinder whatever
 //! the drive has; a 6-head ST-251 then carries two zero heads in every cylinder. Such
@@ -195,14 +201,86 @@ impl<T: Seek> Seek for IconHd<T> {
     }
 }
 
+// ---- A blank ICON hard disk
+
+/// The geometry a blank ICON disk declares: 8 heads x 32 sectors, as release 5.00 drives use.
+const BLANK_HEADS: u64 = 8;
+const BLANK_SPT: u64 = 32;
+/// Where the one QNX 2 partition starts (0-based, as release 5.00 stores it).
+pub const BLANK_FIRST_SECTOR: u64 = 2048;
+
+/// An MBR CHS triple for `lba` on the blank geometry, clamped at cylinder 1023.
+fn chs(lba: u64) -> [u8; 3] {
+    let cyl = lba / (BLANK_HEADS * BLANK_SPT);
+    if cyl > 1023 {
+        return [0xFE, 0xFF, 0xFF];
+    }
+    let head = (lba / BLANK_SPT) % BLANK_HEADS;
+    let sector = lba % BLANK_SPT + 1;
+    [
+        head as u8,
+        (sector as u8) | (((cyl >> 2) & 0xC0) as u8),
+        cyl as u8,
+    ]
+}
+
+/// Sector 0 of a blank ICON disk of `total` sectors: the drive record, the bad-block record (64
+/// spares, a 5-block table at block 2) and one bootable type-07 QNX 2 partition, 0-based.
+pub fn blank_header(total: u64) -> io::Result<[u8; 512]> {
+    let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
+    if total < BLANK_FIRST_SECTOR + 16 {
+        return Err(bad(format!(
+            "{total} sectors is too small for an ICON disk"
+        )));
+    }
+    let total32 = u32::try_from(total).map_err(|_| bad("an ICON disk tops out at 2 TiB".into()))?;
+    let mut s = [0u8; 512];
+    s[0x10] = 0x02;
+    s[0x13] = BLANK_HEADS as u8;
+    s[0x14..0x18].copy_from_slice(&total32.to_le_bytes());
+    s[0x18..0x1A].copy_from_slice(&((BLANK_HEADS * BLANK_SPT) as u16).to_le_bytes());
+    s[0x1C] = BLANK_SPT as u8;
+    // +0x1E: the first sector number on a track (0 here, as the WD1002 counts; a PC BIOS says 1).
+    // Release 5.00 cannot start its system tasks without +0x2A = 3.
+    s[0x2A] = 0x03;
+    s[0x2F] = 0x03;
+    s[0x30] = 0x02;
+    s[0x33] = 64;
+    s[0x35..0x37].copy_from_slice(&2u16.to_le_bytes());
+    s[0x39..0x3B].copy_from_slice(&5u16.to_le_bytes());
+    let e = &mut s[0x1BE..0x1CE];
+    let count = total32 - BLANK_FIRST_SECTOR as u32;
+    e[0] = 0x80;
+    e[1..4].copy_from_slice(&chs(BLANK_FIRST_SECTOR));
+    e[4] = 0x07;
+    e[5..8].copy_from_slice(&chs(total - 1));
+    e[8..12].copy_from_slice(&(BLANK_FIRST_SECTOR as u32).to_le_bytes());
+    e[12..16].copy_from_slice(&count.to_le_bytes());
+    s[510] = 0x55;
+    s[511] = 0xAA;
+    Ok(s)
+}
+
+/// Write a blank ICON hard disk of `total` sectors to `w` (zeros where nothing is written): the
+/// header from [`blank_header`] and an empty QNX 2 volume filling the partition.
+pub fn write_blank_disk<W: Write + Seek>(w: &mut W, total: u64) -> io::Result<()> {
+    let s0 = blank_header(total)?;
+    w.seek(SeekFrom::Start(0))?;
+    w.write_all(&s0)?;
+    let blocks = (total - BLANK_FIRST_SECTOR) as u32;
+    qnx2fs::format(w, BLANK_FIRST_SECTOR * SECTOR, blocks)
+        .map_err(|e| crate::compat::io_other(e.to_string()))?;
+    Ok(())
+}
+
 // ---- Partition-start convention
 
-/// How an ICON disk's QNX 2 entries (types 07-09) count their starts.
+/// How an ICON disk's QNX 2 entries (types 07-09) count their starts; the system release sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartBase {
-    /// The entry names the QNX 2 volume's first sector (the SCSI-era fdisk, ICONdrive2).
+    /// The entry names the QNX 2 volume's first sector: release 5.00.
     Zero,
-    /// The entry names the sector after it (LEXICON, ST-251).
+    /// The entry names the sector after it: release 4.10 (LEXICON).
     One,
 }
 
@@ -218,6 +296,14 @@ impl StartBase {
         match self {
             StartBase::Zero => "0-based",
             StartBase::One => "1-based",
+        }
+    }
+
+    /// The ICON system release that stores starts this way.
+    pub fn release(self) -> &'static str {
+        match self {
+            StartBase::Zero => "5.00",
+            StartBase::One => "4.10",
         }
     }
 
@@ -503,5 +589,23 @@ mod tests {
         assert!(rebase_starts(&src, &src, StartBase::One, |_, _| true).is_err());
         rebase_starts(&one, &back, StartBase::Zero, |_, _| true).unwrap();
         assert_eq!(std::fs::read(&back).unwrap(), original);
+    }
+
+    #[test]
+    fn a_blank_icon_disk_opens_as_a_0_based_qnx2_partition() {
+        let total = 16 * 1024 * 1024 / 512;
+        let mut img = Cursor::new(vec![0u8; total as usize * 512]);
+        write_blank_disk(&mut img, total).unwrap();
+        let s0 = &img.get_ref()[..512];
+        assert!(is_icon_header(s0));
+        assert_eq!((s0[0x13], s0[0x1C], s0[0x1E], s0[0x2A]), (8, 32, 0, 3));
+        assert_eq!(&s0[0x18..0x1A], &256u16.to_le_bytes());
+        assert_eq!(start_base(&mut img), Some(StartBase::Zero));
+        let mut vol = qnx2fs::Volume::open(img, BLANK_FIRST_SECTOR * 512).unwrap();
+        // 30,720 blocks: an 8-block bitmap, block 1 and the root at block 10 in use.
+        assert_eq!(vol.total_blocks(), 30_720);
+        assert_eq!(vol.free_blocks(), 30_710);
+        assert!(vol.check().unwrap().is_clean());
+        assert!(blank_header(100).is_err());
     }
 }
