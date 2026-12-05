@@ -31,6 +31,10 @@ pub mod hints {
         "Write a copy of this image with the two bytes of every 16-bit word \
          exchanged, fixing a capture taken through a controller that reverses \
          words. The operation is its own inverse.";
+    pub const FIX_ICON_DISK: &str =
+        "Write a fixed copy of this Unisys ICON disk with its QNX 2 partition \
+         starts stored 1-based, as on LEXICON drives; this disk stores them \
+         0-based. The original image is not changed.";
     pub const DEFRAGMENT: &str = "Repack this Human68k volume so its files are stored \
                                   contiguously, reclaiming holes left by deleted files. \
                                   Rewrites the partition in place - back up first.";

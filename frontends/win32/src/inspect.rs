@@ -168,6 +168,9 @@ struct Shown {
     can_close: bool,
     has_chd: bool,
     can_convert: bool,
+    /// Convert ICON Starts applies, and whether it can run now.
+    icon_starts: bool,
+    can_icon_starts: bool,
     check: Option<report::Shown>,
     chd: Option<String>,
 }
@@ -208,6 +211,7 @@ pub struct InspectScreen {
     convert_btn: HWND,
     bootable: HWND,
     chd: HWND,
+    icon_starts: HWND,
     expand_image: HWND,
     resize_btn: HWND,
     export_btn: HWND,
@@ -288,6 +292,7 @@ impl InspectScreen {
         let convert_btn = ui::button(page, "Convert...", ids::CONVERT);
         let bootable = ui::button(page, "Make Bootable...", ids::MAKE_BOOTABLE);
         let chd = ui::button(page, "CHD Info", ids::CHD_INFO);
+        let icon_starts = ui::button(page, "Fix ICON Disk...", ids::FIX_ICON_DISK);
         let expand_image = ui::button(page, "Expand Image...", ids::EXPAND_IMAGE);
         let resize_btn = ui::button(page, "Resize Partitions...", ids::RESIZE);
         let export_btn = ui::button(page, "Export Disk Image...", ids::EXPORT);
@@ -391,6 +396,7 @@ impl InspectScreen {
             convert_btn,
             bootable,
             chd,
+            icon_starts,
             expand_image,
             resize_btn,
             export_btn,
@@ -905,6 +911,8 @@ impl InspectScreen {
             can_close: c.can_close(),
             has_chd: c.chd_path().is_some(),
             can_convert: c.convert_source().is_some(),
+            icon_starts: c.icon_disk_needs_fix(),
+            can_icon_starts: c.can_fix_icon_disk(),
             check: c.check_report().map(|r| report::Shown {
                 headline: r.headline(),
                 stats: r.check.stats_line.clone(),
@@ -961,6 +969,8 @@ impl InspectScreen {
         ui::set_enabled(self.resize_btn, s.can_edit_table && !resizing);
         ui::set_visible(self.convert_btn, s.can_convert);
         ui::set_visible(self.chd, s.has_chd);
+        ui::set_visible(self.icon_starts, s.icon_starts);
+        ui::set_enabled(self.icon_starts, s.can_icon_starts);
         ui::set_visible(self.close, s.can_close);
         ui::set_text(self.details, &s.details.join("\r\n"));
         ui::set_visible(self.no_partitions, s.has_table && s.rows.is_empty());
@@ -1194,6 +1204,7 @@ impl InspectScreen {
             ui::shown(self.no_partitions),
             ui::shown(self.convert_btn),
             ui::shown(self.chd),
+            ui::shown(self.icon_starts),
             ui::shown(self.close),
         ];
         let mut v = ui::text(self.details).lines().count() as u32;
@@ -1294,6 +1305,7 @@ impl InspectScreen {
             (self.export_btn, 150),
             (self.convert_btn, 90),
             (self.chd, 80),
+            (self.icon_starts, 150),
         ]);
         source_tools.push(Node::Space(Size::Stretch(1)));
         source_tools.extend(tools(&[(self.close, 80)]));
@@ -1395,6 +1407,8 @@ impl Handler for InspectScreen {
             InspectAction::MakeBootable
         } else if from == self.chd {
             InspectAction::ChdInfo
+        } else if from == self.icon_starts {
+            InspectAction::FixIconDisk
         } else if from == self.expand_image {
             self.open_resize_image();
             return;

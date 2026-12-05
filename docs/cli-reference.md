@@ -898,6 +898,24 @@ Usage: grow --add <ADD> <IMAGE>
 
 - `--add` — Bytes of zero-padding to add at the end (e.g. `512M`, `2G`)
 
+### `icon-starts`
+
+Copy a Unisys ICON hard disk with its QNX 2 partition starts stored the other way: 1-based (LEXICON) or 0-based (later ICON fdisk). The source is never changed
+
+```
+Usage: icon-starts [OPTIONS] <INPUT> <OUTPUT>
+```
+
+**Arguments**
+
+- `<INPUT>` — ICON hard-disk image to read
+- `<OUTPUT>` — Image to write
+
+**Options**
+
+- `--to` — The convention to write: one-based (LEXICON) or zero-based. Defaults to the one INPUT does not use
+- `--overwrite` — Replace OUTPUT when it already exists
+
 ### `import`
 
 Copy a host directory tree INTO a filesystem in an image - the bulk counterpart to `put`, with no tarball needed. `--expand-archives` unpacks tar archives found in the tree instead of copying them in whole

@@ -82,6 +82,9 @@ pub mod purpose {
     pub const APPLY_TABLE: &str = "inspect.apply_table";
     pub const BOOT_DONOR: &str = "inspect.boot_donor";
     pub const SWAB_DEST: &str = "inspect.swab_dest";
+    pub const FIX_ICON_DEST: &str = "inspect.fix_icon_dest";
+    /// The pop-up offering Fix ICON Disk when a 0-based ICON disk opens.
+    pub const FIX_ICON_OFFER: &str = "inspect.fix_icon_offer";
     pub const EXPORT_DISK: &str = "inspect.export_disk";
     pub const EXPORT_FOLDER: &str = "inspect.export_folder";
     pub const EXPORT_HFV: &str = "inspect.export_hfv";
@@ -104,6 +107,7 @@ pub mod ids {
     pub const MAKE_BOOTABLE: &str = "inspect.make_bootable";
     pub const RESIZE: &str = "inspect.resize";
     pub const CHD_INFO: &str = "inspect.chd_info";
+    pub const FIX_ICON_DISK: &str = "inspect.fix_icon_disk";
     pub const CLOSE: &str = "inspect.close";
     /// The partition switcher in the browse view's header.
     pub const BROWSE_PARTITION: &str = "inspect.browse_partition";
@@ -221,6 +225,8 @@ pub enum InspectAction {
     /// Open Expand HFS on the partition with this index (summarised in a job first).
     ExpandHfs(usize),
     SwapWordOrder,
+    /// Write a copy of a 0-based ICON disk with 1-based QNX 2 starts (asks for the file).
+    FixIconDisk,
     MakeBootable,
     /// Grow the image file by this many bytes of zeros.
     ExpandImage(u64),
@@ -417,6 +423,8 @@ struct Found {
     error: Option<String>,
     /// The CHD every partition probe reads through, when the source is one.
     chd_path: Option<PathBuf>,
+    /// An ICON hard disk's QNX 2 start convention, from the inspect job.
+    icon_start_base: Option<crate::rbformats::icon_hd::StartBase>,
     /// The single-file-CHD backup this CHD is the body of, and whether it was sector-by-sector.
     chd_backup: Option<(PathBuf, bool)>,
     /// macOS: the elevated device handle and claim, reused by browse and Calc min.
@@ -440,6 +448,8 @@ pub struct InspectController {
     escalated: Option<PathBuf>,
     /// Bumped when the partition list's text changes width, so the shell re-measures.
     layout_generation: u64,
+    /// The image Fix ICON Disk's pop-up last asked about, so a re-inspect does not ask again.
+    icon_fix_asked: Option<PathBuf>,
     /// An `ImageFile` whose wrapper is being decoded before it opens.
     prepare: Option<(PathBuf, Job<Prepared>)>,
     open: open::OpenState,
@@ -462,6 +472,7 @@ impl InspectController {
             pending_gate: None,
             escalated: None,
             layout_generation: 0,
+            icon_fix_asked: None,
             prepare: None,
             open: open::OpenState::default(),
             tools: tools::ToolState::default(),
@@ -1282,6 +1293,7 @@ impl Controller for InspectController {
                 Vec::new()
             }
             InspectAction::SwapWordOrder => self.ask_swab(),
+            InspectAction::FixIconDisk => self.ask_icon_starts(),
             InspectAction::MakeBootable => {
                 self.make_bootable();
                 Vec::new()
@@ -1356,6 +1368,7 @@ impl Controller for InspectController {
         self.poll_prepare();
         self.poll_open();
         fx.extend(self.poll_tools());
+        fx.extend(self.offer_icon_fix());
         self.poll_export();
         self.poll_browse();
         #[cfg(feature = "remote")]
@@ -1407,6 +1420,7 @@ impl InspectController {
             }
             purpose::BOOT_DONOR => self.boot_donor_picked(path),
             purpose::SWAB_DEST => self.swab_picked(path),
+            purpose::FIX_ICON_DEST => self.icon_starts_picked(path),
             purpose::EXPORT_DISK | purpose::EXPORT_FOLDER | purpose::EXPORT_HFV => {
                 self.export_picked(purpose, path)
             }
@@ -1452,6 +1466,7 @@ impl InspectController {
                 }
             }
             purpose::REPAIR if yes => self.repair(),
+            purpose::FIX_ICON_OFFER if yes => return self.ask_icon_starts(),
             purpose::DEFRAGMENT => self.defragment_answered(yes),
             purpose::APPLY_TABLE => self.apply_table_answered(yes),
             #[cfg(feature = "remote")]

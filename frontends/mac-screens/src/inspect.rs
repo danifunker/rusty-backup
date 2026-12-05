@@ -107,6 +107,9 @@ struct Shown {
     can_close: bool,
     has_chd: bool,
     can_convert: bool,
+    /// Convert ICON Starts applies, and whether it can run now.
+    icon_starts: bool,
+    can_icon_starts: bool,
     check: Option<report::Shown>,
     chd: Option<String>,
 }
@@ -133,6 +136,7 @@ enum Part {
     Export,
     Convert,
     Chd,
+    IconStarts,
     Close,
     EditTable,
     AddPartition,
@@ -169,6 +173,7 @@ fn part_id(p: Part) -> Option<String> {
             Part::Export => ids::EXPORT,
             Part::Convert => ids::CONVERT,
             Part::Chd => ids::CHD_INFO,
+            Part::IconStarts => ids::FIX_ICON_DISK,
             Part::Close => ids::CLOSE,
             Part::EditTable => ids::EDIT_TABLE,
             Part::AddPartition => ids::ADD_PARTITION,
@@ -282,6 +287,7 @@ impl InspectScreen {
             f.button(Part::Export, "Export Disk Image...", ids::EXPORT);
             f.button(Part::Convert, "Convert...", ids::CONVERT);
             f.button(Part::Chd, "CHD Info", ids::CHD_INFO);
+            f.button(Part::IconStarts, "Fix ICON Disk...", ids::FIX_ICON_DISK);
             f.button(Part::Close, "Close", ids::CLOSE);
             f.button(Part::EditTable, "Edit Partition Table...", ids::EDIT_TABLE);
             f.button(Part::AddPartition, "Add Partition...", ids::ADD_PARTITION);
@@ -671,6 +677,7 @@ impl InspectScreen {
             ids::ROW_RESIZE_ALTO => return self.open_alto(),
             ids::MAKE_BOOTABLE => InspectAction::MakeBootable,
             ids::CHD_INFO => InspectAction::ChdInfo,
+            ids::FIX_ICON_DISK => InspectAction::FixIconDisk,
             ids::CLOSE => InspectAction::Close,
             ids::CHECK_REPAIR => InspectAction::Repair,
             ids::CHECK_DEBUG => {
@@ -856,6 +863,8 @@ impl InspectScreen {
             can_close: c.can_close(),
             has_chd: c.chd_path().is_some(),
             can_convert: c.convert_source().is_some(),
+            icon_starts: c.icon_disk_needs_fix(),
+            can_icon_starts: c.can_fix_icon_disk(),
             check: c.check_report().map(|r| report::Shown {
                 headline: r.headline(),
                 stats: r.check.stats_line.clone(),
@@ -984,6 +993,8 @@ impl InspectScreen {
         self.set_enabled(Part::Bootable, s.can_bootable);
         f.show(Part::Convert, s.can_convert);
         f.show(Part::Chd, s.has_chd);
+        f.show(Part::IconStarts, s.icon_starts);
+        self.set_enabled(Part::IconStarts, s.can_icon_starts);
         f.show(Part::Close, s.can_close);
         f.show(Part::CancelExport, s.exporting);
         self.set_enabled(Part::ExpandImage, s.can_resize_image);
@@ -1238,6 +1249,7 @@ impl InspectScreen {
             Node::button(p(Part::Export), 160),
             Node::button(p(Part::Convert), 100),
             Node::button(p(Part::Chd), 90),
+            Node::button(p(Part::IconStarts), 170),
             Node::Space(Size::Stretch(1)),
             Node::button(p(Part::Close), 80),
         ]));

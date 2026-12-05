@@ -109,6 +109,10 @@ pub(super) const HINTS_INSPECT_SOURCE: &[KeyHint] = &[
     ),
     hint("B", "Make Bootable (classic Mac disks)"),
     hint("w", "Swap the 16-bit word order into a new image"),
+    hint(
+        "n",
+        "Fix ICON Disk: a copy of a 0-based ICON disk with 1-based starts",
+    ),
     hint("i", "CHD Info"),
     hint("u", "Back up the remote image to a folder"),
     hint("R", "Remote: connect, or pick another remote image"),
@@ -1058,6 +1062,9 @@ impl InspectState {
             {
                 self.act(InspectAction::SwapWordOrder)
             }
+            KeyCode::Char('n') if self.ctl.can_fix_icon_disk() => {
+                self.act(InspectAction::FixIconDisk)
+            }
             KeyCode::Char('i') if self.ctl.chd_path().is_some() => {
                 self.scroll = 0;
                 self.act(InspectAction::ChdInfo)
@@ -1105,6 +1112,9 @@ impl InspectState {
             }
             KeyCode::Char('s') if self.resize.is_running() => {
                 self.note = Some("A resize is already running.".into())
+            }
+            KeyCode::Char('n') if self.ctl.icon_disk_needs_fix() => {
+                self.note = Some("Wait for the running tool to finish.".into())
             }
             KeyCode::Char('w') if self.ctl.swabbing() => {
                 self.note = Some("The byte-order swap is already running.".into())
@@ -1782,6 +1792,12 @@ impl App {
                 };
                 lines.push(kv("Word order:", format!("{order} (16-bit words){tail}")));
             }
+            if c.icon_disk_needs_fix() {
+                lines.push(kv(
+                    "ICON disk:",
+                    "partition starts are 0-based; n writes a fixed copy".to_string(),
+                ));
+            }
         }
         if let Some(a) = c.alignment() {
             let chs = if a.heads > 0 {
@@ -2025,6 +2041,9 @@ impl App {
         }
         if c.chd_path().is_some() {
             keys.push("i CHD info");
+        }
+        if c.can_fix_icon_disk() {
+            keys.push("n fix ICON disk");
         }
         if c.is_remote() {
             keys.push("u back up");

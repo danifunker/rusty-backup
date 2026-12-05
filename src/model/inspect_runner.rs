@@ -87,6 +87,8 @@ pub struct InspectOutcome {
     pub format_label: Option<String>,
     /// A local CHD's logical size, read here so the view never opens the CHD for it (CIN-018).
     pub chd_logical_size: Option<u64>,
+    /// A local ICON hard disk's QNX 2 start convention, which Inspect offers to convert.
+    pub icon_start_base: Option<crate::rbformats::icon_hd::StartBase>,
     /// macOS only: the elevated device handle and its claim, kept so a browse never re-prompts.
     pub device_file: Option<crate::os::SourceHandle>,
     pub device_guard: Option<crate::os::TempFileGuard>,
@@ -410,6 +412,13 @@ pub fn inspect_source(
         .flatten()
         .map(|r| r.logical_size())
         .filter(|&n| n > 0);
+    // Read from the file's own bytes, so a container (whose sector 0 is its header) gives None.
+    let icon_start_base = match &table {
+        PartitionTable::Mbr(m) if m.icon_qnx2 && !remote && path.is_file() => {
+            crate::rbformats::icon_hd::start_base_of_path(path)
+        }
+        _ => None,
+    };
     Ok(Inspected::Disk(Box::new(InspectOutcome {
         table,
         alignment,
@@ -421,6 +430,7 @@ pub fn inspect_source(
         deferred_min_sizes,
         format_label,
         chd_logical_size,
+        icon_start_base,
         device_file,
         device_guard,
     })))
