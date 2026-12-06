@@ -3,6 +3,17 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.4.3
+
+### Added
+- `Volume::open_sized` and the adapter's `Qnx2Filesystem::open_sized` take the partition's
+  length: a volume in a partition followed by another (the LEXICON 64 MB disk's) no longer
+  counts, or allocates, the bitmap's padding bits past its end as blocks.
+
+### Fixed
+- `free_blocks` counts only the volume's own blocks, not the padding bits in the bitmap's
+  last byte.
+
 ## 0.4.2
 
 ### Added

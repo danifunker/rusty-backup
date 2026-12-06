@@ -713,7 +713,14 @@ pub struct Volume<D> {
 }
 
 impl<D: Read + Seek> Volume<D> {
-    pub fn open(mut dev: D, offset: u64) -> Result<Self> {
+    /// Open the volume at `offset`, taking the device's end as the volume's furthest extent.
+    pub fn open(dev: D, offset: u64) -> Result<Self> {
+        Self::open_sized(dev, offset, None)
+    }
+
+    /// Open the volume at `offset` within a partition of `len` bytes: a volume in a partition
+    /// followed by others must not count (or allocate) blocks past its own end.
+    pub fn open_sized(mut dev: D, offset: u64, len: Option<u64>) -> Result<Self> {
         if !looks_like_qnx2(&mut dev, offset) {
             return Err(Error::NotQnx2);
         }
@@ -725,7 +732,8 @@ impl<D: Read + Seek> Volume<D> {
         let mut vol = Self {
             dev,
             offset,
-            total_blocks: end.saturating_sub(offset) / BLOCK,
+            total_blocks: (end.saturating_sub(offset) / BLOCK)
+                .min(len.map_or(u64::MAX, |l| l / BLOCK)),
             free_blocks: 0,
             root_first: root.first,
             bitmap: Vec::new(),
@@ -742,11 +750,10 @@ impl<D: Read + Seek> Volume<D> {
                 let cap = (vol.total_blocks / 8 + 1) as usize;
                 if let Ok(map) = vol.read_chain(bm.first, cap) {
                     vol.total_blocks = (map.len() as u64 * 8).min(vol.total_blocks.max(1));
-                    vol.free_blocks = map
-                        .iter()
-                        .map(|b| b.count_zeros() as u64)
-                        .sum::<u64>()
-                        .min(vol.total_blocks);
+                    // Bits past the last block pad the final byte: they are not free blocks.
+                    vol.free_blocks = (1..=vol.total_blocks)
+                        .filter(|b| map[((b - 1) / 8) as usize] & (1 << ((b - 1) % 8)) == 0)
+                        .count() as u64;
                     vol.bitmap = map;
                     vol.bm_first = bm.first;
                 }

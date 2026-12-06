@@ -2154,9 +2154,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
-                "qnx2" => Ok(Box::new(qnx2::Qnx2Filesystem::open(
+                "qnx2" => Ok(Box::new(qnx2::Qnx2Filesystem::open_sized(
                     reader,
                     partition_offset,
+                    partition_size,
                 )?)),
                 "qnx4" => Ok(Box::new(qnx4::Qnx4Filesystem::open(
                     reader,
@@ -2234,9 +2235,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                 // own contents - FAT under 0x07 is the common case. Hand it to
                 // full detection rather than refusing on the strength of a
                 // label the disk has already contradicted.
-                _ => open_filesystem_with_passphrase(
+                _ => open_filesystem_full(
                     reader,
                     partition_offset,
+                    partition_size,
                     0x00,
                     None,
                     passphrase,
@@ -2295,9 +2297,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                 )?)),
                 // fdisk's default byte hosts Minix, HFS+ and more; the wrong
                 // label is not proof there is nothing here (see the `_` arm).
-                _ => open_filesystem_with_passphrase(
+                _ => open_filesystem_full(
                     reader,
                     partition_offset,
+                    partition_size,
                     0x00,
                     None,
                     passphrase,
@@ -2367,7 +2370,14 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_type
                 )));
             }
-            open_filesystem_with_passphrase(reader, partition_offset, 0x00, None, passphrase)
+            open_filesystem_full(
+                reader,
+                partition_offset,
+                partition_size,
+                0x00,
+                None,
+                passphrase,
+            )
         }
     }
 }
@@ -2751,9 +2761,10 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
-                "qnx2" => Ok(Box::new(qnx2::Qnx2Filesystem::open(
+                "qnx2" => Ok(Box::new(qnx2::Qnx2Filesystem::open_sized(
                     reader,
                     partition_offset,
+                    partition_len,
                 )?)),
                 // A tape is rebuilt whole on sync and replaces its own file (see sun2tape_edit).
                 "sun2tape" => Ok(Box::new(sun2tape_edit::TapeEditor::open(
@@ -3069,9 +3080,10 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
                 // Same as the Linux Filesystem GUID: detection already named
                 // it, so open it rather than reporting what we just identified
                 // as "unrecognized". A UFS or JFS A/UX partition lands here.
-                _ if fs_type != "unknown" => open_filesystem_with_passphrase(
+                _ if fs_type != "unknown" => open_filesystem_full(
                     reader,
                     partition_offset,
+                    partition_size,
                     0x00,
                     None,
                     passphrase,
@@ -3198,9 +3210,10 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
                 // "unrecognized filesystem (detected: fat)" for a FAT volume in
                 // a Linux Filesystem partition. Anything detection can name,
                 // the auto-detect path can open.
-                _ if fs_type != "unknown" => open_filesystem_with_passphrase(
+                _ if fs_type != "unknown" => open_filesystem_full(
                     reader,
                     partition_offset,
+                    partition_size,
                     0x00,
                     None,
                     passphrase,
@@ -3241,7 +3254,14 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
         // what a partition holds. Auto-detect ends at the carve view rather
         // than an error, so an genuinely unknown payload still opens as
         // something inspectable instead of a dead end.
-        _ => open_filesystem_with_passphrase(reader, partition_offset, 0x00, None, passphrase),
+        _ => open_filesystem_full(
+            reader,
+            partition_offset,
+            partition_size,
+            0x00,
+            None,
+            passphrase,
+        ),
     }
 }
 

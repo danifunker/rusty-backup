@@ -601,3 +601,20 @@ fn format_mbr_partition_honours_the_start_convention() {
     assert!(looks_like_qnx2(&mut one, 99 * 512));
     assert!(format_mbr_partition(&mut disk(100), 1, false).is_err());
 }
+
+#[test]
+fn a_volume_in_a_partition_stops_at_the_partition_end() {
+    // 20 blocks: the bitmap's last byte covers blocks 17-24, so 21-24 are padding.
+    let mut dev = Cursor::new(vec![0u8; 40 * 512]);
+    format(&mut dev, 0, 20).unwrap();
+    let wide = Volume::open(dev.clone(), 0).unwrap();
+    assert_eq!(
+        wide.total_blocks(),
+        24,
+        "the device's end alone reaches past the volume"
+    );
+    let vol = Volume::open_sized(dev, 0, Some(20 * 512)).unwrap();
+    assert_eq!(vol.total_blocks(), 20);
+    // Block 1, the one-block bitmap and the root are in use.
+    assert_eq!(vol.free_blocks(), 17);
+}

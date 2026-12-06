@@ -257,6 +257,34 @@ same release (a different release is refused): the blocks `+0x02` / `+0x04`
 and `+0x24` / `+0x28` name, and those fields plus `+0x06`. Copied from the
 real disks, the loader blocks come out identical.
 
+### Resizing an ICON disk, and MFM emulators (DREM)
+
+Resize Image (`rb-cli resize-image`) rewrites an ICON disk's drive record
+along with the file: the total at `+0x14` in whole cylinders, and on a WD1002
+(MFM, `+0x1E` = 0) up to 8 heads at `+0x13` / `+0x18` so the cylinders stay
+within 1,024; sectors per track stay. It refuses a WD1002 disk past 8 heads x
+1,024 cylinders x 17 sectors = 139,264 sectors (68 MiB), the controller's
+limit and the real LEXICON 64 MB disk's geometry, and reports the geometry an
+emulator needs (DREM: `Tracks`, `Sides`, `Sectors`). Before this the record
+kept its old size, so QNX saw the old disk however large the file grew.
+
+QNX 2 partitions cannot be resized; a grown disk's new space is free for a new
+partition (types 08 / 09 on release 4.10, 65,535 blocks each).
+
+On an MFM emulator that builds raw tracks (DREM, `Encoding=MFM`, `Format=WDC`,
+3600 RPM) a track holds 10,416 bytes: 17 sectors of 512 fit, 32 or 34 overrun
+the track ("WDC: Invalid RAW Track Format, Overrun"). So an MFM ICON disk for
+DREM or a real drive needs 17 sectors per track, and its CFG must match the
+drive record (`Sides` = heads, `Sectors` = 17, `Tracks` = cylinders, `First
+Sector ID=0`). `new hd icon --release 4.10` writes such disks; the 5.00
+default (8 x 32) suits icon-emu, which works at sector level, but overruns on
+DREM.
+
+A QNX 2 volume is sized by its partition (`qnx2fs` 0.4.3 `open_sized`), not by
+the end of the disk: a partition followed by free space or another partition
+used to count its bitmap's padding bits as blocks, which fsck reported as
+orphaned and the allocator could have handed out past the partition.
+
 ## Writing QNX 2 (done 2026-10-28, verified in icon-emu)
 
 icon-emu (`github.com/danifunker/icon-emu`, CLI `icon-cli serve` + `icon-ci`;
