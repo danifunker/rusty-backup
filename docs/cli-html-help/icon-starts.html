@@ -7,7 +7,7 @@
 <body>
 <nav class="breadcrumb"><a href="index.html">rb-cli</a> &raquo; <span>icon-starts</span></nav>
 <h1><code>rb-cli icon-starts</code></h1>
-<p>Copy a Unisys ICON hard disk with its QNX 2 partition starts stored the other way: 1-based (LEXICON) or 0-based (later ICON fdisk). The source is never changed</p>
+<p>Copy a Unisys ICON hard disk for the other system release: release 4.10 stores QNX 2 partition starts 1-based, 5.00 stores them 0-based. The source is never changed</p>
 <h2>Usage</h2>
 <pre><code>Usage: icon-starts [OPTIONS] &lt;INPUT&gt; &lt;OUTPUT&gt;</code></pre>
 <h2>Arguments</h2>
@@ -20,7 +20,7 @@
 <h2>Options</h2>
 <dl class="args">
 <dt><code>--to</code></dt>
-<dd>The convention to write: one-based (LEXICON) or zero-based. Defaults to the one INPUT does not use</dd>
+<dd>The convention to write: one-based (release 4.10) or zero-based (release 5.00). Defaults to the one INPUT does not use</dd>
 <dt><code>--overwrite</code></dt>
 <dd>Replace OUTPUT when it already exists</dd>
 </dl>

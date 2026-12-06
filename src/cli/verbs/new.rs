@@ -131,6 +131,54 @@ pub enum HdCommand {
     /// FreeBSD 4.x / 5.x installs onto; `--format` makes the 4.2BSD ones UFS1.
     #[command(name = "bsd-alpha")]
     BsdAlpha(super::new_bsd_alpha_hd::BsdAlphaHdArgs),
+
+    /// Unisys ICON hard disk as release 5.00 lays it out: an ICON drive record (8 heads x 32
+    /// sectors), a bad-block table, and one bootable QNX 2 partition from sector 2048 (start
+    /// stored 0-based), formatted empty as `dinit` does.
+    Icon(IconHdArgs),
+}
+
+/// `new hd icon IMG --size N`.
+#[derive(Debug, Args)]
+pub struct IconHdArgs {
+    /// Image file to create.
+    pub image: PathBuf,
+
+    /// Total disk size (bytes or `K`/`M`/`G` suffixes), for example 256M.
+    #[arg(long)]
+    pub size: String,
+
+    /// Replace the image if it already exists.
+    #[arg(long)]
+    pub overwrite: bool,
+}
+
+impl IconHdArgs {
+    fn run(&self) -> Result<()> {
+        if self.image.exists() && !self.overwrite {
+            anyhow::bail!(
+                "{} already exists; pass --overwrite to replace it",
+                self.image.display()
+            );
+        }
+        let total = parse_size(&self.size)? / 512;
+        let mut file = std::fs::File::create(&self.image)
+            .with_context(|| format!("creating {}", self.image.display()))?;
+        file.set_len(total * 512)?;
+        if let Err(e) = crate::rbformats::icon_hd::write_blank_disk(&mut file, total) {
+            drop(file);
+            let _ = std::fs::remove_file(&self.image);
+            return Err(e).with_context(|| format!("writing {}", self.image.display()));
+        }
+        file.sync_all()?;
+        log_stderr(format!(
+            "Created {}: ICON hard disk, {total} sectors, QNX 2 partition at sector {} ({} blocks)",
+            self.image.display(),
+            crate::rbformats::icon_hd::BLANK_FIRST_SECTOR,
+            total - crate::rbformats::icon_hd::BLANK_FIRST_SECTOR
+        ));
+        Ok(())
+    }
 }
 
 /// Filesystems offered under `new floppy`. Converts to the master [`FsKind`].
@@ -172,6 +220,9 @@ pub enum FloppyFs {
     /// Minix V1 - classic 30-char-name filesystem, `mkfs.minix -1` geometry.
     #[value(alias = "minix1")]
     Minix,
+    /// QNX 2 (Unisys ICON diskettes: 640K or 800K via --size), laid out as `dinit` does.
+    #[value(alias = "icon")]
+    Qnx2,
 }
 
 impl FloppyFs {
@@ -190,6 +241,7 @@ impl FloppyFs {
             FloppyFs::Mfs => FsKind::Mfs,
             FloppyFs::Adfs => FsKind::Adfs,
             FloppyFs::Minix => FsKind::Minix,
+            FloppyFs::Qnx2 => FsKind::Qnx2,
         }
     }
 }
@@ -255,6 +307,8 @@ pub enum VolumeFs {
     /// slice needs. Big-endian by default.
     #[value(name = "ufs-solaris", alias = "solaris")]
     UfsSun,
+    /// QNX 2 (QNX 2.x, Unisys ICON / LEXICON), laid out as `dinit` does. Up to about 128 GiB.
+    Qnx2,
 }
 
 impl VolumeFs {
@@ -283,6 +337,7 @@ impl VolumeFs {
             VolumeFs::Ufs => FsKind::Ufs,
             VolumeFs::Ufs43 => FsKind::Ufs43,
             VolumeFs::UfsSun => FsKind::UfsSun,
+            VolumeFs::Qnx2 => FsKind::Qnx2,
         }
     }
 }
@@ -532,6 +587,7 @@ pub fn run(cmd: NewCommand) -> Result<()> {
                 super::new_partitioned_hd::PartitionedHdCommand::Atari(args),
             ),
             HdCommand::BsdAlpha(args) => super::new_bsd_alpha_hd::run(args),
+            HdCommand::Icon(args) => args.run(),
         },
     }
 }

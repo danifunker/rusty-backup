@@ -168,39 +168,77 @@ unused; every entry here is unused).
   0xFFFFFFFF. `rb-cli convert` now exports what the read layer decodes for any
   container the image detector sees as raw (it used to copy flux files as is).
 
-## ICON disks with 0-based starts: ICONdrive1 and 2 (2026-12-05)
+## ICON disks with 0-based starts: release 5.00 (2026-12-05)
 
-`ICONdrive2.img` (NAS `rb-fixtures/to-fix`, 336 MB, 656,365 sectors) is a
-school's ICON drive with a different fdisk convention:
+The convention for a QNX 2 partition's MBR start depends on the ICON system
+release, not the machine:
 
-- Sector 0 is a genuine ICON drive record, but with translated geometry: 64
-  heads x 32 sectors (not 17), 64 spares, a 5-block bad-block table at block 2
-  (sectors 1-5, every entry unused), the ICON boot loader in sectors 6-15 and
-  the formatter's `0x6C` fill elsewhere.
-- Its MBR entries are cylinder-aligned on that geometry and **0-based**: a
-  30 MB FAT16 partition (type 04, LBA 2048, `MSDOS5.0` boot sector, empty) and
-  a bootable 287 MB QNX 2 partition (type 07, LBA 63488) whose root sits at the
-  stated start.
-- The old rule (every ICON 07-09 entry moves back one sector) put it on the FAT
-  partition's last sector and the volume fell back to carving. Now one
-  convention is read per disk (`rbformats::icon_hd::start_base`): 0-based when
-  the formatted partitions' roots sit at their stated starts, else 1-based as
-  before. Never-formatted partitions follow the disk's convention.
-- `ICONdrive1.img` is a second drive of the same model (identical
-  header and size) with a single bootable 319 MB QNX 2 partition
-  (type 07, LBA 2048, 0-based): 11,294 files / 3,409 dirs, 146 MB, dates to
-  December 1995, 62 home folders; fsck finds only 2,724 orphaned blocks.
-- ICONdrive2 contents: 7,604 files / 706 dirs, dates to December 1995: ICON system
-  software, `dos` partition images, `oess` courseware and 337 student home
-  folders. fsck finds 4 block-count mismatches and 939 orphaned blocks.
-  Student names make it a private fixture, never a repository one.
-- Inspect asks once per image, when a 0-based ICON disk opens, whether to fix
-  it: *Fix ICON Disk...* (also a button, and the TUI's `n`) writes a copy whose
-  QNX 2 entries (types 07-09) are 1-based. `rb-cli icon-starts IN OUT [--to
-  one-based|zero-based]` converts either way. Every other byte is copied, the
-  CHS fields and the FAT entry are left alone, and the source is never changed
-  (the drive's own fdisk wrote it 0-based, so it may need to stay that way on
-  real hardware). A converted copy converts back byte-identical.
+- **Release 4.10** (LEXICON drives: the 10 MB and 64 MB disks, the ST-251)
+  stores it **1-based**: the volume's block 1 is the sector before the stated
+  start.
+- **Release 5.00** stores it **0-based**: block 1 is the stated start. Checked
+  on real QNX 5.00.02 running on icon-emu's emulated LEXICON: the 5.00.02 ICON1
+  disk driver, the PC loader and `/cmds/mount` all use the stored start as it
+  is, and a copy converted to 1-based is read a sector late and does not mount.
+
+So each release reads only its own disks, and neither convention is a fault.
+Rusty Backup reads both: one convention is decided per disk
+(`rbformats::icon_hd::start_base`), 0-based when the formatted partitions'
+roots sit at their stated starts, else 1-based, and never-formatted partitions
+follow the disk's convention. The old rule (every ICON 07-09 entry moves back
+a sector) put ICONdrive2's volume on the last sector of the FAT partition
+before it, and the volume fell back to carving.
+
+Moving a disk between releases is an explicit tool, never offered on open:
+Inspect's *Convert ICON Disk...* (a button, and the TUI's `n`) and
+`rb-cli icon-starts IN OUT [--to one-based|zero-based]` write a copy whose
+type 07-09 starts are restated for the other release. Every other byte is
+copied (the CHS fields and other entries too), the source is never changed,
+and a converted copy converts back byte-identical.
+
+### The drive record
+
+Sector 0 also carries the ICON drive record, read by `rbformats::icon_hd`:
+
+- `+0x10` = `02`, heads at `+0x13`, u32 total sectors at `+0x14`, sectors per
+  cylinder at `+0x18`, sectors per track at `+0x1C`, and at `+0x1E` the first
+  sector number on a track (1 for a PC BIOS, 0 for the WD1002). `+0x2A` = 3:
+  release 5.00 cannot start its system tasks without it. `+0x2F` = `03`.
+- The bad-block record at `+0x30`: spares at `+0x33`, a u16 table start block
+  at `+0x35` and length at `+0x39`.
+- The boot loader's block and length: `+0x02` / `+0x04` for the ICON ROM,
+  `+0x24` / `+0x28` for the PC netcard ROM.
+
+### Two release 5.00 drives (private)
+
+`ICONdrive1.img` and `ICONdrive2.img` (NAS `rb-fixtures/to-fix`, 336 MB,
+656,365 sectors each) are two school drives of one model. They hold students'
+files: private fixtures, never committed, and nothing taken from them goes in
+the repository.
+
+- Both declare 64 heads x 32 sectors, 64 spares and a 5-block bad-block table
+  at block 2 (every entry unused); the boot loader is in sectors 6-15 and the
+  formatter's `0x6C` fill elsewhere. Their MBR entries are cylinder-aligned on
+  that geometry and 0-based.
+- ICONdrive1: one bootable 319 MB QNX 2 partition (type 07, LBA 2048), 11,294
+  files / 3,409 dirs dated to December 1995; fsck finds 2,724 orphaned blocks.
+- ICONdrive2: an empty 30 MB FAT16 partition (type 04, LBA 2048, `MSDOS5.0`
+  boot sector), then a bootable 287 MB QNX 2 partition (type 07, LBA 63488),
+  7,604 files / 706 dirs; fsck finds 4 block-count mismatches and 939
+  orphaned blocks.
+
+### Creating volumes and disks
+
+`qnx2fs::format` (0.4.2) writes an empty volume as `dinit` does; a 1,280-block
+volume matches a 640K diskette `dinit` formatted byte for byte. Rusty Backup
+exposes it as `rb-cli new volume qnx2` / `new floppy qnx2` and
+`rb-cli new hd icon IMG --size N`, a release 5.00 disk: the drive record for 8
+heads x 32 sectors (`+0x1E` = 0, `+0x2A` = 3), the bad-block record (64 spares, a 5-block
+table at block 2) and one bootable type-07 partition from sector 2048, stored
+0-based, formatted empty. The layout follows icon-emu's `blank_disk`. The
+drive record's other bytes (the loader fields and `+0x11` / `+0x12`) and the
+bad-block table's entries stay zero; the two real 5.00 drives fill their table
+with unused entries naming spare blocks 39-358.
 
 ## Writing QNX 2 (done 2026-10-28, verified in icon-emu)
 

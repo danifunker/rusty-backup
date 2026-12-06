@@ -111,7 +111,7 @@ pub(super) const HINTS_INSPECT_SOURCE: &[KeyHint] = &[
     hint("w", "Swap the 16-bit word order into a new image"),
     hint(
         "n",
-        "Fix ICON Disk: a copy of a 0-based ICON disk with 1-based starts",
+        "Convert ICON Disk: a copy for the other release (4.10 1-based, 5.00 0-based)",
     ),
     hint("i", "CHD Info"),
     hint("u", "Back up the remote image to a folder"),
@@ -1062,8 +1062,8 @@ impl InspectState {
             {
                 self.act(InspectAction::SwapWordOrder)
             }
-            KeyCode::Char('n') if self.ctl.can_fix_icon_disk() => {
-                self.act(InspectAction::FixIconDisk)
+            KeyCode::Char('n') if self.ctl.can_convert_icon_disk() => {
+                self.act(InspectAction::ConvertIconDisk)
             }
             KeyCode::Char('i') if self.ctl.chd_path().is_some() => {
                 self.scroll = 0;
@@ -1113,7 +1113,7 @@ impl InspectState {
             KeyCode::Char('s') if self.resize.is_running() => {
                 self.note = Some("A resize is already running.".into())
             }
-            KeyCode::Char('n') if self.ctl.icon_disk_needs_fix() => {
+            KeyCode::Char('n') if self.ctl.icon_disk_convertible() => {
                 self.note = Some("Wait for the running tool to finish.".into())
             }
             KeyCode::Char('w') if self.ctl.swabbing() => {
@@ -1792,10 +1792,10 @@ impl App {
                 };
                 lines.push(kv("Word order:", format!("{order} (16-bit words){tail}")));
             }
-            if c.icon_disk_needs_fix() {
+            if let Some(release) = c.icon_disk_release() {
                 lines.push(kv(
                     "ICON disk:",
-                    "partition starts are 0-based; n writes a fixed copy".to_string(),
+                    format!("partition starts for release {release}; n converts a copy"),
                 ));
             }
         }
@@ -2042,8 +2042,8 @@ impl App {
         if c.chd_path().is_some() {
             keys.push("i CHD info");
         }
-        if c.can_fix_icon_disk() {
-            keys.push("n fix ICON disk");
+        if c.can_convert_icon_disk() {
+            keys.push("n convert ICON disk");
         }
         if c.is_remote() {
             keys.push("u back up");

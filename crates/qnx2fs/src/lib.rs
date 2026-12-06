@@ -61,6 +61,18 @@
 //! - `frel` (delete) clears the status byte, zeroes the first extent's `size` and
 //!   frees the bitmap bits; the name and extent pointers stay.
 //!
+//! # Creating a volume
+//!
+//! [`format`] writes an empty volume as QNX's `dinit` does: block 1 (boot data and the root
+//! entry), the `bitmap` file from block 2 (`ceil((ceil(blocks / 8) + 16) / 512)` blocks, its
+//! own blocks and block 1 marked in use, the bytes past the last block `0xFF`), then the root
+//! directory holding only `bitmap`. A 1,280-block volume matches a 640K diskette `dinit`
+//! formatted byte for byte. [`format_mbr_partition`] formats a partition from an MBR entry.
+//!
+//! ICON hard disks store a partition's start one of two ways, set by the system release: 4.10
+//! (LEXICON) stores it 1-based, the volume beginning a sector before the stated start; 5.00
+//! stores it 0-based. Each release's disk driver, loader and `mount` read only their own.
+//!
 //! # Time
 //!
 //! Writes stamp dates. The crate takes "now" from [`Volume::set_clock`] when it
@@ -1969,6 +1981,9 @@ fn ranges(blocks: &[u64]) -> String {
 
 #[cfg(feature = "disk-core")]
 pub mod adapter;
+
+mod format;
+pub use format::{format, format_mbr_partition, MAX_BLOCKS};
 
 #[cfg(test)]
 mod tests;

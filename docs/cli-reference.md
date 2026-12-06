@@ -900,7 +900,7 @@ Usage: grow --add <ADD> <IMAGE>
 
 ### `icon-starts`
 
-Copy a Unisys ICON hard disk with its QNX 2 partition starts stored the other way: 1-based (LEXICON) or 0-based (later ICON fdisk). The source is never changed
+Copy a Unisys ICON hard disk for the other system release: release 4.10 stores QNX 2 partition starts 1-based, 5.00 stores them 0-based. The source is never changed
 
 ```
 Usage: icon-starts [OPTIONS] <INPUT> <OUTPUT>
@@ -913,7 +913,7 @@ Usage: icon-starts [OPTIONS] <INPUT> <OUTPUT>
 
 **Options**
 
-- `--to` — The convention to write: one-based (LEXICON) or zero-based. Defaults to the one INPUT does not use
+- `--to` — The convention to write: one-based (release 4.10) or zero-based (release 5.00). Defaults to the one INPUT does not use
 - `--overwrite` — Replace OUTPUT when it already exists
 
 ### `import`
@@ -1236,6 +1236,23 @@ Usage: gpt [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 - `--filesystem` — Embed an Amiga filesystem handler in the RDB, `DOSTYPE=PATH`, repeatable. PATH is the handler's AmigaDOS load file (`L:SmartFilesystem`, `L:PFS3`). A DosType with no ROM handler needs this to mount unaided: the strap loads it from the RDB. RDB only
 - `--align` — Alignment for partition starts. Default 1 MiB; use 63s for DOS-era cylinder alignment on vintage machines
 - `--overwrite` — Replace `image` if it already exists (`--force` is the old spelling)
+
+### `new hd icon`
+
+Unisys ICON hard disk as release 5.00 lays it out: an ICON drive record (8 heads x 32 sectors), a bad-block table, and one bootable QNX 2 partition from sector 2048 (start stored 0-based), formatted empty as `dinit` does
+
+```
+Usage: icon [OPTIONS] --size <SIZE> <IMAGE>
+```
+
+**Arguments**
+
+- `<IMAGE>` — Image file to create
+
+**Options**
+
+- `--size` — Total disk size (bytes or `K`/`M`/`G` suffixes), for example 256M
+- `--overwrite` — Replace the image if it already exists
 
 ### `new hd mbr`
 

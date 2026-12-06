@@ -97,12 +97,17 @@ pub enum StagedEdit {
         /// decision is made once, up front, rather than by a modal interrupting
         /// a half-applied batch.
         on_conflict: crate::fs::replace::OnConflict,
+        /// The entry this file copies: its permissions, owner and attributes (not its dates,
+        /// which `dates` carries) go across as far as the destination holds them.
+        source: Option<Box<FileEntry>>,
     },
     CreateDirectory {
         parent: FileEntry,
         name: String,
         /// A QNX 2 source folder's permissions, owner and date, copied exactly.
         qnx2_attrs: Option<disk_core::entry::Qnx2Attrs>,
+        /// The folder this copies: its permissions, owner and Amiga attributes, not its date.
+        source: Option<Box<FileEntry>>,
     },
     DeleteEntry {
         parent: FileEntry,
@@ -270,6 +275,7 @@ pub fn apply_edit(
             hfs_creator_override,
             dates,
             on_conflict,
+            source,
         } => {
             let mut opts = CreateFileOptions {
                 type_code: prodos_type.map(|t| format!("${:02X}", t)),
@@ -288,6 +294,18 @@ pub fn apply_edit(
                 qnx2_attrs: dates.as_ref().and_then(|d| d.qnx2),
                 ..Default::default()
             };
+            // A copy's permissions, owner and attributes, mapped as `cp` maps them; never dates.
+            if let Some(src) = source {
+                let caps = disk_core::caps::Capabilities::infer(efs.fs_type());
+                let policy = crate::fs::copy::AttrPolicy::Preserve;
+                let (meta, _) = crate::fs::copy::translate_metadata(src, &caps, &caps, policy);
+                opts.mode = meta.mode;
+                opts.uid = meta.uid;
+                opts.gid = meta.gid;
+                opts.dos_attributes = meta.dos_attributes;
+                opts.amiga_protection = meta.amiga_protection;
+                opts.amiga_comment = meta.amiga_comment;
+            }
 
             if let Some(imp) = rsrc_import {
                 if !imp.data.is_empty() {
@@ -376,6 +394,7 @@ pub fn apply_edit(
             parent,
             name,
             qnx2_attrs,
+            source,
         } => {
             let resolved_parent = resolve_dir_by_path(efs, &parent.path)?;
             // A folder that is already there is the outcome asked for; only a
@@ -390,10 +409,22 @@ pub fn apply_edit(
                 }
                 return Err(FilesystemError::AlreadyExists(name.clone()));
             }
-            let opts = CreateDirectoryOptions {
+            let mut opts = CreateDirectoryOptions {
                 qnx2_attrs: *qnx2_attrs,
                 ..Default::default()
             };
+            if let Some(src) = source {
+                let caps = disk_core::caps::Capabilities::infer(efs.fs_type());
+                if caps.unix_permissions && src.mode.is_some() {
+                    opts.mode = src.mode;
+                    opts.uid = src.uid;
+                    opts.gid = src.gid;
+                }
+                if caps.amiga_metadata {
+                    opts.amiga_protection = src.amiga_protection;
+                    opts.amiga_comment = src.amiga_comment.clone();
+                }
+            }
             efs.create_directory(&resolved_parent, name, &opts)?;
             Ok(())
         }
@@ -1599,6 +1630,7 @@ mod tests {
             entry: docs,
         });
         q.push(StagedEdit::CreateDirectory {
+            source: None,
             parent: root,
             name: "NEW".into(),
             qnx2_attrs: None,
@@ -1625,6 +1657,7 @@ mod tests {
             .unwrap();
 
         let again = StagedEdit::CreateDirectory {
+            source: None,
             parent: root.clone(),
             name: "DOCS".to_string(),
             qnx2_attrs: None,
@@ -1639,6 +1672,7 @@ mod tests {
         assert_eq!(dirs, 1, "no duplicate folder");
 
         let over_file = StagedEdit::CreateDirectory {
+            source: None,
             parent: root.clone(),
             name: "NOTE".to_string(),
             qnx2_attrs: None,
@@ -1673,6 +1707,7 @@ mod tests {
         let host = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(host.path(), b"new").unwrap();
         let add = |name: &str| StagedEdit::AddFile {
+            source: None,
             parent: root.clone(),
             name: name.to_string(),
             host_path: host.path().to_path_buf(),
@@ -1744,6 +1779,7 @@ mod tests {
         let mut q = EditQueue::new();
         for name in ["A.TXT", "B.TXT", "C.TXT"] {
             q.push(StagedEdit::AddFile {
+                source: None,
                 parent: root.clone(),
                 name: name.to_string(),
                 host_path: host.path().to_path_buf(),
@@ -1822,6 +1858,7 @@ mod tests {
         std::fs::write(host.path(), b"replacement").unwrap();
 
         let edit = StagedEdit::AddFile {
+            source: None,
             parent: fs.root().unwrap(),
             name: "A.TXT".to_string(),
             host_path: host.path().to_path_buf(),
@@ -1872,6 +1909,7 @@ mod tests {
         let host = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(host.path(), b"replacement").unwrap();
         let edit = StagedEdit::AddFile {
+            source: None,
             parent: fs.root().unwrap(),
             name: "A.TXT".to_string(),
             host_path: host.path().to_path_buf(),
@@ -1917,6 +1955,7 @@ mod tests {
             apply_edit(
                 &mut efs,
                 &StagedEdit::AddFile {
+                    source: None,
                     parent: root,
                     name: "DATED".to_string(),
                     host_path: host.path().to_path_buf(),
@@ -1957,6 +1996,7 @@ mod tests {
     fn mkdir_edit(parent: &str, name: &str) -> StagedEdit {
         let pname = parent.rsplit('/').next().unwrap_or("").to_string();
         StagedEdit::CreateDirectory {
+            source: None,
             parent: FileEntry::new_directory(pname, parent.into(), 0),
             name: name.into(),
             qnx2_attrs: None,
@@ -1966,6 +2006,7 @@ mod tests {
     fn add_edit(parent: &str, name: &str, host: &std::path::Path) -> StagedEdit {
         let pname = parent.rsplit('/').next().unwrap_or("").to_string();
         StagedEdit::AddFile {
+            source: None,
             parent: FileEntry::new_directory(pname, parent.into(), 0),
             name: name.into(),
             host_path: host.to_path_buf(),

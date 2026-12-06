@@ -365,6 +365,16 @@ The destination silently drops metadata it can't hold (e.g. HFS resource fork / 
 lose forks/metadata, and validate names against the destination
 (`Filesystem::validate_name`) — on rejection, prompt to rename or skip.
 
+**What "Keep original dates" decides.** Only dates: the HFS catalog dates, the Amiga
+datestamp, the Unix mtime, and the date words of a QNX 2 entry. Everything else a copy
+carries regardless: Unix mode and owner, DOS attributes, Amiga protection and comment,
+QNX 2 attribute letters and `group.member` owner, HFS type / creator and resource forks,
+ProDOS types. An image-to-image copy stages its source entry
+(`StagedEdit::AddFile::source`, `CreateDirectory::source`) and Apply maps it onto the
+destination with `fs::copy::translate_metadata`, the same mapping `rb-cli cp` uses.
+Copies into a remote daemon's image carry only data, type and creator: the staging
+request does not send the rest yet.
+
 ### 5.4 Name collisions, the Apply preflight, and recovery
 
 **Illegal names** are fixed at staging time: `model::stage_names` runs every

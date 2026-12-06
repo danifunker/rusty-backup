@@ -1,9 +1,10 @@
-//! `rb-cli icon-starts IN OUT [--to one-based|zero-based]`: copy a Unisys ICON hard disk with
-//! its QNX 2 partition entries stored in the other start convention.
+//! `rb-cli icon-starts IN OUT [--to one-based|zero-based]`: copy a Unisys ICON hard disk for the
+//! other system release by restating its QNX 2 partition starts.
 //!
-//! LEXICON drives store each QNX 2 entry's start 1-based; a later ICON fdisk stores it 0-based.
-//! Rusty Backup reads both; this writes a copy for tools that expect one. The source is never
-//! changed. See `docs/PLAN-qnx.md` and `crate::rbformats::icon_hd`.
+//! Release 4.10 (LEXICON) stores a QNX 2 entry's start 1-based and release 5.00 stores it
+//! 0-based; each release's disk driver, loader and `mount` read only their own, so a disk moves
+//! between releases by converting it. Rusty Backup reads both. The source is never changed. See
+//! `docs/PLAN-qnx.md` and `crate::rbformats::icon_hd`.
 
 use anyhow::{bail, Result};
 use clap::Args;
@@ -18,8 +19,8 @@ pub struct IconStartsArgs {
     pub input: PathBuf,
     /// Image to write.
     pub output: PathBuf,
-    /// The convention to write: one-based (LEXICON) or zero-based. Defaults to the one INPUT
-    /// does not use.
+    /// The convention to write: one-based (release 4.10) or zero-based (release 5.00). Defaults
+    /// to the one INPUT does not use.
     #[arg(long)]
     pub to: Option<String>,
     /// Replace OUTPUT when it already exists.
@@ -51,10 +52,12 @@ pub fn run(args: IconStartsArgs) -> Result<()> {
         );
     }
     log_stderr(format!(
-        "rb-cli icon-starts: {} ({}) -> {} ({})",
+        "rb-cli icon-starts: {} (release {}, {}) -> {} (release {}, {})",
         args.input.display(),
+        from.release(),
         from.label(),
         args.output.display(),
+        to.release(),
         to.label()
     ));
     let rebased = rebase_starts(&args.input, &args.output, to, |_, _| true)?;

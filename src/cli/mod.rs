@@ -310,8 +310,8 @@ pub enum Command {
     /// disks); the transform is its own inverse.
     Swab16(verbs::swab16::Swab16Args),
 
-    /// Copy a Unisys ICON hard disk with its QNX 2 partition starts stored the other way:
-    /// 1-based (LEXICON) or 0-based (later ICON fdisk). The source is never changed.
+    /// Copy a Unisys ICON hard disk for the other system release: release 4.10 stores QNX 2
+    /// partition starts 1-based, 5.00 stores them 0-based. The source is never changed.
     IconStarts(verbs::icon_starts::IconStartsArgs),
 
     /// Apply a JSON-described sequence of FS operations to an image as

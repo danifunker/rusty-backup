@@ -1040,6 +1040,7 @@ impl BrowserPaneController {
             });
         }
         self.queue.push(StagedEdit::CreateDirectory {
+            source: None,
             parent: folder,
             name: name.clone(),
             qnx2_attrs: None,
@@ -1603,6 +1604,7 @@ mod tests {
         assert!(vm.listing.is_loaded(), "{:?}", vm.source_error());
         let cwd = vm.listing.cwd().unwrap().clone();
         let folder = StagedEdit::CreateDirectory {
+            source: None,
             parent: cwd,
             name: "NEW".into(),
             qnx2_attrs: None,

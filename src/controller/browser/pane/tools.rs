@@ -834,6 +834,7 @@ impl BrowserPaneController {
             Err(e) => return msg(format!("cannot save: {e}")),
         };
         self.stage_tool(StagedEdit::AddFile {
+            source: None,
             parent,
             name: name.to_string(),
             host_path,
