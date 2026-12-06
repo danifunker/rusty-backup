@@ -7,7 +7,7 @@
 <body>
 <nav class="breadcrumb"><a href="index.html">rb-cli</a> &raquo; <a href="new.html">new</a> &raquo; <a href="new-hd.html">hd</a> &raquo; <span>icon</span></nav>
 <h1><code>rb-cli new hd icon</code></h1>
-<p>Unisys ICON hard disk as release 5.00 lays it out: an ICON drive record (8 heads x 32 sectors), a bad-block table, and one bootable QNX 2 partition from sector 2048 (start stored 0-based), formatted empty as `dinit` does</p>
+<p>Unisys ICON1 / LEXICON fileserver hard disk (the MFM drive on a WD1002 controller) with empty QNX 2 partitions. Release 5.00 (default): 8 heads x 32 sectors and one partition from sector 2048, start stored 0-based. `--release 4.10`: laid out as the LEXICON 10 MB / 64 MB disks (17 sectors per track, up to three 32 MB partitions, starts stored 1-based; 68 MB at most)</p>
 <h2>Usage</h2>
 <pre><code>Usage: icon [OPTIONS] --size &lt;SIZE&gt; &lt;IMAGE&gt;</code></pre>
 <h2>Arguments</h2>
@@ -19,8 +19,12 @@
 <dl class="args">
 <dt><code>--size</code></dt>
 <dd>Total disk size (bytes or `K`/`M`/`G` suffixes), for example 256M</dd>
+<dt><code>--loader-from</code></dt>
+<dd>Copy the boot loader (and the drive-record fields naming it) from this ICON disk image of the same release. Without it the disk has no loader: QNX can mount it but not boot from it</dd>
 <dt><code>--overwrite</code></dt>
 <dd>Replace the image if it already exists</dd>
+<dt><code>--release</code></dt>
+<dd>The ICON system release the disk is for: 5.00 (starts stored 0-based) or 4.10 (1-based)</dd>
 </dl>
 <footer>Auto-generated from the clap argument definitions in <code>src/cli/</code>. Re-run <code>cargo run --example generate_cli_docs</code> after grammar changes. rb-cli version reflects the binary built when this bundle was generated.</footer>
 </body></html>

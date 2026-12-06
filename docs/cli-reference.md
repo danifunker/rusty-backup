@@ -1239,7 +1239,7 @@ Usage: gpt [OPTIONS] --size <SIZE> --partition <PARTITIONS> <IMAGE>
 
 ### `new hd icon`
 
-Unisys ICON hard disk as release 5.00 lays it out: an ICON drive record (8 heads x 32 sectors), a bad-block table, and one bootable QNX 2 partition from sector 2048 (start stored 0-based), formatted empty as `dinit` does
+Unisys ICON1 / LEXICON fileserver hard disk (the MFM drive on a WD1002 controller) with empty QNX 2 partitions. Release 5.00 (default): 8 heads x 32 sectors and one partition from sector 2048, start stored 0-based. `--release 4.10`: laid out as the LEXICON 10 MB / 64 MB disks (17 sectors per track, up to three 32 MB partitions, starts stored 1-based; 68 MB at most)
 
 ```
 Usage: icon [OPTIONS] --size <SIZE> <IMAGE>
@@ -1252,6 +1252,26 @@ Usage: icon [OPTIONS] --size <SIZE> <IMAGE>
 **Options**
 
 - `--size` — Total disk size (bytes or `K`/`M`/`G` suffixes), for example 256M
+- `--loader-from` — Copy the boot loader (and the drive-record fields naming it) from this ICON disk image of the same release. Without it the disk has no loader: QNX can mount it but not boot from it
+- `--overwrite` — Replace the image if it already exists
+- `--release` — The ICON system release the disk is for: 5.00 (starts stored 0-based) or 4.10 (1-based)
+
+### `new hd icon2`
+
+Unisys ICON2 SCSI hard disk for release 5.00: 64 heads x 32 sectors (first sector 1, as a PC BIOS counts), a 5-block bad-block table and one empty QNX 2 partition from cylinder 1, start stored 0-based, as real 5.00 drives are
+
+```
+Usage: icon2 [OPTIONS] --size <SIZE> <IMAGE>
+```
+
+**Arguments**
+
+- `<IMAGE>` — Image file to create
+
+**Options**
+
+- `--size` — Total disk size (bytes or `K`/`M`/`G` suffixes), for example 256M
+- `--loader-from` — Copy the boot loader (and the drive-record fields naming it) from this ICON disk image of the same release. Without it the disk has no loader: QNX can mount it but not boot from it
 - `--overwrite` — Replace the image if it already exists
 
 ### `new hd mbr`

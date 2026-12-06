@@ -132,21 +132,56 @@ pub enum HdCommand {
     #[command(name = "bsd-alpha")]
     BsdAlpha(super::new_bsd_alpha_hd::BsdAlphaHdArgs),
 
-    /// Unisys ICON hard disk as release 5.00 lays it out: an ICON drive record (8 heads x 32
-    /// sectors), a bad-block table, and one bootable QNX 2 partition from sector 2048 (start
-    /// stored 0-based), formatted empty as `dinit` does.
+    #[command(
+        about = "Unisys ICON1 / LEXICON fileserver hard disk (the MFM drive on a WD1002 \
+                       controller) with empty QNX 2 partitions. Release 5.00 (default): 8 heads x \
+                       32 sectors and one partition from sector 2048, start stored 0-based. \
+                       `--release 4.10`: laid out as the LEXICON 10 MB / 64 MB disks (17 sectors \
+                       per track, up to three 32 MB partitions, starts stored 1-based; 68 MB at \
+                       most)"
+    )]
     Icon(IconHdArgs),
+
+    #[command(
+        about = "Unisys ICON2 SCSI hard disk for release 5.00: 64 heads x 32 sectors (first \
+                       sector 1, as a PC BIOS counts), a 5-block bad-block table and one empty QNX \
+                       2 partition from cylinder 1, start stored 0-based, as real 5.00 drives are"
+    )]
+    Icon2(Icon2HdArgs),
 }
 
-/// `new hd icon IMG --size N`.
+/// `new hd icon IMG --size N [--release 4.10|5.00] [--loader-from IMG]`.
 #[derive(Debug, Args)]
 pub struct IconHdArgs {
+    #[command(flatten)]
+    pub common: IconDiskArgs,
+
+    /// The ICON system release the disk is for: 5.00 (starts stored 0-based) or 4.10 (1-based).
+    #[arg(long, default_value = "5.00")]
+    pub release: String,
+}
+
+/// `new hd icon2 IMG --size N [--loader-from IMG]`.
+#[derive(Debug, Args)]
+pub struct Icon2HdArgs {
+    #[command(flatten)]
+    pub common: IconDiskArgs,
+}
+
+/// What both ICON disk kinds take.
+#[derive(Debug, Args)]
+pub struct IconDiskArgs {
     /// Image file to create.
     pub image: PathBuf,
 
     /// Total disk size (bytes or `K`/`M`/`G` suffixes), for example 256M.
     #[arg(long)]
     pub size: String,
+
+    /// Copy the boot loader (and the drive-record fields naming it) from this ICON disk image of
+    /// the same release. Without it the disk has no loader: QNX can mount it but not boot from it.
+    #[arg(long = "loader-from", value_name = "IMG")]
+    pub loader_from: Option<PathBuf>,
 
     /// Replace the image if it already exists.
     #[arg(long)]
@@ -155,27 +190,77 @@ pub struct IconHdArgs {
 
 impl IconHdArgs {
     fn run(&self) -> Result<()> {
+        let release = match self.release.trim_start_matches(['r', 'R']) {
+            "4.10" | "410" | "4.1" | "4" => crate::rbformats::icon_hd::StartBase::One,
+            "5.00" | "500" | "5.0" | "5" => crate::rbformats::icon_hd::StartBase::Zero,
+            other => anyhow::bail!("--release takes 4.10 or 5.00, not {other:?}"),
+        };
+        self.common.run(
+            crate::rbformats::icon_blank::IconKind::Mfm,
+            release,
+            "ICON1 (MFM)",
+        )
+    }
+}
+
+impl Icon2HdArgs {
+    fn run(&self) -> Result<()> {
+        let release = crate::rbformats::icon_hd::StartBase::Zero;
+        self.common.run(
+            crate::rbformats::icon_blank::IconKind::Scsi,
+            release,
+            "ICON2 (SCSI)",
+        )
+    }
+}
+
+impl IconDiskArgs {
+    fn run(
+        &self,
+        kind: crate::rbformats::icon_blank::IconKind,
+        release: crate::rbformats::icon_hd::StartBase,
+        what: &str,
+    ) -> Result<()> {
+        use crate::rbformats::icon_blank::{plan, write, Loader};
         if self.image.exists() && !self.overwrite {
             anyhow::bail!(
                 "{} already exists; pass --overwrite to replace it",
                 self.image.display()
             );
         }
-        let total = parse_size(&self.size)? / 512;
+        let disk = plan(kind, release, parse_size(&self.size)? / 512)?;
+        let loader = match &self.loader_from {
+            Some(p) => Some(
+                Loader::read(p)
+                    .with_context(|| format!("reading the loader of {}", p.display()))?,
+            ),
+            None => None,
+        };
         let mut file = std::fs::File::create(&self.image)
             .with_context(|| format!("creating {}", self.image.display()))?;
-        file.set_len(total * 512)?;
-        if let Err(e) = crate::rbformats::icon_hd::write_blank_disk(&mut file, total) {
+        file.set_len(disk.total * 512)?;
+        if let Err(e) = write(&mut file, &disk, release, loader.as_ref()) {
             drop(file);
             let _ = std::fs::remove_file(&self.image);
             return Err(e).with_context(|| format!("writing {}", self.image.display()));
         }
         file.sync_all()?;
+        let parts: Vec<String> = disk
+            .parts
+            .iter()
+            .map(|p| format!("{} blocks at sector {}", p.blocks, p.first))
+            .collect();
         log_stderr(format!(
-            "Created {}: ICON hard disk, {total} sectors, QNX 2 partition at sector {} ({} blocks)",
+            "Created {}: {what} disk for release {}, {} sectors, QNX 2 partition(s): {}{}",
             self.image.display(),
-            crate::rbformats::icon_hd::BLANK_FIRST_SECTOR,
-            total - crate::rbformats::icon_hd::BLANK_FIRST_SECTOR
+            release.release(),
+            disk.total,
+            parts.join(", "),
+            if loader.is_some() {
+                ", boot loader copied"
+            } else {
+                "; no boot loader"
+            }
         ));
         Ok(())
     }
@@ -588,6 +673,7 @@ pub fn run(cmd: NewCommand) -> Result<()> {
             ),
             HdCommand::BsdAlpha(args) => super::new_bsd_alpha_hd::run(args),
             HdCommand::Icon(args) => args.run(),
+            HdCommand::Icon2(args) => args.run(),
         },
     }
 }
