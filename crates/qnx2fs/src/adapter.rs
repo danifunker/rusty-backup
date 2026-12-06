@@ -90,8 +90,13 @@ pub struct Qnx2Filesystem<R: Read + Seek + Send> {
 
 impl<R: Read + Seek + Send> Qnx2Filesystem<R> {
     pub fn open(reader: R, offset: u64) -> Result<Self, FilesystemError> {
+        Self::open_sized(reader, offset, None)
+    }
+
+    /// Open the volume in a partition of `len` bytes, so it never reaches past it.
+    pub fn open_sized(reader: R, offset: u64, len: Option<u64>) -> Result<Self, FilesystemError> {
         Ok(Self {
-            vol: Volume::open(reader, offset).map_err(qnx_err)?,
+            vol: Volume::open_sized(reader, offset, len).map_err(qnx_err)?,
             show_deleted: false,
             folded: 0,
             dir_dates: Vec::new(),

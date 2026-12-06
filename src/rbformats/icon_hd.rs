@@ -201,6 +201,57 @@ impl<T: Seek> Seek for IconHd<T> {
     }
 }
 
+// ---- Resizing a disk
+
+/// Cylinders a WD1002 (the ICON1 / LEXICON MFM controller) can address.
+const WD1002_CYLINDERS: u64 = 1024;
+/// Heads a WD1002 can select.
+const WD1002_HEADS: u64 = 8;
+
+/// Whether an ICON drive record is for the WD1002 MFM controller: it numbers sectors from 0.
+fn is_wd1002(s0: &[u8]) -> bool {
+    s0[0x1E] == 0
+}
+
+/// The most sectors an ICON disk can grow to on its controller: 1,024 cylinders x 8 heads on a
+/// WD1002 (68 MiB at 17 sectors per track); `None` for a SCSI drive, which has no such limit.
+pub fn max_sectors(s0: &[u8]) -> Option<u64> {
+    is_wd1002(s0).then(|| WD1002_CYLINDERS * WD1002_HEADS * u64::from(s0[0x1C].max(1)))
+}
+
+/// A drive record's geometry: (cylinders, heads, sectors per track).
+pub fn geometry(s0: &[u8]) -> (u64, u64, u64) {
+    let heads = u64::from(s0[0x13].max(1));
+    let spt = u64::from(s0[0x1C].max(1));
+    let total = u64::from(u32::from_le_bytes([s0[0x14], s0[0x15], s0[0x16], s0[0x17]]));
+    (total / (heads * spt), heads, spt)
+}
+
+/// Restate an ICON drive record for a disk of `total` sectors: the total, in whole cylinders,
+/// and on a WD1002 up to 8 heads so the cylinders stay within 1,024. Sectors per track stay.
+pub fn resize_record(s0: &mut [u8; 512], total: u64) -> Result<(), String> {
+    if let Some(max) = max_sectors(s0) {
+        if total > max {
+            return Err(format!(
+                "an ICON1 / LEXICON disk (WD1002 MFM controller) holds at most {max} sectors ({}: \
+                 1,024 cylinders x 8 heads x {} sectors)",
+                disk_core::display::format_size(max * SECTOR),
+                s0[0x1C]
+            ));
+        }
+    }
+    let (_, mut heads, spt) = geometry(s0);
+    if is_wd1002(s0) && total / (heads * spt) > WD1002_CYLINDERS {
+        heads = WD1002_HEADS;
+    }
+    let whole = total / (heads * spt) * heads * spt;
+    let total32 = u32::try_from(whole).map_err(|_| "an ICON disk tops out at 2 TiB".to_string())?;
+    s0[0x13] = heads as u8;
+    s0[0x14..0x18].copy_from_slice(&total32.to_le_bytes());
+    s0[0x18..0x1A].copy_from_slice(&((heads * spt) as u16).to_le_bytes());
+    Ok(())
+}
+
 // ---- Partition-start convention
 
 /// How an ICON disk's QNX 2 entries (types 07-09) count their starts; the system release sets it.
@@ -517,5 +568,31 @@ mod tests {
         assert!(rebase_starts(&src, &src, StartBase::One, |_, _| true).is_err());
         rebase_starts(&one, &back, StartBase::Zero, |_, _| true).unwrap();
         assert_eq!(std::fs::read(&back).unwrap(), original);
+    }
+
+    #[test]
+    fn a_resized_lexicon_record_stays_within_the_wd1002() {
+        // The LEXICON 10 MB disk's record: 4 heads x 17, 20,808 sectors.
+        let mut s0 = [0u8; 512];
+        s0[0x10] = 2;
+        s0[0x13] = 4;
+        s0[0x14..0x18].copy_from_slice(&20_808u32.to_le_bytes());
+        s0[0x18] = 68;
+        s0[0x1C] = 17;
+        s0[0x2F] = 3;
+        assert_eq!(max_sectors(&s0), Some(139_264));
+        // 34 MB still fits 4 heads; 40 MB needs 8; 340 MB is past the controller.
+        let mut a = s0;
+        resize_record(&mut a, 69_632).unwrap();
+        assert_eq!(geometry(&a), (1024, 4, 17));
+        let mut b = s0;
+        resize_record(&mut b, 81_920).unwrap();
+        assert_eq!(geometry(&b), (602, 8, 17));
+        assert_eq!(&b[0x18..0x1A], &136u16.to_le_bytes());
+        assert!(resize_record(&mut s0.clone(), 696_320).is_err());
+        // A SCSI record (first sector 1) has no controller limit.
+        let mut scsi = s0;
+        scsi[0x1E] = 1;
+        assert_eq!(max_sectors(&scsi), None);
     }
 }

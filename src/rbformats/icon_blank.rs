@@ -410,7 +410,8 @@ mod tests {
 
     fn check_volumes(disk: &BlankDisk, img: &Cursor<Vec<u8>>) {
         for p in &disk.parts {
-            let mut vol = qnx2fs::Volume::open(img.clone(), p.first * 512).unwrap();
+            let len = Some(u64::from(p.blocks) * 512);
+            let mut vol = qnx2fs::Volume::open_sized(img.clone(), p.first * 512, len).unwrap();
             assert_eq!(vol.total_blocks(), u64::from(p.blocks));
             assert!(vol.check().unwrap().is_clean());
         }

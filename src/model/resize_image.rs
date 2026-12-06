@@ -7,6 +7,7 @@
 //! backup lands at the new end. `controller::resize_image` drives it; `rb-cli resize-image` runs
 //! it headless. See docs/resize_image_wizard_plan.md.
 
+use crate::rbformats::icon_hd;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,6 +33,17 @@ pub fn table_tail(table: &PartitionTable) -> u64 {
 /// A bare volume (a superfloppy, an `.hfv`): no table, the one volume is the whole disk.
 pub fn is_bare(table: &PartitionTable) -> bool {
     matches!(table, PartitionTable::None { .. })
+}
+
+/// An ICON disk's sector 0 (drive record and table), when `table` is one.
+fn icon_record<R: Read + Seek>(table: &PartitionTable, file: &mut R) -> Result<Option<[u8; 512]>> {
+    if !matches!(table, PartitionTable::Mbr(m) if m.icon_qnx2) {
+        return Ok(None);
+    }
+    let mut s0 = [0u8; 512];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut s0)?;
+    Ok(icon_hd::is_icon_header(&s0).then_some(s0))
 }
 
 /// The tables whose own records hold the disk size, so a new size means writing them again.
@@ -423,6 +435,16 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
     }
     if plans.is_empty() && req.disk_size == old_disk_size {
         bail!("nothing to change: the disk and every partition keep their size");
+    }
+    if let Some(max) = icon_record(&req.table, &mut file)?.and_then(|s0| icon_hd::max_sectors(&s0))
+    {
+        if req.disk_size / SECTOR > max {
+            bail!(
+                "an ICON1 / LEXICON disk (WD1002 MFM controller) holds at most {} ({max} sectors: \
+                 1,024 cylinders x 8 heads x 17 sectors)",
+                format_size(max * SECTOR)
+            );
+        }
     }
     for &(index, block) in &req.rebuild {
         let size = plans
@@ -972,6 +994,20 @@ fn finish(
         file.seek(SeekFrom::Start(0))?;
         let table = PartitionTable::detect(&mut file).context("read the resized table")?;
         crate::partition::editor::apply_edits(&mut file, &table, &[], new, log)?;
+    }
+    // An ICON disk's drive record holds the disk's size and geometry: its driver reads both.
+    if let Some(mut s0) = icon_record(&req.table, &mut file)? {
+        icon_hd::resize_record(&mut s0, new / SECTOR).map_err(|e| anyhow::anyhow!(e))?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&s0)?;
+        let (cyl, heads, spt) = icon_hd::geometry(&s0);
+        log(&format!(
+            "ICON drive record: {cyl} cylinders x {heads} heads x {spt} sectors (an emulator such \
+             as DREM needs Tracks={cyl}, Sides={heads}, Sectors={spt})"
+        ));
+        if new > layout.old_disk_size {
+            log("Its QNX 2 partitions keep their size: the new space is free for a new partition");
+        }
     }
     file.flush()?;
     log(&format!("Disk size set to {}", format_size(new)));
