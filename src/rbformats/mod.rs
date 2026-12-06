@@ -176,6 +176,7 @@ use dsk_dmg::dmg_crypto;
 pub mod export;
 pub mod gz_index;
 pub mod gzip;
+pub mod icon_blank;
 pub mod icon_hd;
 pub mod interleave;
 pub mod iso_squashfs;

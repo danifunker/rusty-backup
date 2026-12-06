@@ -231,14 +231,31 @@ the repository.
 
 `qnx2fs::format` (0.4.2) writes an empty volume as `dinit` does; a 1,280-block
 volume matches a 640K diskette `dinit` formatted byte for byte. Rusty Backup
-exposes it as `rb-cli new volume qnx2` / `new floppy qnx2` and
-`rb-cli new hd icon IMG --size N`, a release 5.00 disk: the drive record for 8
-heads x 32 sectors (`+0x1E` = 0, `+0x2A` = 3), the bad-block record (64 spares, a 5-block
-table at block 2) and one bootable type-07 partition from sector 2048, stored
-0-based, formatted empty. The layout follows icon-emu's `blank_disk`. The
-drive record's other bytes (the loader fields and `+0x11` / `+0x12`) and the
-bad-block table's entries stay zero; the two real 5.00 drives fill their table
-with unused entries naming spare blocks 39-358.
+exposes it as `rb-cli new volume qnx2` / `new floppy qnx2` (ICON diskettes:
+`--size 640K` or `800K`), and makes blank hard disks with
+`rbformats::icon_blank`, one command per drive:
+
+| Command | Drive | Release 5.00 | Release 4.10 |
+|---|---|---|---|
+| `new hd icon` | ICON1 / LEXICON fileserver, MFM on a WD1002 (`+0x1E` = 0) | default: 8 heads x 32 sectors, `+0x2A` = 3, 64 spares and a 5-block table (entries zero), one partition from sector 2048, 0-based. The layout verified in icon-emu (its `blank_disk`); it leaves `+0x11`, `+0x12`, `+0x34` and `+0x3F` zero | `--release 4.10`: 17 sectors per track, 4 heads up to 1,024 cylinders and 8 beyond (68 MB at most), rounded down to whole cylinders; `+0x11` = 1, `+0x12` = partitions, `+0x2A` = 0, `+0x3F` = 3; spares about one per 2,000 sectors (11 on 10 MB, 69 on 64 MB) in a table of `ceil(spares / 64)` blocks from block 2, naming spares from block `20 + table`; up to three partitions (types 07 / 08 / 09) of at most 65,535 blocks, the first stored at `18 + table + spares`, 1-based |
+| `new hd icon2` | ICON2 SCSI (`+0x1E` = 1, as a PC BIOS counts) | 64 heads x 32 sectors, `+0x11` = 1, `+0x12` = 1, `+0x2A` = 3, `+0x34` = 1, `+0x3F` = 3, 64 spares and a 5-block table whose 320 entries name spares 39-358, one partition from cylinder 1 (sector 2048) over the whole cylinders, 0-based | refused: no 4.10 SCSI disk to follow |
+
+Checked against the real disks: sector 0 of `new hd icon2 --size 336058880`
+is byte-identical to ICONdrive1's, and `new hd icon --release 4.10` at the
+LEXICON 10 MB and 64 MB sizes matches theirs except the partition entries' CHS
+bytes (the real `fdisk` writes `01 30 00` for LBA 30 on 4 x 17, which is not
+plain CHS; QNX reads the LBA fields), with identical bad-block tables.
+
+`+0x12` is the number of partitions on every real disk (1 on the 10 MB disk
+and ICONdrive1, 2 on ICONdrive2 with its FAT partition, 3 on the 64 MB disk).
+`+0x06` sits with the loader fields (0x12 on the LEXICON disks, 0x20 on the
+5.00 drives).
+
+The boot loader is QNX's own code, so a blank disk has none: QNX can mount it
+but not boot from it. `--loader-from IMG` copies one from a disk image of the
+same release (a different release is refused): the blocks `+0x02` / `+0x04`
+and `+0x24` / `+0x28` name, and those fields plus `+0x06`. Copied from the
+real disks, the loader blocks come out identical.
 
 ## Writing QNX 2 (done 2026-10-28, verified in icon-emu)
 

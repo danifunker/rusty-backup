@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<title>rb-cli new hd icon2</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="breadcrumb"><a href="index.html">rb-cli</a> &raquo; <a href="new.html">new</a> &raquo; <a href="new-hd.html">hd</a> &raquo; <span>icon2</span></nav>
+<h1><code>rb-cli new hd icon2</code></h1>
+<p>Unisys ICON2 SCSI hard disk for release 5.00: 64 heads x 32 sectors (first sector 1, as a PC BIOS counts), a 5-block bad-block table and one empty QNX 2 partition from cylinder 1, start stored 0-based, as real 5.00 drives are</p>
+<h2>Usage</h2>
+<pre><code>Usage: icon2 [OPTIONS] --size &lt;SIZE&gt; &lt;IMAGE&gt;</code></pre>
+<h2>Arguments</h2>
+<dl class="args">
+<dt><code>&lt;IMAGE&gt;</code></dt>
+<dd>Image file to create</dd>
+</dl>
+<h2>Options</h2>
+<dl class="args">
+<dt><code>--size</code></dt>
+<dd>Total disk size (bytes or `K`/`M`/`G` suffixes), for example 256M</dd>
+<dt><code>--loader-from</code></dt>
+<dd>Copy the boot loader (and the drive-record fields naming it) from this ICON disk image of the same release. Without it the disk has no loader: QNX can mount it but not boot from it</dd>
+<dt><code>--overwrite</code></dt>
+<dd>Replace the image if it already exists</dd>
+</dl>
+<footer>Auto-generated from the clap argument definitions in <code>src/cli/</code>. Re-run <code>cargo run --example generate_cli_docs</code> after grammar changes. rb-cli version reflects the binary built when this bundle was generated.</footer>
+</body></html>
