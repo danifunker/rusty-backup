@@ -319,7 +319,12 @@ fn remote_cp(
         &parent,
         &name,
         args.force,
+        args.preserve_times,
+        matches!(args.attrs, AttrPolicyArg::Skip),
     )?;
+    if !session.offers(crate::remote::protocol::CAP_METADATA) {
+        log_stderr("warning: the daemon is too old to keep dates, permissions and attributes");
+    }
     let n = session.apply(sid)?;
     session.close_session(sid)?;
     out_stdout(format!(

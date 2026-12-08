@@ -57,6 +57,10 @@ impl Capabilities {
             || t.starts_with("UFS")
             || t.starts_with("ReiserFS")
             || t == "EFS"
+            || t == "SGI EFS v1"
+            || t.to_ascii_lowercase().starts_with("minix")
+            || t == "BFS"
+            || t == "SquashFS"
             || t.starts_with("JFS")
         {
             c.unix_permissions = true;

@@ -76,6 +76,10 @@ pub const CAP_FAMILY_O: u16 = 1 << 2;
 /// A writable daemon advertises it; a client hides remote resize when it is missing.
 pub const CAP_RESIZE: u16 = 1 << 3;
 
+/// Entry metadata ([`WireMeta`]) on uploads, new folders and listings. Additive: a peer without
+/// it ignores the field, so the copy still works and the client says what was not kept.
+pub const CAP_METADATA: u16 = 1 << 4;
+
 /// Largest control-frame body we'll accept — guards against a hostile or
 /// corrupt length prefix. Control frames are small JSON; 8 MiB is generous.
 const MAX_CONTROL_FRAME: usize = 8 * 1024 * 1024;
@@ -156,12 +160,19 @@ pub enum Request {
         /// the second for control frames, which is why v4 exists.
         #[serde(default)]
         resource_fork_size: Option<u64>,
+        /// What the file keeps of its source ([`CAP_METADATA`]); its raw type / creator win over
+        /// the text ones above.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Box<WireMeta>>,
     },
     /// Stage a directory creation.
     StageMkdir {
         session: u64,
         parent: String,
         name: String,
+        /// What the folder keeps of its source ([`CAP_METADATA`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Box<WireMeta>>,
     },
     /// Replay the session's staged edits onto the image: open editable once,
     /// mutate, `sync_metadata`, commit.
@@ -270,6 +281,12 @@ pub enum Request {
         dest_parent: String,
         name: String,
         force: bool,
+        /// `cp --preserve-times`.
+        #[serde(default)]
+        keep_times: bool,
+        /// `cp --attrs skip`.
+        #[serde(default)]
+        skip_attrs: bool,
     },
 
     // --- optical tier (Family O): proxy a physical CD/DVD drive so the ---
@@ -410,16 +427,160 @@ pub struct WireEntry {
     /// Raw 4-byte Mac OSType type/creator (byte-exact, like `FileEntry`), so a
     /// remote browse renders high-bit codes correctly and a remote copy
     /// preserves them. `None` on non-Mac entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_code: Option<[u8; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator_code: Option<[u8; 4]>,
     /// ProDOS 1-byte file type (ProDOS has no OSType). `None` elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prodos_file_type: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symlink_target: Option<String>,
     /// Resource-fork size in bytes, so a remote browse shows the RSRC column.
     /// `#[serde(default)]` keeps older peers (which never send it) parseable.
     /// `None`/`Some(0)` means no resource fork.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_fork_size: Option<u64>,
+    /// Dates, permissions and attributes ([`CAP_METADATA`]). Type, creator and ProDOS type stay in
+    /// the fields above, which older peers read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Box<WireMeta>>,
+}
+
+/// A [`FileEntry`](disk_core::entry::FileEntry)'s metadata over the wire. Absent fields are not
+/// sent: a listing has one of these per entry and must fit a control frame.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WireMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_code: Option<[u8; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creator_code: Option<[u8; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finder_flags: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prodos_file_type: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aux_type: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dos_attributes: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amiga_protection: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amiga_comment: Option<String>,
+    /// How the source shows its owner and attributes (listings only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_attrs: Option<String>,
+    /// The date as the source shows it (listings only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_unix: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_dates: Option<(u32, u32, u32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amiga_date: Option<(i32, i32, i32)>,
+    /// QNX 2 `[attr, group perms, other perms, member, group]` and its date words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qnx2: Option<([u8; 5], [u16; 2])>,
+}
+
+impl WireMeta {
+    /// Everything `e` carries for a listing, or `None` when that is nothing.
+    pub fn of_entry(e: &disk_core::entry::FileEntry) -> Option<Box<Self>> {
+        let m = Self {
+            // `WireEntry` has its own fields for these.
+            type_code: None,
+            creator_code: None,
+            prodos_file_type: None,
+            owner_label: e.owner_label.clone(),
+            native_attrs: e.native_attrs.clone(),
+            modified: e.modified.clone(),
+            ..Self::all(e)
+        };
+        (m != Self::default()).then(|| Box::new(m))
+    }
+
+    /// What a copy of `source` keeps: its attributes, and the dates in `dates` rather than its own.
+    pub fn for_copy(
+        source: Option<&disk_core::entry::FileEntry>,
+        dates: Option<&crate::model::edit_queue::PreservedDates>,
+    ) -> Option<Box<Self>> {
+        let m = Self {
+            modified_unix: dates.and_then(|d| d.unix_mtime),
+            mac_dates: dates.and_then(|d| d.mac),
+            amiga_date: dates.and_then(|d| d.amiga),
+            qnx2: dates.and_then(|d| d.qnx2).map(qnx2_to_wire),
+            ..source.map(Self::all).unwrap_or_default()
+        };
+        (m != Self::default()).then(|| Box::new(m))
+    }
+
+    fn all(e: &disk_core::entry::FileEntry) -> Self {
+        Self {
+            type_code: e.type_code,
+            creator_code: e.creator_code,
+            finder_flags: e.finder_flags,
+            prodos_file_type: e.prodos_file_type,
+            aux_type: e.aux_type,
+            mode: e.mode,
+            uid: e.uid,
+            gid: e.gid,
+            dos_attributes: e.dos_attributes,
+            amiga_protection: e.amiga_protection,
+            amiga_comment: e.amiga_comment.clone(),
+            modified_unix: e.modified_unix,
+            mac_dates: e.mac_dates,
+            amiga_date: e.amiga_date,
+            qnx2: e.qnx2_attrs.map(qnx2_to_wire),
+            ..Default::default()
+        }
+    }
+
+    /// Put these fields on `e`; type, creator and ProDOS type only when sent.
+    pub fn onto(self, e: &mut disk_core::entry::FileEntry) {
+        e.type_code = self.type_code.or(e.type_code);
+        e.creator_code = self.creator_code.or(e.creator_code);
+        e.prodos_file_type = self.prodos_file_type.or(e.prodos_file_type);
+        e.finder_flags = self.finder_flags;
+        e.aux_type = self.aux_type;
+        e.mode = self.mode;
+        e.uid = self.uid;
+        e.gid = self.gid;
+        e.dos_attributes = self.dos_attributes;
+        e.amiga_protection = self.amiga_protection;
+        e.amiga_comment = self.amiga_comment;
+        e.owner_label = self.owner_label;
+        e.native_attrs = self.native_attrs;
+        e.modified = self.modified;
+        e.modified_unix = self.modified_unix;
+        e.mac_dates = self.mac_dates;
+        e.amiga_date = self.amiga_date;
+        e.qnx2_attrs =
+            self.qnx2.map(
+                |([attr, gp, op, member, group], date)| disk_core::entry::Qnx2Attrs {
+                    attr,
+                    group_perms: gp,
+                    other_perms: op,
+                    member,
+                    group,
+                    date,
+                },
+            );
+    }
+}
+
+fn qnx2_to_wire(a: disk_core::entry::Qnx2Attrs) -> ([u8; 5], [u16; 2]) {
+    let bytes = [a.attr, a.group_perms, a.other_perms, a.member, a.group];
+    (bytes, a.date)
 }
 
 /// Entry kind over the wire — mirrors [`disk_core::entry::EntryType`].
@@ -451,6 +612,7 @@ impl WireEntry {
             prodos_file_type: e.prodos_file_type,
             symlink_target: e.symlink_target.clone(),
             resource_fork_size: e.resource_fork_size,
+            meta: WireMeta::of_entry(e),
         }
     }
 
@@ -1377,6 +1539,56 @@ impl RemoteRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Metadata is additive: a peer from before [`CAP_METADATA`] still reads every frame, and
+    /// its own frames read here as carrying none.
+    #[test]
+    fn metadata_frames_read_across_versions() {
+        #[derive(Deserialize)]
+        struct OldEntry {
+            name: String,
+            type_code: Option<[u8; 4]>,
+            symlink_target: Option<String>,
+            #[serde(default)]
+            resource_fork_size: Option<u64>,
+        }
+        let mut e = disk_core::entry::FileEntry::new_file("A".into(), "/A".into(), 1, 0);
+        e.mode = Some(0o100755);
+        e.mac_dates = Some((1, 2, 3));
+        let json = serde_json::to_string(&WireEntry::from_entry(&e)).unwrap();
+        assert!(!json.contains("null"), "{json}");
+        let old: OldEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.name, "A");
+        assert!(old.type_code.is_none() && old.symlink_target.is_none());
+        assert!(old.resource_fork_size.is_none());
+
+        #[derive(Deserialize)]
+        enum OldRequest {
+            StageMkdir {
+                session: u64,
+                parent: String,
+                name: String,
+            },
+        }
+        let mkdir = Request::StageMkdir {
+            session: 7,
+            parent: "/".into(),
+            name: "D".into(),
+            meta: WireMeta::for_copy(Some(&e), None),
+        };
+        let json = serde_json::to_string(&mkdir).unwrap();
+        let OldRequest::StageMkdir {
+            session,
+            parent,
+            name,
+        } = serde_json::from_str(&json).unwrap();
+        assert_eq!((session, parent.as_str(), name.as_str()), (7, "/", "D"));
+
+        let from_old = r#"{"StageUpload":{"session":1,"dest_parent":"/","name":"A","size":1,
+            "force":false,"type_code":null,"creator_code":null}}"#;
+        let req: Request = serde_json::from_str(from_old).unwrap();
+        assert!(matches!(req, Request::StageUpload { meta: None, .. }));
+    }
 
     /// The PUT header's incremental flag round-trips (7h): write → read_family_b_op.
     #[test]

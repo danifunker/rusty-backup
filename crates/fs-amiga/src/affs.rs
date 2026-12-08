@@ -550,12 +550,19 @@ impl<R: Read + Seek> AffsFilesystem<R> {
         parent: u32,
         name: &str,
         dates: Option<(i32, i32, i32)>,
+        access: u32,
+        comment: &str,
     ) -> Result<(), FilesystemError> {
         let mut buf = [0u8; BSIZE];
         buf[0..4].copy_from_slice(&T_HEADER.to_be_bytes());
         buf[4..8].copy_from_slice(&block.to_be_bytes());
         // bytes 8..0x14 are the rest of the header prefix — left zero.
         // Hash table at 0x18..0x138 — already zero from buf initialization.
+        // Protection and comment sit where a file header keeps them.
+        buf[0x140..0x144].copy_from_slice(&access.to_be_bytes());
+        if !comment.is_empty() {
+            write_bstr(&mut buf, 0x148, MAX_COMMENT_LEN, comment)?;
+        }
         let (days, mins, ticks) = dates.unwrap_or_else(Self::now_datestamp);
         buf[0x1A4..0x1A8].copy_from_slice(&days.to_be_bytes());
         buf[0x1A8..0x1AC].copy_from_slice(&mins.to_be_bytes());
@@ -1477,7 +1484,9 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for AffsFilesystem<R> {
                 .unix_times
                 .map(|t| crate::affs_common::unix_to_datestamp(t.mtime_or_now()))
         });
-        self.build_dir_block(block, parent_block, name, dates)?;
+        let access = options.amiga_protection.unwrap_or(0);
+        let comment = options.amiga_comment.as_deref().unwrap_or("");
+        self.build_dir_block(block, parent_block, name, dates, access, comment)?;
         self.hash_chain_insert(parent_block, block, name)?;
         let path = if parent.path == "/" {
             format!("/{name}")
@@ -1485,6 +1494,8 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for AffsFilesystem<R> {
             format!("{}/{}", parent.path, name)
         };
         let mut fe = FileEntry::new_directory(name.to_string(), path, block as u64);
+        fe.amiga_protection = Some(access);
+        fe.amiga_comment = Some(comment.to_string()).filter(|c| !c.is_empty());
         if let Some(dts) = dates {
             fe.amiga_date = Some(dts);
             let unix = crate::affs_common::datestamp_to_unix(dts.0, dts.1, dts.2);

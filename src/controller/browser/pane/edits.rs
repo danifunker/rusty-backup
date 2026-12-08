@@ -1043,7 +1043,7 @@ impl BrowserPaneController {
             source: None,
             parent: folder,
             name: name.clone(),
-            qnx2_attrs: None,
+            dates: None,
         });
         msg(format!("staged new folder '{name}'. Apply to write."))
     }
@@ -1353,7 +1353,8 @@ impl BrowserPaneController {
         }
         let clean = fatal.is_none() && outcome.failed.is_empty();
         let text = if clean {
-            format!("applied {applied} edit(s).")
+            let note = outcome.note.map(|n| format!(" Warning: {n}."));
+            format!("applied {applied} edit(s).{}", note.unwrap_or_default())
         } else {
             format!(
                 "applied {applied} of {total} edit(s); {} still staged.",
@@ -1607,7 +1608,7 @@ mod tests {
             source: None,
             parent: cwd,
             name: "NEW".into(),
-            qnx2_attrs: None,
+            dates: None,
         };
         vm.stage_edits(vec![folder]);
         let fx = vm.apply(A::Apply);

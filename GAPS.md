@@ -14,9 +14,17 @@ which keeps the details.
 | OSL-009 | Solaris: `is_removable` opens every disk while listing them, though the listing is meant not to open devices. | A Solaris machine with removable and fixed disks. |
 | OSD-008 | PowerPC / Mac OS X 10.5 builds read a mounted volume through `/dev/diskN` without unmounting it first, so a backup images a live volume. | A PowerPC Mac on 10.5 (the G5 at 192.168.99.114 can boot 10.5.8). |
 | OSD-009 | PowerPC / 10.5 builds skip nested slices (`disk2s2s1`) when unmounting. | The same PowerPC Mac, with a disk that has nested slices. |
-| FSG-005, FSG-008, FSG-010 | Unaligned reads on a raw device during detection and FAT / NTFS resizing. | A spare USB stick or SD card that can be wiped, on macOS and again on Windows. |
-| OSC-010 | A device write that fails part way through a flush. | The same spare card, on macOS and Windows. |
-| PAR-011 | A restore with a resize onto a disk whose partition label has unused slots. | The same spare card, on macOS. |
+| FSG-008, FSG-010 | Unaligned reads and writes on a raw device during detection and FAT32 resizing. | A spare USB stick or SD card that can be wiped, on macOS and again on Windows: both refuse unaligned raw I/O. Linux block devices accept it, so there is nothing to see there. |
+| OSC-010 | A device write that fails part way through a flush. | A device that fails writes, which a healthy card does not; Linux's `dm-error` / `dm-flakey` can fake one. The macOS / Linux writer is shared, Windows has its own. |
+
+## Needs a failing case, not hardware
+
+Both are layout logic on the bytes of a disk image, the same on every platform.
+
+| Finding | What | What is needed |
+|---|---|---|
+| FSG-005 | Exporting a moved NTFS partition leaves its backup boot sector with the old start. Restore rewrites it. | An NTFS image exported to a new offset. |
+| PAR-011 | A restore with a resize can lay a partition over a slot that was not restored (Sun, SGI, AHDI). | An image whose label has such a slot, restored with a resize. |
 
 ## Needs fixture discs
 

@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "disk-core"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "fs-amiga"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "byteorder",

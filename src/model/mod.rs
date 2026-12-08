@@ -27,6 +27,7 @@ pub mod commander_ops;
 pub mod commander_source;
 pub mod container_edit;
 pub mod convert;
+pub(crate) mod copy_meta;
 pub mod dir_listing;
 pub mod disk_builder;
 pub mod disk_tree;

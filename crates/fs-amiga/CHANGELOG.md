@@ -3,6 +3,11 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.3
+
+### Fixed
+- AFFS `create_directory` writes `amiga_protection` and `amiga_comment`; it dropped both.
+
 ## 0.2.2
 
 ### Changed

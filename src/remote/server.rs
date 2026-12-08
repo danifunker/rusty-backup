@@ -30,15 +30,18 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::verbs::ls::resolve_path;
+use crate::model::copy_meta;
+use crate::model::edit_queue::PreservedDates;
 use crate::remote::protocol::{
     read_chunk_header, read_chunks, read_control, read_family_b_op, read_handshake,
     read_member_header, read_member_request, write_binary_hello, write_control,
     write_get_open_reply, write_member_stream, write_put_ack, write_put_result, write_resume_map,
     ChunkWriter, FamilyBOp, Handshake, PutHeader, Request, Response, ResumeEntry, WireEntry,
-    WireKind, CAP_FAMILY_B, CAP_FAMILY_F, FAMILY_B_MIN_VERSION, MAX_PUT_CHUNK, PROTOCOL_VERSION,
-    RB_HELLO_MAGIC,
+    WireKind, WireMeta, CAP_FAMILY_B, CAP_FAMILY_F, FAMILY_B_MIN_VERSION, MAX_PUT_CHUNK,
+    PROTOCOL_VERSION, RB_HELLO_MAGIC,
 };
-use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions, Filesystem};
+use disk_core::entry::FileEntry;
+use disk_core::filesystem::{CreateFileOptions, Filesystem};
 
 /// A block-tier handle: a host image file (or raw device) kept open for ranged
 /// reads — and, when `writable`, in-place ranged writes (remote editing). The
@@ -160,11 +163,23 @@ enum StagedEdit {
         /// Staged Mac resource fork, written after the data fork on apply.
         /// `None` for a data-only file.
         fork_blob: Option<PathBuf>,
+        /// The copied entry's metadata; a date it lacks is not kept.
+        source: Option<Box<FileEntry>>,
     },
     Mkdir {
         parent: String,
         name: String,
+        source: Option<Box<FileEntry>>,
     },
+}
+
+/// The source entry an upload or new folder describes, as a local copy would have it.
+fn wire_source(name: &str, meta: Option<Box<WireMeta>>) -> Option<Box<FileEntry>> {
+    meta.map(|m| {
+        let mut e = FileEntry::new_file(name.to_string(), String::new(), 0, 0);
+        m.onto(&mut e);
+        Box::new(e)
+    })
 }
 
 /// A write session: the destination image + a queue of staged edits + the
@@ -1010,6 +1025,7 @@ fn handle_conn(
                 let capabilities = CAP_FAMILY_F | crate::remote::protocol::CAP_FAMILY_O;
                 #[cfg(not(feature = "cd-audio"))]
                 let capabilities = CAP_FAMILY_F;
+                let capabilities = capabilities | crate::remote::protocol::CAP_METADATA;
                 let capabilities = match writable {
                     true => capabilities | crate::remote::protocol::CAP_RESIZE,
                     false => capabilities,
@@ -1137,6 +1153,7 @@ fn handle_conn(
                 type_code,
                 creator_code,
                 resource_fork_size,
+                meta,
             } => {
                 // The file body follows as a chunk stream and MUST be consumed
                 // regardless of session validity, or the framing desyncs.
@@ -1163,6 +1180,12 @@ fn handle_conn(
                         };
                         match data_res.and(fork_res) {
                             Ok(()) => {
+                                let source = wire_source(&name, meta);
+                                let raw = |f: fn(&FileEntry) -> Option<[u8; 4]>| {
+                                    source.as_deref().and_then(f)
+                                };
+                                let (raw_type, raw_creator) =
+                                    (raw(|e| e.type_code), raw(|e| e.creator_code));
                                 sess.edits.push(StagedEdit::AddFile {
                                     dest_parent,
                                     name,
@@ -1171,13 +1194,16 @@ fn handle_conn(
                                     force,
                                     // Host upload: encode the user-typed ASCII
                                     // `--type`/`--creator` text to raw OSType bytes.
-                                    type_code: type_code
-                                        .as_deref()
-                                        .map(fs_mac::hfs_common::encode_fourcc),
-                                    creator_code: creator_code
-                                        .as_deref()
-                                        .map(fs_mac::hfs_common::encode_fourcc),
+                                    type_code: raw_type.or_else(|| {
+                                        type_code.as_deref().map(fs_mac::hfs_common::encode_fourcc)
+                                    }),
+                                    creator_code: raw_creator.or_else(|| {
+                                        creator_code
+                                            .as_deref()
+                                            .map(fs_mac::hfs_common::encode_fourcc)
+                                    }),
                                     fork_blob,
+                                    source,
                                 });
                                 write_control(&mut writer, &Response::Ok)?;
                             }
@@ -1200,9 +1226,15 @@ fn handle_conn(
                 session,
                 parent,
                 name,
+                meta,
             } => match sessions.get_mut(&session) {
                 Some(sess) => {
-                    sess.edits.push(StagedEdit::Mkdir { parent, name });
+                    let source = wire_source(&name, meta);
+                    sess.edits.push(StagedEdit::Mkdir {
+                        parent,
+                        name,
+                        source,
+                    });
                     write_control(&mut writer, &Response::Ok)?;
                 }
                 None => reply_err(&mut writer, format!("no such session {session}"))?,
@@ -1544,10 +1576,16 @@ fn handle_conn(
                 dest_parent,
                 name,
                 force,
+                keep_times,
+                skip_attrs,
             } => match sessions.get_mut(&session) {
                 Some(sess) => {
                     match stage_copy_local(root, &src_image, src_partition, &src_path, sess) {
-                        Ok((blob, size, type_code, creator_code, fork_blob)) => {
+                        Ok((blob, entry, fork_blob)) => {
+                            let size = entry.size;
+                            let source = local_copy_source(entry, keep_times, skip_attrs);
+                            let type_code = source.type_code;
+                            let creator_code = source.creator_code;
                             sess.edits.push(StagedEdit::AddFile {
                                 dest_parent,
                                 name,
@@ -1557,6 +1595,7 @@ fn handle_conn(
                                 type_code,
                                 creator_code,
                                 fork_blob,
+                                source: Some(source),
                             });
                             write_control(&mut writer, &Response::Ok)?;
                         }
@@ -2035,15 +2074,13 @@ fn apply_session(sess: &Session) -> Result<u64> {
         sess.partition.clone(),
         None,
     )?;
-    let mut fs = crate::fs::open_editable_filesystem(
-        file,
-        ctx.offset,
-        ctx.type_byte,
-        ctx.type_string.as_deref(),
-    )
-    .map_err(|e| crate::cli::resolve::write_open_error("opening filesystem for write", e))?;
+    // Through the context, which tells the driver where the partition ends.
+    let mut fs = ctx
+        .open_editable(file)
+        .map_err(|e| crate::cli::resolve::write_open_error("opening filesystem for write", e))?;
 
     let mut count = 0u64;
+    let mut new_folders: Vec<(FileEntry, PreservedDates)> = Vec::new();
     for edit in &sess.edits {
         match edit {
             StagedEdit::AddFile {
@@ -2055,6 +2092,7 @@ fn apply_session(sess: &Session) -> Result<u64> {
                 type_code,
                 creator_code,
                 fork_blob,
+                source,
             } => {
                 let parent = resolve_path(fs.as_filesystem_mut(), dest_parent)?;
                 if !parent.is_directory() {
@@ -2072,10 +2110,12 @@ fn apply_session(sess: &Session) -> Result<u64> {
                     fs.delete_entry(&parent, &existing)
                         .map_err(|e| anyhow!("delete existing {name}: {e}"))?;
                 }
+                let source = source.as_deref();
+                let dates = source.and_then(PreservedDates::from_entry);
                 let options = CreateFileOptions {
                     os_type: *type_code,
                     os_creator: *creator_code,
-                    ..Default::default()
+                    ..copy_meta::file_options(fs.fs_type(), source, dates.as_ref())
                 };
                 let mut blobf = std::fs::File::open(blob)
                     .with_context(|| format!("opening staging blob {}", blob.display()))?;
@@ -2097,9 +2137,14 @@ fn apply_session(sess: &Session) -> Result<u64> {
                             .map_err(|e| anyhow!("write_resource_fork {name}: {e}"))?;
                     }
                 }
+                copy_meta::finish_file(&mut *fs, &created, &options, source, dates.as_ref());
                 count += 1;
             }
-            StagedEdit::Mkdir { parent, name } => {
+            StagedEdit::Mkdir {
+                parent,
+                name,
+                source,
+            } => {
                 let parent_entry = resolve_path(fs.as_filesystem_mut(), parent)?;
                 if !parent_entry.is_directory() {
                     bail!("parent is not a directory: {parent}");
@@ -2112,11 +2157,20 @@ fn apply_session(sess: &Session) -> Result<u64> {
                 {
                     bail!("{} already exists", disp(parent, name));
                 }
-                fs.create_directory(&parent_entry, name, &CreateDirectoryOptions::default())
+                let source = source.as_deref();
+                let dates = source.and_then(PreservedDates::from_entry);
+                let options = copy_meta::folder_options(fs.fs_type(), source, dates.as_ref());
+                let created = fs
+                    .create_directory(&parent_entry, name, &options)
                     .map_err(|e| anyhow!("create_directory {name}: {e}"))?;
+                new_folders.extend(dates.map(|d| (created, d)));
                 count += 1;
             }
         }
+    }
+    // Last, as each child written into a folder changes its dates.
+    for (folder, dates) in &new_folders {
+        copy_meta::stamp_mac_dates(&mut *fs, folder, Some(dates));
     }
 
     fs.sync_metadata()
@@ -2126,18 +2180,28 @@ fn apply_session(sess: &Session) -> Result<u64> {
     Ok(count)
 }
 
-/// What [`stage_copy_local`] hands back: the staging blob path, the source
-/// file's size, and its raw OSType type/creator (preserved byte-exact).
-/// `(data blob, size, type, creator, resource-fork blob)`. The fork is
-/// `None` when the source has none — a 0-byte fork and no fork are the same
-/// thing to every filesystem we write.
-type StagedCopy = (
-    PathBuf,
-    u64,
-    Option<[u8; 4]>,
-    Option<[u8; 4]>,
-    Option<PathBuf>,
-);
+/// What [`stage_copy_local`] hands back: `(data blob, source entry, resource-fork blob)`. The fork
+/// is `None` when the source has none, which a 0-byte fork also means.
+type StagedCopy = (PathBuf, Box<FileEntry>, Option<PathBuf>);
+
+/// What an on-device copy keeps of `entry`, by `cp`'s own flags.
+fn local_copy_source(
+    mut entry: Box<FileEntry>,
+    keep_times: bool,
+    skip_attrs: bool,
+) -> Box<FileEntry> {
+    if skip_attrs {
+        let bare = FileEntry::new_file(entry.name.clone(), entry.path.clone(), entry.size, 0);
+        let dated = std::mem::replace(&mut *entry, bare);
+        entry.modified_unix = dated.modified_unix;
+        entry.mac_dates = dated.mac_dates;
+    }
+    if !keep_times {
+        entry.modified_unix = None;
+        entry.mac_dates = None;
+    }
+    entry
+}
 
 /// Stage an on-device copy: extract `src_path` from the source image into a
 /// staging blob in the session's staging dir, returning the blob + the source
@@ -2179,13 +2243,7 @@ fn stage_copy_local(
     } else {
         None
     };
-    Ok((
-        blob,
-        entry.size,
-        entry.type_code,
-        entry.creator_code,
-        fork_blob,
-    ))
+    Ok((blob, Box::new(entry), fork_blob))
 }
 
 /// Largest single `ReadBlock` we honour — bounds one block-reader fetch so a
@@ -2441,6 +2499,7 @@ fn list_host_dir(root: &Path, rel: &str) -> Result<Vec<WireEntry>> {
             prodos_file_type: None,
             symlink_target: None,
             resource_fork_size: None,
+            meta: None,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));

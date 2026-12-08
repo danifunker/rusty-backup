@@ -55,7 +55,7 @@ fn stage_folder(ctl: &mut CommanderController, name: &str) {
         source: None,
         parent,
         name: name.into(),
-        qnx2_attrs: None,
+        dates: None,
     });
 }
 

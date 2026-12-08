@@ -89,7 +89,7 @@ fn folders_expand_in_place_and_survive_a_reopen_of_the_same_session() {
             source: None,
             parent: entry,
             name: "NEW".into(),
-            qnx2_attrs: None,
+            dates: None,
         });
     ctl.open_fixed_session(session(&img), "vol.img");
     settle(&mut ctl);
@@ -145,7 +145,7 @@ fn a_staged_folder_shows_its_staged_contents_beneath_it() {
             source: None,
             parent: parent.clone(),
             name: name.into(),
-            qnx2_attrs: None,
+            dates: None,
         };
     ctl.host_pane().queue.push(staged_dir(&root, "NEWDIR"));
     let new_dir = ctl.host_pane().queue.pending_adds_for("/")[0].clone();
@@ -186,7 +186,7 @@ fn the_side_panel_takes_edits_only_while_writable_and_covers_staged_adds() {
         source: None,
         parent: root,
         name: "NEWDIR".into(),
-        qnx2_attrs: None,
+        dates: None,
     });
     ctl.tick();
     let id = row(&ctl, "NEWDIR").node_id;

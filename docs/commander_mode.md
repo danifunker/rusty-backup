@@ -366,14 +366,18 @@ lose forks/metadata, and validate names against the destination
 (`Filesystem::validate_name`) — on rejection, prompt to rename or skip.
 
 **What "Keep original dates" decides.** Only dates: the HFS catalog dates, the Amiga
-datestamp, the Unix mtime, and the date words of a QNX 2 entry. Everything else a copy
-carries regardless: Unix mode and owner, DOS attributes, Amiga protection and comment,
-QNX 2 attribute letters and `group.member` owner, HFS type / creator and resource forks,
-ProDOS types. An image-to-image copy stages its source entry
-(`StagedEdit::AddFile::source`, `CreateDirectory::source`) and Apply maps it onto the
-destination with `fs::copy::translate_metadata`, the same mapping `rb-cli cp` uses.
-Copies into a remote daemon's image carry only data, type and creator: the staging
-request does not send the rest yet.
+datestamp, the Unix mtime, and the date words of a QNX 2 entry, for files and folders.
+Everything else a copy carries regardless: Unix mode and owner, DOS attributes, Amiga
+protection and comment, QNX 2 attribute letters and `group.member` owner, HFS type /
+creator, Finder flags and resource forks, ProDOS type and aux type. An image-to-image copy
+stages its source entry (`StagedEdit::AddFile::source`, `CreateDirectory::source`) and
+Apply maps it with `model::copy_meta`, whose attribute rules are `rb-cli cp`'s. A folder's
+Mac dates are stamped once the batch is done, as each child written into it changes them.
+
+**Remote images** keep the same, in both directions. Listings, uploads and new folders
+carry a `WireMeta`, and the daemon applies it through `model::copy_meta` too. It is an
+optional field behind the `CAP_METADATA` capability, not a protocol version: an older
+daemon still takes the copy, and the pane's log says the metadata was not kept.
 
 ### 5.4 Name collisions, the Apply preflight, and recovery
 

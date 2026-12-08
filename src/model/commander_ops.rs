@@ -21,7 +21,9 @@ use anyhow::{bail, Context, Result};
 use crate::fs::replace::OnConflict;
 use crate::model::browse_session::BrowseSession;
 use crate::model::commander_descend::DescendKind;
-use crate::model::edit_queue::{apply_edit, QueueScan, StagedEdit};
+use crate::model::edit_queue::{
+    apply_edit, dated_new_folder, stamp_folder_dates, PreservedDates, QueueScan, StagedEdit,
+};
 use crate::model::wrapper_tree::{PreparedMount, WrapperSource, WrapperTree};
 #[cfg(feature = "remote")]
 use crate::remote::RemoteConnection;
@@ -66,6 +68,8 @@ pub struct ApplyOutcome {
     pub failed: Vec<FailedEdit>,
     /// First index never attempted, when the run stopped early.
     pub stopped_at: Option<usize>,
+    /// Something the copy could not carry, for the log.
+    pub note: Option<String>,
 }
 
 impl ApplyOutcome {
@@ -91,7 +95,9 @@ pub fn apply_edits_reporting(
     let mut outcome = ApplyOutcome::default();
     let mut failed_dirs: Vec<String> = Vec::new();
     let mut streak = 0usize;
+    let mut new_folders = Vec::new();
     for (index, edit) in edits.iter().enumerate() {
+        new_folders.extend(dated_new_folder(efs.as_mut(), edit));
         let blocked = copy_parent(edit)
             .and_then(|p| failed_dirs.iter().find(|d| path_within(p, d)))
             .cloned();
@@ -129,6 +135,7 @@ pub fn apply_edits_reporting(
     // or a failure at edit 7 leaves edits 1-6 unsynced on a temp flat.
     let landed = outcome.applied() > 0;
     if landed {
+        stamp_folder_dates(efs.as_mut(), &new_folders);
         efs.sync_metadata().context("writing filesystem metadata")?;
     }
     drop(efs);
@@ -657,7 +664,7 @@ fn stage_copy_into(
                     source: Some(Box::new(entry.clone())),
                     parent: dest_parent.clone(),
                     name: entry.name.clone(),
-                    qnx2_attrs: entry.qnx2_attrs.map(|a| qnx2_keeping(a, keep_dates)),
+                    dates: copied_dates(entry, keep_dates),
                 });
                 let child_parent = FileEntry::new_directory(
                     entry.name.clone(),
@@ -729,17 +736,7 @@ fn stage_copy_into(
                     resource_fork,
                     hfs_type_override: entry.type_code,
                     hfs_creator_override: entry.creator_code,
-                    dates: if keep_dates {
-                        crate::model::edit_queue::PreservedDates::from_entry(entry)
-                    } else {
-                        // Permissions and owners are not dates: a QNX 2 source keeps them.
-                        entry
-                            .qnx2_attrs
-                            .map(|a| crate::model::edit_queue::PreservedDates {
-                                qnx2: Some(qnx2_keeping(a, false)),
-                                ..Default::default()
-                            })
-                    },
+                    dates: copied_dates(entry, keep_dates),
                     on_conflict: crate::fs::replace::OnConflict::Fail,
                 });
 
@@ -758,17 +755,19 @@ fn stage_copy_into(
     Ok(())
 }
 
-/// A QNX 2 source entry's permissions and owner for a copy; without `keep_dates` its date
-/// becomes now, as the QNX 2 adapter stamps a new entry (the local wall clock, folded).
-fn qnx2_keeping(
-    mut a: disk_core::entry::Qnx2Attrs,
-    keep_dates: bool,
-) -> disk_core::entry::Qnx2Attrs {
-    if !keep_dates {
-        let wall = qnx2fs::adapter::unix_to_wall(chrono::Utc::now().timestamp());
-        a.date = qnx2fs::encode_date(qnx2fs::fold_date(wall));
+/// The dates a copy of `entry` keeps. QNX 2 permissions and owner share a record with the date,
+/// so without `keep_dates` they go on with the date now (the local wall clock, folded).
+fn copied_dates(entry: &FileEntry, keep_dates: bool) -> Option<PreservedDates> {
+    if keep_dates {
+        return PreservedDates::from_entry(entry);
     }
-    a
+    let mut attrs = entry.qnx2_attrs?;
+    let wall = qnx2fs::adapter::unix_to_wall(chrono::Utc::now().timestamp());
+    attrs.date = qnx2fs::encode_date(qnx2fs::fold_date(wall));
+    Some(PreservedDates {
+        qnx2: Some(attrs),
+        ..Default::default()
+    })
 }
 
 /// Join a parent directory path and a child name, anchored at root.
@@ -855,7 +854,7 @@ fn stage_host_into(entries: &[FileEntry], dest_parent: &FileEntry, out: &mut Hos
                 source: None,
                 parent: dest_parent.clone(),
                 name: entry.name.clone(),
-                qnx2_attrs: None,
+                dates: None,
             });
             let child_parent = FileEntry::new_directory(
                 entry.name.clone(),
@@ -1980,11 +1979,11 @@ pub fn remote_apply_in_job(
 ) -> Result<ApplyOutcome> {
     job.set_can_cancel(false);
     job.set_phase("Uploading...");
-    remote_apply(addr, image_path, partition, edits, job_progress(edits, job))?;
+    let note = remote_apply(addr, image_path, partition, edits, job_progress(edits, job))?;
     Ok(ApplyOutcome {
         applied_indices: (0..edits.len()).collect(),
-        failed: Vec::new(),
-        stopped_at: None,
+        note,
+        ..Default::default()
     })
 }
 
@@ -2002,8 +2001,9 @@ fn os4_to_string(code: &[u8; 4]) -> String {
 /// and resolves the partition server-side, so this connects a fresh
 /// `RemoteSession` bound to the same `(image_path, partition)` the pane is
 /// browsing. Only `AddFile` / `CreateDirectory` are carried — the protocol has
-/// no delete / rename / metadata verbs yet, and `StageUpload` sends the data
-/// fork plus HFS type/creator only (no resource fork, no exact source dates).
+/// no delete / rename / metadata verbs yet. Each carries its source's metadata
+/// ([`WireMeta`](crate::remote::protocol::WireMeta)); a daemon too old to read
+/// it still takes the data, and the returned note says what was lost.
 /// The caller rejects a queue containing any other edit before spawning; this
 /// re-checks defensively and, on any staging error, closes the session so
 /// nothing is half-applied (Apply is what commits).
@@ -2014,12 +2014,14 @@ fn remote_apply(
     partition: Option<crate::model::img_at::PartSelector>,
     edits: &[StagedEdit],
     mut on_progress: impl FnMut(EditProgress<'_>),
-) -> Result<()> {
+) -> Result<Option<String>> {
+    use crate::remote::protocol::{WireMeta, CAP_METADATA};
     use crate::remote::RemoteSession;
     let mut session = RemoteSession::connect(addr).context("connecting to the daemon")?;
     let sid = session
         .open_session(image_path, partition)
         .context("opening a remote write session")?;
+    let mut carries_meta = false;
     let staged = (|| -> Result<()> {
         for (index, edit) in edits.iter().enumerate() {
             match edit {
@@ -2030,18 +2032,35 @@ fn remote_apply(
                     resource_fork,
                     hfs_type_override,
                     hfs_creator_override,
+                    prodos_type,
+                    prodos_aux,
+                    dates,
+                    source,
                     on_conflict,
-                    ..
+                    size: _,
                 } => {
+                    let mut meta = WireMeta::for_copy(source.as_deref(), dates.as_ref());
+                    carries_meta |= meta.is_some();
+                    if prodos_type.is_some() || prodos_aux.is_some() {
+                        let m = meta.get_or_insert_with(Default::default);
+                        m.prodos_file_type = prodos_type.or(m.prodos_file_type);
+                        m.aux_type = prodos_aux.or(m.aux_type);
+                    }
                     let force = matches!(on_conflict, OnConflict::Replace);
                     let type_code = hfs_type_override
                         .as_ref()
                         .or_else(|| resource_fork.as_ref().and_then(|r| r.type_code.as_ref()))
-                        .map(os4_to_string);
+                        .copied();
                     let creator_code = hfs_creator_override
                         .as_ref()
                         .or_else(|| resource_fork.as_ref().and_then(|r| r.creator_code.as_ref()))
-                        .map(os4_to_string);
+                        .copied();
+                    // The raw bytes ride in the metadata; the text is for a daemon without it.
+                    if type_code.is_some() || creator_code.is_some() {
+                        let m = meta.get_or_insert_with(Default::default);
+                        m.type_code = type_code;
+                        m.creator_code = creator_code;
+                    }
                     // The fork bytes, not just the codes lifted off them: a
                     // classic Mac file with only its data fork is inert, so a
                     // copy that drops the fork is not a copy. This used to read
@@ -2054,15 +2073,23 @@ fn remote_apply(
                             name,
                             host_path,
                             force,
-                            type_code,
-                            creator_code,
+                            type_code.as_ref().map(os4_to_string),
+                            creator_code.as_ref().map(os4_to_string),
                             fork_bytes,
+                            meta,
                         )
                         .with_context(|| format!("uploading {name}"))?;
                 }
-                StagedEdit::CreateDirectory { parent, name, .. } => {
+                StagedEdit::CreateDirectory {
+                    parent,
+                    name,
+                    dates,
+                    source,
+                } => {
+                    let meta = WireMeta::for_copy(source.as_deref(), dates.as_ref());
+                    carries_meta |= meta.is_some();
                     session
-                        .stage_mkdir(sid, &wire_parent_path(&parent.path), name)
+                        .stage_mkdir(sid, &wire_parent_path(&parent.path), name, meta)
                         .with_context(|| format!("creating directory {name}"))?;
                 }
                 _ => {
@@ -2079,7 +2106,11 @@ fn remote_apply(
     })();
     // Always release the session + staging blobs, even on error.
     let _ = session.close_session(sid);
-    staged
+    staged?;
+    Ok((carries_meta && !session.offers(CAP_METADATA)).then(|| {
+        "the daemon is too old to keep dates, permissions and attributes; update rb-cli there"
+            .to_string()
+    }))
 }
 
 /// The daemon parses `\` as an escape, so a literal backslash in a Mac name must be doubled.
@@ -2099,7 +2130,7 @@ pub fn apply_edits_to_remote_image(
     partition: Option<crate::model::img_at::PartSelector>,
     edits: &[StagedEdit],
 ) -> Result<()> {
-    remote_apply(addr, image_path, partition, edits, |_| {})
+    remote_apply(addr, image_path, partition, edits, |_| {}).map(|_| ())
 }
 
 crate::model::worker::finished_with_error!(HostCopyStatus, StageCopyStatus);
@@ -2260,7 +2291,7 @@ mod tests {
             source: None,
             parent: FileEntry::new_directory(String::new(), parent.into(), 0),
             name: name.into(),
-            qnx2_attrs: None,
+            dates: None,
         }
     }
 
@@ -2848,6 +2879,95 @@ mod tests {
                 .find(|e| e.name == "PROG")
                 .unwrap();
             assert_eq!(get(&copied), want, "{}", kind.id());
+        }
+    }
+
+    /// Staged copies of `names` in `src`'s root, onto `dst`, replacing what is there.
+    fn copy_over(src: &BrowseSession, names: &[&str], dst: &BrowseSession) -> Vec<FileEntry> {
+        let mut fs = src.open().unwrap();
+        let root = fs.root().unwrap();
+        let mut list = fs.list_directory(&root).unwrap();
+        list.retain(|e| names.contains(&e.name.as_str()));
+        let temp = tempfile::tempdir().unwrap();
+        let mut edits =
+            stage_copy(fs.as_mut(), &list, &FileEntry::root(), temp.path(), true).unwrap();
+        for e in &mut edits {
+            if let StagedEdit::AddFile { on_conflict, .. } = e {
+                *on_conflict = OnConflict::Replace;
+            }
+        }
+        apply_edits(dst, &edits).unwrap();
+        let mut fs = dst.open().unwrap();
+        let root = fs.root().unwrap();
+        fs.list_directory(&root).unwrap()
+    }
+
+    fn blank_session(dir: &Path, name: &str, kind: crate::model::format::FsKind) -> BrowseSession {
+        use crate::model::format::{format_to_file, FormatOptions, FsKind as K};
+        let (size, ty, ty_str) = match kind {
+            K::Ext => (4 << 20, 0x83, None),
+            K::Hfs => (4 << 20, 0, Some("Apple_HFS")),
+            K::Affs => (880 << 10, 0, Some("DOS\\1")),
+            _ => (4 << 20, 0, None),
+        };
+        let path = dir.join(name);
+        let opts = FormatOptions {
+            label: "VOL".into(),
+            ..Default::default()
+        };
+        format_to_file(&path, size, kind, &opts).unwrap();
+        BrowseSession {
+            source_path: Some(path),
+            partition_type: ty,
+            partition_type_string: ty_str.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn add_file(on: &BrowseSession, opts: &disk_core::filesystem::CreateFileOptions) {
+        let (mut efs, commit) = on.open_editable().unwrap();
+        let root = efs.root().unwrap();
+        let mut data = std::io::Cursor::new(b"x".to_vec());
+        efs.create_file(&root, "F", &mut data, 1, opts).unwrap();
+        efs.sync_metadata().unwrap();
+        drop(efs);
+        commit.commit().unwrap();
+    }
+
+    /// ProDOS keeps its storage type in `mode`; on ext that made an inode of no file type.
+    #[test]
+    fn a_prodos_file_copied_to_ext_is_a_regular_file() {
+        use crate::model::format::FsKind;
+        let dir = tempfile::tempdir().unwrap();
+        let src = blank_session(dir.path(), "p.img", FsKind::Prodos);
+        add_file(&src, &Default::default());
+        let dst = blank_session(dir.path(), "e.img", FsKind::Ext);
+        let list = copy_over(&src, &["F"], &dst);
+        let f = list.iter().find(|e| e.name == "F").unwrap();
+        assert!(f.is_file());
+        assert_eq!(f.mode, Some(0o100644));
+    }
+
+    /// A copy that replaces a file takes the source's empty flags and comment, not the old file's.
+    #[test]
+    fn a_replacing_copy_does_not_inherit_flags_or_comments() {
+        use crate::model::format::FsKind;
+        use disk_core::filesystem::CreateFileOptions;
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [FsKind::Hfs, FsKind::Affs] {
+            let src = blank_session(dir.path(), &format!("{}-s.img", kind.id()), kind);
+            add_file(&src, &Default::default());
+            let dst = blank_session(dir.path(), &format!("{}-d.img", kind.id()), kind);
+            let old = CreateFileOptions {
+                finder_flags: Some(0x4000),
+                amiga_comment: Some("old note".into()),
+                ..Default::default()
+            };
+            add_file(&dst, &old);
+            let list = copy_over(&src, &["F"], &dst);
+            let f = list.iter().find(|e| e.name == "F").unwrap();
+            assert_eq!(f.finder_flags.unwrap_or(0), 0, "{}", kind.id());
+            assert_eq!(f.amiga_comment, None, "{}", kind.id());
         }
     }
 

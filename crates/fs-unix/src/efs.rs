@@ -511,6 +511,9 @@ pub struct EfsFilesystem<R: Read + Seek> {
     staged_bitmap: Option<Vec<u8>>,
     /// True when `sb` has been mutated in memory since the last sync.
     sb_dirty: bool,
+    /// Directories created with their own mtime: every entry added since bumped it to now, so
+    /// `sync_metadata` puts it back.
+    dated_dirs: Vec<(u32, u32)>,
 }
 
 impl<R: Read + Seek> EfsFilesystem<R> {
@@ -573,6 +576,7 @@ impl<R: Read + Seek> EfsFilesystem<R> {
             label,
             staged_bitmap: None,
             sb_dirty: false,
+            dated_dirs: Vec::new(),
         })
     }
 
@@ -1895,6 +1899,9 @@ impl<R: Read + Write + Seek + Send> disk_core::filesystem::EditableFilesystem fo
             new_dir.mtime = times.mtime_or_now() as u32;
             new_dir.ctime = times.ctime_or_now() as u32;
             self.write_inode(&new_dir)?;
+            if options.unix_times.is_some() {
+                self.dated_dirs.push((inum, new_dir.mtime));
+            }
 
             // Link into parent. Parent's dir-contents changed → bump
             // mtime + ctime (a *now* bump — the parent changed just now),
@@ -1931,6 +1938,7 @@ impl<R: Read + Write + Seek + Send> disk_core::filesystem::EditableFilesystem fo
                 "EFS delete_entry: refusing to delete reserved inum {entry_inum}"
             )));
         }
+        self.dated_dirs.retain(|(inum, _)| *inum != entry_inum);
         let mut target = self.read_inode(entry_inum)?;
         // For directories, ensure empty (`.`/`..` only).
         if target.is_dir() {
@@ -2105,6 +2113,13 @@ impl<R: Read + Write + Seek + Send> disk_core::filesystem::EditableFilesystem fo
     }
 
     fn sync_metadata(&mut self) -> Result<(), FilesystemError> {
+        for (inum, mtime) in std::mem::take(&mut self.dated_dirs) {
+            let mut dir = self.read_inode(inum)?;
+            if dir.is_dir() {
+                dir.mtime = mtime;
+                self.write_inode(&dir)?;
+            }
+        }
         self.do_sync_metadata()
     }
 
