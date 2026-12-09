@@ -147,6 +147,11 @@ impl BackupController {
                 self.chd_custom = false;
             }
         }
+        if let Some(e) = self.source_gone() {
+            self.warn(e.as_str());
+            self.run.last = Some(Err(e));
+            return;
+        }
         if let Err(e) = self.validate() {
             self.warn(e.as_str());
             self.run.last = Some(Err(e));

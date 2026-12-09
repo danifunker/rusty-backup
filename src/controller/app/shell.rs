@@ -237,6 +237,17 @@ pub fn elevation_confirm() -> crate::controller::ConfirmSpec {
     }
 }
 
+/// Closing the window while `job` runs stops it part way, so every shell asks first.
+pub fn quit_running_confirm(job: &str) -> crate::controller::ConfirmSpec {
+    crate::controller::ConfirmSpec {
+        purpose: "quit_running",
+        title: "A job is still running".to_string(),
+        message: format!("{job} is still running. Quitting now stops it part way."),
+        confirm_label: "Quit Anyway".to_string(),
+        destructive: true,
+    }
+}
+
 /// The note beside a physical-device picker while unprivileged, naming the remedy.
 pub fn unelevated_device_note() -> &'static str {
     if cfg!(windows) {

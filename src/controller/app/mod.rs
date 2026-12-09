@@ -15,8 +15,9 @@ pub use shell::{
     about, app_version, busy_elsewhere, busy_elsewhere_notice, elevation_button_hover,
     elevation_button_label, elevation_confirm, elevation_gate, host_known_older_than,
     install_appimage_entry, no_devices_hint, physical_devices_available, picker_start_folder,
-    progress_text, running_elevated, unelevated_device_note, AppTab, DiskDevice, DropRoute,
-    DropTargets, ElevationGate, ShareStep, MENU_SHORTCUTS, PHYSICAL_DEVICES_DISABLED,
+    progress_text, quit_running_confirm, running_elevated, unelevated_device_note, AppTab,
+    DiskDevice, DropRoute, DropTargets, ElevationGate, ShareStep, MENU_SHORTCUTS,
+    PHYSICAL_DEVICES_DISABLED,
 };
 #[cfg(any(feature = "gui", feature = "tui-update"))]
 pub use update::{InstallState, UpdateBar, UpdateButton, UpdateInfo};

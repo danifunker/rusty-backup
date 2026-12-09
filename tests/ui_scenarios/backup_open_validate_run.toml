@@ -61,4 +61,9 @@ expect = { source = "none", partitions = 0 }
 action = "OpenImage"
 arg = "/nonexistent/rb-ui-scenario/missing.img"
 settle = true
-expect = { source = "image", error = "Source not found." }
+expect = { source = "image" }
+
+# Start, not every refresh, asks whether the file is still there (GTK-006).
+[[step]]
+action = "Start"
+expect = { result = "Source not found." }

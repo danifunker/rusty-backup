@@ -309,7 +309,8 @@ impl CommanderScreen {
 
     /// The window is closing: `true` holds it while the controller asks about staged edits.
     pub fn hold_quit(&self) -> bool {
-        if !self.ctrl.borrow().has_staged_edits() {
+        // Staged edits, a write in flight or an unsaved Edit Mode, as AppKit's close asks.
+        if !self.ctrl.borrow().quit_needs_asking() {
             return false;
         }
         if !self.quit_asked.replace(true) {

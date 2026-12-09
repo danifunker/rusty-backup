@@ -33,6 +33,7 @@ to another carries the other slice's prefix and is listed under that slice.
 | src/cli (LCO, LWR, LFI, LOP, LTU, LTS) | 47,458 | 2026-11-28, six separate agents | 146 |
 | crates/rb-fsexporter, crates/fs-mac-unicode, root files (FEX, MUN, RT) | ~5,000 | 2026-11-29, separate agent | 26 |
 | frontends/appkit (APK) | 3,621 | 2026-11-29, separate agent | 16 |
+| frontends/gtk4 (GTK) | 22,698 | 2026-12-09, targeted pass (see the section) | 3 |
 | src/gui, macOS pass (GUA, GUB) | 16,134 | 2026-11-29, two separate agents | 28 |
 
 ## Mechanical checks
@@ -1453,6 +1454,26 @@ Mechanical: read-only pass over the 13 files (~3,600 lines); no build run; `chec
 | APK-014 | S4 | confirmed | [rows.rs:241-254](../../frontends/appkit/src/rows.rs#L241), [row_icons.rs:37-43](../../frontends/appkit/src/row_icons.rs#L37) | Every cell the table asks for decodes a PNG into a new `NSImage`, on every reload and every scroll. | fixed: each icon decoded once, cached per thread |
 | APK-015 | S4 | confirmed | [ui.rs:358-370](../../frontends/appkit/src/ui.rs#L358) | `set_progress` calls `startAnimation` on every tick while the bar is indeterminate, and never calls `stopAnimation` when the job ends and the bar hides. | fixed: start / stop only on the change |
 | APK-016 | S4 | fixed | [rows.rs:268-289](../../frontends/appkit/src/rows.rs#L268) | The tick boxes and expander icon buttons in a pane list's name cell have no accessibility label (VoiceOver reads only "button"). The plain `Table`'s ticks do have one ("Select row N"). | fixed: a pane row's tick box reads "Mark NAME" and its icon button "Expand NAME" / "Collapse NAME" (or the name) to VoiceOver |
+
+## frontends/gtk4 (GTK)
+
+Scope: a full read of `app.rs`, `effects.rs`, `main.rs`, `commander/`, `browser/{mod,pane,dialogs,info,tree}.rs`, and a targeted pass over the whole shell for the three classes the brief names: `RefCell` borrows held while GTK emits signals, reference cycles that keep windows alive, and work on the main thread. Leaks were measured, not inferred: a probe build logged each presented dialog and whether GTK finalized it after it closed. Mechanical: `check-boundaries.sh` passes (only `rusty_backup::controller` imports, no `thread::spawn`); no file I/O in the shell outside the test-picks read; clippy `-D warnings` clean; no `_` arm over `Effect`.
+
+| ID | Sev | Verdict | Where | Finding | Status |
+|---|---|---|---|---|---|
+| GTK-001 | S3 | confirmed | [effects.rs:236](../../frontends/gtk4/src/effects.rs#L236) | Every text prompt (New Folder, Rename, Connect...) leaks with its dialog: the entry's `changed` handler holds a strong clone of the dialog that owns the entry. The probe showed "New Folder" presented and never freed. | fixed: the handler holds a weak reference |
+| GTK-002 | S3 | confirmed | [browser/dialogs.rs:1705](../../frontends/gtk4/src/browser/dialogs.rs#L1705) | The text editor leaks on every close, with the whole file's text in its buffer: Cancel and Save hold the dialog that owns them. Probe: "Edit HELLO.TXT" never freed. | fixed: weak references |
+| GTK-003 | S3 | confirmed | [settings.rs:110](../../frontends/gtk4/src/settings.rs#L110) | Each Settings window leaks: Cancel holds its own dialog. Probe: opened twice, neither freed. | fixed: weak reference; the probe now frees the first when the second opens (the app keeps the newest) |
+| GTK-004 | S4 | plausible | [browser/dialogs.rs:1776](../../frontends/gtk4/src/browser/dialogs.rs#L1776) | Edit Metadata's known-type popover: each type button holds the popover that owns it, so the popover outlives the dialog. Not run through the probe (needs a Mac file with type and creator). | fixed: weak reference |
+| GTK-005 | S2 | confirmed | [app.rs](../../frontends/gtk4/src/app.rs) `connect_close_request` | Closing the window during a disk job (backup, restore, a disk write, Convert, Optical) quit at once and stopped the job part way, with no question; AppKit asks (APK-003). Commander held the close only for staged edits, not for a write in flight or an unsaved Edit Mode. Reproduced: a 3.2 GB backup, window closed 0.3 s in, the app exited. Win32 had the same gap; #198 fixes it there. | fixed: the app controller gives the question (`quit_running_confirm`, "Quit Anyway"), Commander uses `quit_needs_asking`. Checked both ways: Cancel let the backup finish, Quit Anyway closed. Inspect's browse view with unsaved Edit Mode changes is not yet held |
+| GTK-006 | S3 | confirmed | [controller/backup/mod.rs:703](../../src/controller/backup/mod.rs#L703) | `BackupController::validate` stats the source image, and GTK (and the TUI) call it on every refresh, many times a second while a job runs. On a stalled network mount each `stat` blocks the main thread. A controller fix. | fixed: `source_gone` is asked at Start; `validate` touches no disk |
+| GTK-007 | S3 | plausible | [browser/dialogs.rs:1522](../../frontends/gtk4/src/browser/dialogs.rs#L1522) | The password window's entry has `activates_default`, but the dialog has no default widget, so Enter does nothing. To confirm: open an encrypted APFS or DMG source and press Enter. | fixed: Unlock is the default widget |
+| GTK-008 | S3 | plausible | [browser/dialogs.rs:718](../../frontends/gtk4/src/browser/dialogs.rs#L718) | The password slot has no dismiss action, so Esc closes the window and nothing reopens it until a job wakes the shell; the volume shows blank meanwhile. To confirm: Esc on the password window of an encrypted image. | open |
+| GTK-009 | S3 | confirmed | `backup/`, `restore/`, `build_disk/` `mod.rs` | Backup, Restore and Build Disk skip their refresh off screen but had no `map` hook (gtk4_shell_plan.md requires one); they worked only because the old tab switcher changed page before the app controller heard. With the D9 toolbar the Restore page showed blank. | fixed (#199) |
+| GTK-010 | S2 | confirmed | [main.rs](../../frontends/gtk4/src/main.rs) | With no font installed GTK segfaults drawing its first label (Pango CRITICAL, then SIGSEGV), AppImage and native builds alike. | fixed (#199): a message and exit 1 |
+| GTK-011 | S4 | confirmed | [effects.rs:42](../../frontends/gtk4/src/effects.rs#L42) | The shell kept its own copy of the test-picks reader, which had drifted from `controller::picks` (an empty variable counted as a script; CRLF kept the CR). | fixed (#199) |
+| GTK-012 | S4 | confirmed | [app.rs](../../frontends/gtk4/src/app.rs) `dropped`, [browser/mod.rs:296](../../frontends/gtk4/src/browser/mod.rs#L296) | Two functions carried the doc comment of their neighbour ("The top bar's Close Backup...", "Closing or switching the source would lose work"). | fixed |
+| GTK-013 | S4 | confirmed | `src/controller/log.rs` | The app log, and with it GTK's log `TextBuffer`, grows without a cap for the whole session (AppKit noted the same under APK-005). | open |
 
 ## src/gui, part A (GUA)
 

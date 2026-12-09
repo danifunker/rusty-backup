@@ -699,15 +699,10 @@ impl BackupController {
         !self.run.running() && !self.run.pending_start && self.src.idle() && self.validate().is_ok()
     }
 
-    /// Why Start Backup cannot run now, or `Ok`.
+    /// Why Start Backup cannot run now, or `Ok`; shells ask every refresh, so it touches no disk.
     pub fn validate(&self) -> Result<(), String> {
         if !self.has_source() {
             return Err("Select a source first.".into());
-        }
-        if let Some(path) = self.image_path() {
-            if !path.exists() {
-                return Err("Source not found.".into());
-            }
         }
         if self.destination.is_none() {
             return Err("Choose a destination folder.".into());
@@ -719,6 +714,12 @@ impl BackupController {
             return Err("Select at least one partition.".into());
         }
         Ok(())
+    }
+
+    /// The source image is gone; asked at Start, as a stat can hang on a stalled network mount.
+    pub(super) fn source_gone(&self) -> Option<String> {
+        let path = self.image_path()?;
+        (!path.exists()).then(|| "Source not found.".to_string())
     }
 
     /// Why Start would write over an earlier backup: the folder is created with `create_dir_all`
