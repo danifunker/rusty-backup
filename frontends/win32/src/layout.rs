@@ -45,6 +45,8 @@ pub enum Node<T> {
     },
     /// `child` inset by `margin` DIPs on every side.
     Inset { child: Box<Node<T>>, margin: i32 },
+    /// `child` at one equal share of its row, whatever weights it holds inside.
+    Even(Box<Node<T>>),
 }
 
 /// The standard heights of a Windows dialog row, in DIPs.
@@ -107,6 +109,10 @@ impl<T> Node<T> {
         }
     }
 
+    pub fn even(child: Node<T>) -> Self {
+        Node::Even(Box::new(child))
+    }
+
     /// What the node asks of a row's main axis (its width).
     fn width(&self) -> Size {
         match self {
@@ -121,6 +127,7 @@ impl<T> Node<T> {
                 s @ Size::Stretch(_) => s,
             },
             Node::Inset { child, margin } => grow(child.width(), *margin),
+            Node::Even(_) => Size::Stretch(1),
         }
     }
 
@@ -134,9 +141,7 @@ impl<T> Node<T> {
             },
             Node::Space(Size::Fixed(v)) => *v,
             Node::Space(Size::Stretch(_)) => 0,
-            Node::Row { children, .. } => {
-                across(children).map(Node::min_height).max().unwrap_or(0)
-            }
+            Node::Row { children, .. } => across(children).map(Node::min_height).max().unwrap_or(0),
             Node::Column { children, gap } => {
                 let n = children.len() as i32;
                 children.iter().map(Node::min_height).sum::<i32>() + gap * (n - 1).max(0)
@@ -146,6 +151,7 @@ impl<T> Node<T> {
                 Size::Stretch(_) => field.min_height(),
             },
             Node::Inset { child, margin } => child.min_height() + 2 * margin,
+            Node::Even(child) => child.min_height(),
         }
     }
 
@@ -158,11 +164,17 @@ impl<T> Node<T> {
             Node::Space(_) => Some(self),
             Node::Row { children, gap } => {
                 let children: Vec<_> = children.into_iter().filter_map(|c| c.prune(keep)).collect();
-                children.iter().any(solid).then_some(Node::Row { children, gap })
+                children
+                    .iter()
+                    .any(solid)
+                    .then_some(Node::Row { children, gap })
             }
             Node::Column { children, gap } => {
                 let children: Vec<_> = children.into_iter().filter_map(|c| c.prune(keep)).collect();
-                children.iter().any(solid).then_some(Node::Column { children, gap })
+                children
+                    .iter()
+                    .any(solid)
+                    .then_some(Node::Column { children, gap })
             }
             Node::Pair {
                 label,
@@ -179,6 +191,7 @@ impl<T> Node<T> {
                 child: Box::new(child),
                 margin,
             }),
+            Node::Even(child) => child.prune(keep).map(Node::even),
         }
     }
 
@@ -191,6 +204,7 @@ impl<T> Node<T> {
             Node::Column { children, gap } => sum(children.iter().map(Node::height), *gap),
             Node::Pair { height, .. } => *height,
             Node::Inset { child, margin } => grow(child.height(), *margin),
+            Node::Even(child) => child.height(),
         }
     }
 }
@@ -318,6 +332,7 @@ fn place<T: Copy>(node: &Node<T>, area: Rect, dpi: u32, out: &mut Vec<(T, Rect)>
             };
             place(field, r, dpi, out);
         }
+        Node::Even(child) => place(child, area, dpi, out),
         Node::Inset { child, margin } => {
             let m = scale(*margin, dpi);
             let r = Rect {
@@ -519,5 +534,24 @@ mod tests {
             Node::inset(col, 5).height(),
             Size::Fixed(ROW * 2 + GAP + 10)
         );
+    }
+
+    #[test]
+    fn even_panes_stay_equal_whatever_they_hold() {
+        let list = |id, w| Node::leaf(id, Size::Stretch(w), Size::Stretch(1));
+        let tree = Node::column(vec![Node::row(vec![list(1, 1), list(2, 2)])]);
+        let plain = Node::column(vec![list(3, 1)]);
+        let row = Node::Row {
+            children: vec![Node::even(tree), Node::even(plain)],
+            gap: 0,
+        };
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 600,
+            h: 100,
+        };
+        let got = layout(&row, area, 96);
+        assert_eq!((got[0].1.x, got[2].1.x, got[2].1.w), (0, 300, 300));
     }
 }
