@@ -20,14 +20,15 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GetClientRect, LoadCursorW,
-    LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos, BM_GETCHECK,
-    BM_SETCHECK, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE,
-    ES_READONLY, HMENU, IDC_ARROW, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_STYLE,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_NOTIFY, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE,
-    WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GetClientRect,
+    GetWindowTextLengthW, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetWindowPos, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HMENU, IDC_ARROW, MINMAXINFO, SWP_NOACTIVATE,
+    SWP_NOZORDER, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY, WM_SETTINGCHANGE, WM_SIZE,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VSCROLL,
 };
 
 use crate::archives::ArchivesScreen;
@@ -901,11 +902,13 @@ impl App {
         // SAFETY: plain edit-control messages; `w` outlives EM_REPLACESEL.
         unsafe {
             let top = SendMessageW(log, EM_GETFIRSTVISIBLELINE, None, None).0;
+            // The real end: an edit box reads 32 bits, and a 64-bit "maximum" there means -1.
+            let end = GetWindowTextLengthW(log);
             SendMessageW(
                 log,
                 EM_SETSEL,
-                Some(WPARAM(usize::MAX >> 1)),
-                Some(LPARAM(isize::MAX)),
+                Some(WPARAM(end as usize)),
+                Some(LPARAM(end as isize)),
             );
             SendMessageW(
                 log,

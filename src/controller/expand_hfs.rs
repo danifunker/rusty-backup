@@ -199,8 +199,11 @@ impl ExpandHfsController {
             .collect()
     }
 
+    /// What was asked for, held to the bounds: clamping the field itself at each key would turn
+    /// the start of a number into the minimum.
     pub fn size_mib(&self) -> u32 {
-        self.size_mib
+        let (min, max) = self.size_bounds();
+        self.size_mib.min(max).max(min)
     }
 
     /// The target size's slider range in MiB: the source's used space up to the block size's
@@ -347,7 +350,7 @@ impl ExpandHfsController {
         let (Some(source), Some(output)) = (self.source.clone(), self.output.clone()) else {
             return;
         };
-        let target_size = self.size_mib as u64 * MIB;
+        let target_size = self.size_mib() as u64 * MIB;
         let block_size = self.block_size;
         let mode = if self.flat_hfv {
             ExpandOutput::FlatHfv
@@ -359,7 +362,7 @@ impl ExpandHfsController {
             format!(
                 "Expanding HFS volume '{}' to {} MiB at {} KiB blocks -> {} ({})",
                 source.volume_name,
-                self.size_mib,
+                self.size_mib(),
                 block_size / 1024,
                 output.display(),
                 if self.flat_hfv {
@@ -441,7 +444,6 @@ impl Controller for ExpandHfsController {
             }
             ExpandHfsAction::SetSizeMib(n) => {
                 self.size_mib = n;
-                self.clamp_size();
             }
             ExpandHfsAction::PickOutput => return self.pick_output(),
             ExpandHfsAction::Picked { purpose, path } => {

@@ -1192,9 +1192,11 @@ fn metadata_window(side: Side, form: &MetadataForm) -> PaneWindow {
                 .collect(),
         });
     }
-    if let Some(err) = &form.error {
-        parts.push(Part::Text(err.clone(), Tone::Error));
-    }
+    // Always there: a view updates a window's parts in place and can't add one (W32-019).
+    parts.push(Part::Text(
+        form.error.clone().unwrap_or_default(),
+        Tone::Error,
+    ));
     let cancel = vec![pane(side, P::CancelMetadata)];
     PaneWindow {
         side: None,
@@ -1317,20 +1319,20 @@ fn budget_window(form: &BudgetForm) -> PaneWindow {
         },
         text(ceiling),
     ];
-    if form.over_capacity() {
-        parts.push(Part::Text(
-            format!(
-                "That is more than the {} available where this image lives.",
-                format_size(plan.capacity.unwrap_or(0))
-            ),
-            Tone::Error,
-        ));
-    }
+    // Always there, and one key: a window rebuilt at a keystroke loses the rest of the number.
+    let over = match form.over_capacity() {
+        true => format!(
+            "That is more than the {} available where this image lives.",
+            format_size(plan.capacity.unwrap_or(0))
+        ),
+        false => String::new(),
+    };
+    parts.push(Part::Text(over, Tone::Error));
     let cancel = budget(BudgetAction::Cancel);
     PaneWindow {
         side: None,
         kind: WindowKind::Budget,
-        key: format!("budget{}", form.over_capacity()),
+        key: "budget".into(),
         title: "SquashFS size budget".into(),
         size: (480, 0),
         parts,

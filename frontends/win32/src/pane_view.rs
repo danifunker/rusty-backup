@@ -19,15 +19,16 @@ use windows::core::{w, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::{
     ImageList_Destroy, HIMAGELIST, HTREEITEM, LIST_VIEW_ITEM_STATE_FLAGS, LVCFMT_RIGHT, LVCF_FMT,
-    LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVHITTESTINFO, LVHT_ONITEMICON, LVHT_ONITEMSTATEICON,
-    LVIF_IMAGE, LVIF_INDENT, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED,
-    LVIS_STATEIMAGEMASK, LVITEMW, LVM_ENSUREVISIBLE, LVM_GETCOUNTPERPAGE, LVM_INSERTCOLUMNW,
-    LVM_REDRAWITEMS, LVM_SETCALLBACKMASK, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE,
-    LVM_SETIMAGELIST, LVM_SETITEMCOUNT, LVM_SETITEMSTATE, LVM_SUBITEMHITTEST, LVN_BEGINDRAG,
-    LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED, LVN_KEYDOWN, LVSICF_NOSCROLL, LVSIL_SMALL,
-    LVS_EX_CHECKBOXES, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA, LVS_REPORT,
-    LVS_SHOWSELALWAYS, NMHDR, NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN, NMTREEVIEWW,
-    NM_CLICK, NM_DBLCLK, NM_RCLICK, NM_SETFOCUS, TVE_EXPAND, TVGN_CARET, TVIF_CHILDREN, TVIF_IMAGE,
+    LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVFI_PARTIAL, LVFI_STRING, LVHITTESTINFO, LVHT_ONITEMICON,
+    LVHT_ONITEMSTATEICON, LVIF_IMAGE, LVIF_INDENT, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED,
+    LVIS_SELECTED, LVIS_STATEIMAGEMASK, LVITEMW, LVM_ENSUREVISIBLE, LVM_GETCOUNTPERPAGE,
+    LVM_INSERTCOLUMNW, LVM_REDRAWITEMS, LVM_SETCALLBACKMASK, LVM_SETCOLUMNWIDTH,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST, LVM_SETITEMCOUNT, LVM_SETITEMSTATE,
+    LVM_SUBITEMHITTEST, LVN_BEGINDRAG, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVN_ITEMCHANGED,
+    LVN_KEYDOWN, LVN_ODFINDITEMW, LVSICF_NOSCROLL, LVSIL_SMALL, LVS_EX_CHECKBOXES,
+    LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA, LVS_REPORT, LVS_SHOWSELALWAYS, NMHDR,
+    NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVFINDITEMW, NMLVKEYDOWN, NMTREEVIEWW, NM_CLICK,
+    NM_DBLCLK, NM_RCLICK, NM_SETFOCUS, TVE_EXPAND, TVGN_CARET, TVIF_CHILDREN, TVIF_IMAGE,
     TVIF_PARAM, TVIF_SELECTEDIMAGE, TVIF_TEXT, TVINSERTSTRUCTW, TVINSERTSTRUCTW_0, TVITEMW,
     TVI_LAST, TVI_ROOT, TVM_DELETEITEM, TVM_ENSUREVISIBLE, TVM_EXPAND, TVM_INSERTITEMW,
     TVM_SELECTITEM, TVM_SETIMAGELIST, TVN_ITEMEXPANDINGW, TVN_SELCHANGEDW, TVSIL_NORMAL,
@@ -35,15 +36,16 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE,
-    VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_MENU, VK_NEXT,
-    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VIRTUAL_KEY, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT,
+    VK_LBUTTON, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetMessageW, GetWindowRect, LoadCursorW, PostMessageW,
-    SendMessageW, SetCursor, TranslateMessage, DLGC_WANTMESSAGE, IDC_SIZEWE, MSG, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN,
+    PostQuitMessage, SendMessageW, SetCursor, TranslateMessage, DLGC_WANTMESSAGE, IDC_SIZEWE, MSG,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETCURSOR, WM_SIZE, WS_EX_CLIENTEDGE, WS_TABSTOP,
 };
 
@@ -72,6 +74,10 @@ pub enum PaneEvent {
         ctrl: bool,
         shift: bool,
     },
+    /// The keyboard focus moved to a row with Ctrl held, marking nothing.
+    Cursor(String),
+    /// A click on no row.
+    Clear,
     /// The row's tick box.
     Mark(String),
     /// The row's +/- icon.
@@ -211,6 +217,40 @@ unsafe extern "system" fn splitter_proc(
     }
 }
 
+/// The left button is down, so a list change comes from the mouse.
+fn button_down() -> bool {
+    // SAFETY: a plain query of the key state.
+    unsafe { GetKeyState(i32::from(VK_LBUTTON.0)) < 0 }
+}
+
+/// The first of `names` from `start`, wrapping round, that begins with `typed` (lower case).
+fn find_prefix(names: &[&str], typed: &str, start: usize) -> Option<usize> {
+    let n = names.len();
+    (0..n)
+        .map(|i| (start + i) % n)
+        .find(|i| names[*i].to_lowercase().starts_with(typed))
+}
+
+/// The next message of a drag holding `hwnd`'s capture; `None` once the drag is over without a
+/// drop. `WM_CAPTURECHANGED` is sent, never queued, so losing the capture is looked for here.
+pub fn drag_message(hwnd: HWND, msg: &mut MSG) -> Option<u32> {
+    // SAFETY: the capture loop of a drag on our own control.
+    unsafe {
+        if !GetMessageW(msg, None, 0, 0).as_bool() {
+            // The quit belongs to the main loop.
+            PostQuitMessage(msg.wParam.0 as i32);
+            return None;
+        }
+        let released = msg.message == WM_MOUSEMOVE && msg.wParam.0 & 1 == 0;
+        if GetCapture() != hwnd || released {
+            let _ = TranslateMessage(msg);
+            DispatchMessageW(msg);
+            return None;
+        }
+    }
+    Some(msg.message)
+}
+
 fn drag_splitter(bar: HWND, tree: HWND, list: HWND, width: &Cell<i32>) {
     // SAFETY: a capture loop on our own control; every other message is dispatched as usual.
     unsafe {
@@ -221,8 +261,8 @@ fn drag_splitter(bar: HWND, tree: HWND, list: HWND, width: &Cell<i32>) {
         let right = rect_of(list).right;
         let _ = SetCapture(bar);
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            match msg.message {
+        while let Some(message) = drag_message(bar, &mut msg) {
+            match message {
                 WM_MOUSEMOVE => {
                     let mut at = POINT::default();
                     let _ = GetCursorPos(&mut at);
@@ -233,7 +273,7 @@ fn drag_splitter(bar: HWND, tree: HWND, list: HWND, width: &Cell<i32>) {
                         SendMessageW(parent, WM_SIZE, None, None);
                     }
                 }
-                WM_LBUTTONUP | WM_CAPTURECHANGED => break,
+                WM_LBUTTONUP => break,
                 WM_KEYDOWN if msg.wParam.0 as u16 == VK_ESCAPE.0 => {
                     width.set(before);
                     SendMessageW(parent, WM_SIZE, None, None);
@@ -651,6 +691,24 @@ impl PaneView {
     }
 
     /// Show the cursor and the marks, inside the sync guard so no click comes back.
+    /// The row a typed letter or two means, or -1: unanswered, the list takes row 0 as found.
+    fn find_typed(&self, nm: &NMLVFINDITEMW) -> isize {
+        if nm.lvfi.flags.0 & (LVFI_STRING.0 | LVFI_PARTIAL.0) == 0 || nm.lvfi.psz.is_null() {
+            return -1;
+        }
+        // SAFETY: with a string search the list hands over a NUL-ended string.
+        let typed = unsafe { nm.lvfi.psz.to_string() };
+        let typed = typed.unwrap_or_default().to_lowercase();
+        let rows = self.rows.borrow();
+        let names: Vec<&str> = rows
+            .iter()
+            .skip(self.skip.get())
+            .map(|r| &*r.name)
+            .collect();
+        find_prefix(&names, &typed, usize::try_from(nm.iStart).unwrap_or(0))
+            .map_or(-1, |i| i as isize)
+    }
+
     fn show_selection(&self, marked: &[bool], cursor: Option<usize>, boxes: bool) {
         let (sel, focus) = (LVIS_SELECTED.0, LVIS_FOCUSED.0);
         self.set_state(usize::MAX, sel | focus, 0);
@@ -662,8 +720,9 @@ impl PaneView {
             }
         }
         if let Some(i) = cursor {
+            // Without boxes a highlight is a mark: the cursor's own row keeps its own.
             let flags = if boxes { sel | focus } else { focus };
-            self.set_state(i, sel | focus, flags);
+            self.set_state(i, flags, flags);
             // SAFETY: a plain list-view message.
             unsafe {
                 SendMessageW(
@@ -807,14 +866,31 @@ impl PaneView {
                 let nm = unsafe { &*(lp.0 as *const NMLISTVIEW) };
                 let now = nm.uNewState & LVIS_SELECTED.0 != 0;
                 let was = nm.uOldState & LVIS_SELECTED.0 != 0;
-                if self.sync.active() || nm.uChanged.0 & LVIF_STATE.0 == 0 || !now || was {
+                if self.sync.active() || nm.uChanged.0 & LVIF_STATE.0 == 0 {
                     return (done, None);
                 }
+                // The list moved its own highlight: the next refresh shows the controller's again.
+                self.shown_marks.replace((Vec::new(), Some(usize::MAX)));
+                let row = usize::try_from(nm.iItem).ok().and_then(|i| self.row_at(i));
                 let m = mods();
                 if m.ctrl || m.shift {
+                    // With the mouse NM_CLICK says it; the arrow keys have only this (W32-014).
+                    let focus = LVIS_FOCUSED.0;
+                    let moved = nm.uNewState & focus != 0 && nm.uOldState & focus == 0;
+                    let row = row.filter(|_| moved && !button_down());
+                    let event = row.map(|row| match m.shift {
+                        true => PaneEvent::Click {
+                            row,
+                            ctrl: false,
+                            shift: true,
+                        },
+                        false => PaneEvent::Cursor(row.node_id),
+                    });
+                    return (done, event);
+                }
+                if !now || was {
                     return (done, None);
                 }
-                let row = usize::try_from(nm.iItem).ok().and_then(|i| self.row_at(i));
                 let event = row.map(|row| PaneEvent::Click {
                     row,
                     ctrl: false,
@@ -846,12 +922,14 @@ impl PaneView {
                 let event = match row {
                     Some(row) if on_box => Some(PaneEvent::Mark(row.node_id)),
                     Some(row) if on_icon && row.expandable => Some(PaneEvent::Toggle(row.node_id)),
-                    Some(row) if m.ctrl || m.shift => Some(PaneEvent::Click {
+                    // A plain click too: on a row already marked the list reports no change.
+                    Some(row) => Some(PaneEvent::Click {
                         row,
                         ctrl: m.ctrl,
                         shift: m.shift,
                     }),
-                    _ => None,
+                    None if hit.iItem < 0 && !m.ctrl && !m.shift => Some(PaneEvent::Clear),
+                    None => None,
                 };
                 (done, event)
             }
@@ -880,6 +958,11 @@ impl PaneView {
                     .and_then(|i| COLUMNS.get(i))
                     .and_then(|c| c.3);
                 (done, sort.map(PaneEvent::Sort))
+            }
+            LVN_ODFINDITEMW => {
+                // SAFETY: LVN_ODFINDITEMW comes with an NMLVFINDITEMW.
+                let nm = unsafe { &*(lp.0 as *const NMLVFINDITEMW) };
+                (Some(LRESULT(self.find_typed(nm))), None)
             }
             LVN_BEGINDRAG => (done, Some(PaneEvent::Drag)),
             NM_SETFOCUS => (None, Some(PaneEvent::Focused)),
@@ -910,5 +993,20 @@ impl PaneView {
             );
         }
         Some(LRESULT((code == TVN_ITEMEXPANDINGW) as isize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_prefix;
+
+    #[test]
+    fn typing_finds_the_next_row_and_wraps_or_finds_none() {
+        let names = ["Alpha", "beta", "Bravo", "gamma"];
+        assert_eq!(find_prefix(&names, "b", 0), Some(1));
+        assert_eq!(find_prefix(&names, "b", 2), Some(2));
+        assert_eq!(find_prefix(&names, "al", 3), Some(0));
+        assert_eq!(find_prefix(&names, "z", 1), None);
+        assert_eq!(find_prefix(&[], "a", 0), None);
     }
 }

@@ -825,3 +825,17 @@ fn a_disk_image_opened_as_a_backup_is_never_its_own_target() {
         "{asked:?}"
     );
 }
+
+#[cfg(feature = "chd")]
+#[test]
+fn a_recent_disk_image_opens_as_the_whole_disk_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("two.img");
+    two_fat_disk(&img);
+    let mut ctl = controller();
+    ctl.apply(RestoreAction::SetMode(RestoreMode::SinglePartition));
+    ctl.apply(RestoreAction::OpenRecent(img));
+    ctl.wait_idle();
+    assert_eq!(ctl.mode(), RestoreMode::FullDisk);
+    assert!(ctl.has_backup());
+}

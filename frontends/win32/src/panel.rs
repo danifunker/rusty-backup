@@ -87,6 +87,20 @@ fn combo_codes(from: HWND, code: u32) -> Vec<u32> {
     })
 }
 
+/// The pick delivered at close-up may have put the list back (a cancelled dialog), so what the
+/// late real notification is checked against is the selection as it stands now.
+fn settle_sent(from: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_GETCURSEL};
+    // SAFETY: a plain combo query; a list destroyed meanwhile answers 0 and is never asked again.
+    let now = unsafe { SendMessageW(from, CB_GETCURSEL, None, None).0 };
+    let key = from.0 as isize;
+    SENT.with(|s| {
+        for held in s.borrow_mut().iter_mut().filter(|(h, _)| *h == key) {
+            held.1 = now;
+        }
+    });
+}
+
 /// Send `hwnd`'s function keys to `hook` first, as GTK forwards a window's keys to its screen.
 pub fn set_keys(hwnd: HWND, hook: KeyHook) {
     KEYS.with(|k| {
@@ -327,8 +341,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         (WM_COMMAND, Some(h)) => {
             let from = HWND(lp.0 as _);
-            for code in combo_codes(from, ((wp.0 >> 16) & 0xffff) as u32) {
-                h.command(from, code);
+            let codes = combo_codes(from, ((wp.0 >> 16) & 0xffff) as u32);
+            for code in &codes {
+                h.command(from, *code);
+            }
+            if codes.len() > 1 {
+                settle_sent(from);
             }
             LRESULT(0)
         }

@@ -591,7 +591,7 @@ impl RestoreScreen {
         };
         match picked {
             Some(i) if i < recent.len() => {
-                self.apply(RestoreAction::OpenDropped(PathBuf::from(&recent[i])))
+                self.apply(RestoreAction::OpenRecent(PathBuf::from(&recent[i])))
             }
             Some(i) if i == entries.len() - 2 => self.apply(RestoreAction::PickResizeImage),
             Some(i) if i == entries.len() - 1 => self.apply(RestoreAction::PickBackupFolder),

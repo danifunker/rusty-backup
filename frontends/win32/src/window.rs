@@ -568,6 +568,8 @@ impl ModelWindow {
                         ui::set_text(*h, t);
                         crate::theme::set_tone(*h, (*tone != Tone::Plain).then_some(*tone));
                     }
+                    // Without actions the pick is the view's until a button sends it (W32-015).
+                    (Built::Choice { .. }, Part::Choice { send: None, .. }) => {}
                     (Built::Choice { radios, note, .. }, Part::Choice { picked, .. }) => {
                         for (i, r) in radios.iter().enumerate() {
                             set_check(*r, i == *picked);

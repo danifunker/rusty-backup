@@ -97,7 +97,9 @@ pub enum DiskWriteAction {
     SetSynthesize(bool),
     SetTableKind(TableKind),
     SetAlignment(WrapAlign),
+    /// Sectors; 0 when the field holds no number, which Write refuses.
     SetCustomAlignment(u64),
+    /// The MBR type; 0 when the field holds none, which Write refuses.
     SetTypeByte(u8),
     SetSize {
         mode: SizeMode,
@@ -366,7 +368,7 @@ impl Controller for DiskWriteController {
             DiskWriteAction::SetSynthesize(on) => self.form.synthesize = on,
             DiskWriteAction::SetTableKind(k) => self.form.table_kind = k,
             DiskWriteAction::SetAlignment(a) => self.form.alignment = a,
-            DiskWriteAction::SetCustomAlignment(n) => self.form.custom_alignment_sectors = n.max(1),
+            DiskWriteAction::SetCustomAlignment(n) => self.form.custom_alignment_sectors = n,
             DiskWriteAction::SetTypeByte(b) => self.form.type_byte = b,
             DiskWriteAction::SetSize { mode, custom_mib } => self.set_size(mode, custom_mib),
             DiskWriteAction::Write => return self.write(),

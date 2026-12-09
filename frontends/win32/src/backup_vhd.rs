@@ -144,7 +144,9 @@ impl VhdWindow {
                 if c.mib != focus {
                     ui::set_text(c.mib, &mib.to_string());
                 }
-                ui::set_enabled(c.mib, custom);
+                // One .vhd per partition keeps the backup's own sizes; these are the whole disk's.
+                ui::set_enabled(c.mode.h, s.whole_disk);
+                ui::set_enabled(c.mib, custom && s.whole_disk);
                 let walk = row.deferred_fs.filter(|_| phase.is_none());
                 ui::set_visible(c.calc, walk.is_some());
                 let note = match (phase, walk) {

@@ -1083,6 +1083,8 @@ impl Handler for OpticalScreen {
             OpticalAction::SetEjectAfter(checked(from))
         } else if from == self.convert {
             *self.convert_asked.borrow_mut() = self.ctrl.borrow().convert_source();
+            // No action reaches the app loop from here, so it is run to hand the image over.
+            crate::app::tick();
             return;
         } else if from == self.start {
             self.start();

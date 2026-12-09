@@ -223,6 +223,34 @@ pub fn set_text(hwnd: HWND, value: &str) {
 }
 
 /// The control's own visible flag: `IsWindowVisible` is false for every child of a hidden parent.
+/// `h` has the keyboard focus: a field being typed in keeps the user's text.
+pub fn focused(h: HWND) -> bool {
+    // SAFETY: a plain focus query.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == h }
+}
+
+pub fn enabled(h: HWND) -> bool {
+    // SAFETY: a plain query of our own control.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(h).as_bool() }
+}
+
+/// `h` is a read-only text box of several lines (the log, a report, a preview).
+pub fn is_report(h: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowLongW, ES_MULTILINE, ES_READONLY, GWL_STYLE,
+    };
+    let mut name = [0u16; 8];
+    // SAFETY: plain queries; the buffer is a local.
+    let (n, style) = unsafe {
+        (
+            GetClassNameW(h, &mut name) as usize,
+            GetWindowLongW(h, GWL_STYLE),
+        )
+    };
+    let both = ES_MULTILINE | ES_READONLY;
+    String::from_utf16_lossy(&name[..n]) == "Edit" && style & both == both
+}
+
 pub fn shown(hwnd: HWND) -> bool {
     // SAFETY: a plain read of the window's style.
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;

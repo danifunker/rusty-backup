@@ -127,6 +127,9 @@ fn main() {
             if msg.message == WM_KEYDOWN && (0x70..=0x87).contains(&vk) && panel::key(root, vk) {
                 continue;
             }
+            if msg.message == WM_KEYDOWN && report_key(root, msg.hwnd, vk) {
+                continue;
+            }
             if app::window().is_some()
                 && !root.is_invalid()
                 && IsDialogMessageW(root, &msg).as_bool()
@@ -139,6 +142,35 @@ fn main() {
         ui::free_fonts();
         CoUninitialize();
     }
+}
+
+/// Tab and Esc in a read-only text box: the box keeps Tab to itself, and on Esc it closes its
+/// parent, which for the log is the whole app (W32-020).
+#[cfg(windows)]
+fn report_key(
+    root: windows::Win32::Foundation::HWND,
+    from: windows::Win32::Foundation::HWND,
+    vk: u16,
+) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, SetFocus, VK_ESCAPE, VK_SHIFT, VK_TAB,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetNextDlgTabItem;
+
+    if (vk != VK_TAB.0 && vk != VK_ESCAPE.0) || !ui::is_report(from) {
+        return false;
+    }
+    if vk == VK_ESCAPE.0 {
+        return app::window() == Some(root);
+    }
+    // SAFETY: plain focus calls between our own controls.
+    unsafe {
+        let back = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
+        if let Ok(next) = GetNextDlgTabItem(root, Some(from), back) {
+            let _ = SetFocus(Some(next));
+        }
+    }
+    true
 }
 
 #[cfg(not(windows))]

@@ -1284,7 +1284,8 @@ impl Controller for ResizeImageController {
                     purpose::IN_PLACE if self.can_start() => self.start(),
                     purpose::IN_PLACE => {}
                     purpose::REPAIR => {
-                        if let Some(i) = self.pending_repair.take() {
+                        // Work may have started while the question was up (W32-013).
+                        if let Some(i) = self.pending_repair.take().filter(|_| !self.busy()) {
                             self.repair(i);
                         }
                     }

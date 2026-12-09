@@ -878,6 +878,9 @@ impl BrowseView {
                     self.apply(pane(action));
                 }
             }
+            PaneEvent::Cursor(id) => self.apply(pane(P::CursorTo(id))),
+            // Marks here are tick boxes, which a click beside the rows leaves alone.
+            PaneEvent::Clear => self.refresh(),
             PaneEvent::Mark(id) => self.apply(pane(P::Mark(id))),
             PaneEvent::Toggle(id) => self.apply(pane(P::ToggleExpand(id))),
             PaneEvent::Activate(row) => {

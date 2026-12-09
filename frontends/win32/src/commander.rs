@@ -25,18 +25,18 @@ use windows::Win32::Graphics::Gdi::PtInRect;
 use windows::Win32::UI::Controls::{BCN_DROPDOWN, BS_SPLITBUTTON, NMHDR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetAncestor, GetCursorPos, GetMessageW, GetWindowRect, KillTimer,
-    LoadCursorW, PostMessageW, SendMessageW, SetCursor, SetTimer, TranslateMessage, BM_GETCHECK,
-    BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, ES_PASSWORD, GA_ROOT, IDC_ARROW, IDC_NO, MSG,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
+    DispatchMessageW, GetAncestor, GetCursorPos, GetWindowRect, KillTimer, LoadCursorW,
+    PostMessageW, SendMessageW, SetCursor, SetTimer, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
+    BN_CLICKED, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT,
+    CB_SETCURSEL, ES_AUTOHSCROLL, ES_PASSWORD, GA_ROOT, IDC_ARROW, IDC_NO, MSG, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_CLIENTEDGE, WS_TABSTOP,
+    WS_VSCROLL,
 };
 
 use crate::effects::{EffectHost, Reply, ReplyFn};
 use crate::layout::{self, Node, Size};
 use crate::menu::{track, MenuItem};
-use crate::pane_view::{key_of, mods, PaneEvent, PaneShown, PaneView, DEFERRED};
+use crate::pane_view::{drag_message, key_of, mods, PaneEvent, PaneShown, PaneView, DEFERRED};
 use crate::panel::{self, Handler};
 use crate::sync::SyncGuard;
 use crate::ui;
@@ -878,8 +878,10 @@ impl CommanderScreen {
                 Reply::Confirmed { purpose, yes } => A::Confirmed { purpose, yes },
                 Reply::Answered { purpose, text } => A::Answered { purpose, text },
                 Reply::Chose { purpose, choice } => A::Chose { purpose, choice },
+                // It may arrive after the action that led to it, so the close runs from here.
                 Reply::CloseScreen => {
                     screen.closed.set(true);
+                    screen.after(Vec::new());
                     return;
                 }
             };
@@ -1110,6 +1112,11 @@ impl CommanderScreen {
                     self.apply(pane(action));
                 }
             }
+            PaneEvent::Cursor(id) => self.apply(pane(P::CursorTo(id))),
+            PaneEvent::Clear => {
+                self.apply(A::Focus(side));
+                self.apply(pane(P::ClearSelection));
+            }
             PaneEvent::Mark(id) => self.apply(pane(P::Mark(id))),
             PaneEvent::Toggle(id) => self.apply(pane(P::ToggleExpand(id))),
             PaneEvent::Activate(row) => {
@@ -1175,23 +1182,20 @@ impl CommanderScreen {
             let arrow = LoadCursorW(None, IDC_ARROW).ok();
             let no = LoadCursorW(None, IDC_NO).ok();
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                match msg.message {
+            let mut dropped = false;
+            while let Some(message) = drag_message(from, &mut msg) {
+                match message {
                     WM_MOUSEMOVE => {
                         let mut at = POINT::default();
                         let _ = GetCursorPos(&mut at);
                         over = can && PtInRect(&rect_of(target), at).as_bool();
                         SetCursor(if over { arrow } else { no });
                     }
-                    WM_LBUTTONUP => break,
-                    WM_KEYDOWN if msg.wParam.0 as u16 == VK_ESCAPE.0 => {
-                        over = false;
+                    WM_LBUTTONUP => {
+                        dropped = true;
                         break;
                     }
-                    WM_CAPTURECHANGED => {
-                        over = false;
-                        break;
-                    }
+                    WM_KEYDOWN if msg.wParam.0 as u16 == VK_ESCAPE.0 => break,
                     _ => {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
@@ -1199,6 +1203,7 @@ impl CommanderScreen {
                 }
             }
             let _ = ReleaseCapture();
+            over &= dropped;
         }
         if over {
             self.apply(A::Copy(side));
