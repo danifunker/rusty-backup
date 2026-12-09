@@ -89,6 +89,9 @@ struct Inner {
 }
 
 /// Posted to the effects window: open the questions that waited for a message of their own.
+/// Quit was chosen in a question about edits; the main window still asks about a running job.
+pub const WM_APP_QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
+
 const WM_APP_QUESTION: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 
 thread_local! {
@@ -269,9 +272,10 @@ impl EffectHost {
             }
             Effect::CopyToClipboard(text) => copy_text(owner, &ui::plain(&text)),
             Effect::CloseScreen => reply(Reply::CloseScreen),
+            // Posted: a job elsewhere still has its say before the window goes.
             Effect::Quit => {
-                // SAFETY: the owner is the main window; destroying it ends the message loop.
-                let _ = unsafe { DestroyWindow(owner) };
+                // SAFETY: posting to the main window, which owns this host.
+                let _ = unsafe { PostMessageW(Some(owner), WM_APP_QUIT, WPARAM(0), LPARAM(0)) };
             }
         }
     }
@@ -316,6 +320,23 @@ impl EffectHost {
             }
             out
         }
+    }
+
+    /// Ask with `buttons`, as the queue's own dialogs do: an effect raised meanwhile waits for it.
+    pub fn ask(&self, title: &str, message: &str, buttons: &[String]) -> Option<usize> {
+        self.modal(|owner| task_dialog(owner, title, message, buttons, false, true))
+    }
+
+    /// Run a dialog outside the queue, then carry out what queued up behind it.
+    fn modal<R>(&self, run: impl FnOnce(HWND) -> R) -> R {
+        let was = self.inner.busy.replace(true);
+        let out = run(self.inner.owner);
+        self.inner.busy.set(was);
+        let waiting = !self.inner.queue.borrow().is_empty();
+        if !was && waiting && !self.inner.posted.replace(true) {
+            post_later(&self.inner);
+        }
+        out
     }
 
     /// Put `text` on the clipboard.

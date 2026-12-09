@@ -13,10 +13,11 @@ mod update;
 
 pub use shell::{
     about, app_version, busy_elsewhere, busy_elsewhere_notice, elevation_button_hover,
-    elevation_button_label, elevation_confirm, elevation_gate, host_known_older_than,
-    install_appimage_entry, no_devices_hint, physical_devices_available, picker_start_folder,
-    progress_text, running_elevated, unelevated_device_note, AppTab, DiskDevice, DropRoute,
-    DropTargets, ElevationGate, ShareStep, MENU_SHORTCUTS, PHYSICAL_DEVICES_DISABLED,
+    elevation_button_label, elevation_confirm, elevation_gate, exit_waits_for,
+    host_known_older_than, install_appimage_entry, no_devices_hint, physical_devices_available,
+    picker_start_folder, progress_text, quit_running_message, running_elevated,
+    unelevated_device_note, AppTab, DiskDevice, DropRoute, DropTargets, ElevationGate, ShareStep,
+    MENU_SHORTCUTS, PHYSICAL_DEVICES_DISABLED,
 };
 #[cfg(any(feature = "gui", feature = "tui-update"))]
 pub use update::{InstallState, UpdateBar, UpdateButton, UpdateInfo};
@@ -92,6 +93,8 @@ pub struct AppController {
     pub log: LogStore,
     log_auto_scroll: bool,
     jobs: JobRegistry,
+    /// What the shell's screens have under way that an exit would cut off, as a sentence.
+    exit_blocker: Option<String>,
     notify: Arc<dyn Notify>,
     #[cfg(any(feature = "gui", feature = "tui-update", feature = "tui"))]
     config: RecentHandle,
@@ -107,6 +110,7 @@ impl AppController {
             log: LogStore::default(),
             log_auto_scroll: true,
             jobs: JobRegistry::new(),
+            exit_blocker: None,
             notify,
             #[cfg(any(feature = "gui", feature = "tui-update", feature = "tui"))]
             config: RecentHandle::new(Box::new(UserConfig)),
@@ -122,6 +126,7 @@ impl AppController {
             log: LogStore::default(),
             log_auto_scroll: true,
             jobs: JobRegistry::new(),
+            exit_blocker: None,
             notify: Arc::new(NoNotify),
             #[cfg(any(feature = "gui", feature = "tui-update", feature = "tui"))]
             config: RecentHandle::new(Box::<MemoryConfig>::default()),
@@ -138,12 +143,21 @@ impl AppController {
     /// True (and says why) while a job runs: killing the process mid-write corrupts the disk.
     fn refuse_exit(&mut self) -> bool {
         let running = self.jobs.running();
-        let Some(first) = running.first() else {
-            return false;
+        let why = match running.first() {
+            Some(first) => exit_waits_for(first),
+            None => match &self.exit_blocker {
+                Some(why) => why.clone(),
+                None => return false,
+            },
         };
-        self.log
-            .error(format!("Wait for \"{first}\" to finish before restarting."));
+        self.log.error(why);
         true
+    }
+
+    /// What a restart or an elevated relaunch would cut off now (CTK-003): the screens' jobs run
+    /// on registries of their own, so the shell says.
+    pub fn set_exit_blocker(&mut self, why: Option<String>) {
+        self.exit_blocker = why;
     }
 
     pub fn jobs(&self) -> &JobRegistry {

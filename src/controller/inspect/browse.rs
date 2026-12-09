@@ -95,6 +95,10 @@ impl InspectController {
     }
 
     pub(super) fn browse_partition(&mut self, index: usize) {
+        if let Some(why) = self.disk_changing() {
+            self.error(why);
+            return;
+        }
         let Some(part) = self.listed().find(|p| p.index == index).cloned() else {
             return;
         };

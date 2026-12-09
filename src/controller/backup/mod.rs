@@ -778,6 +778,8 @@ impl Controller for BackupController {
             BackupAction::SelectDevice { .. }
                 | BackupAction::OpenImage { .. }
                 | BackupAction::CloseSource
+                | BackupAction::RemotePick { .. }
+                | BackupAction::RemoteClear
         ) || matches!(&action, BackupAction::Picked { purpose, .. } if *purpose == purpose::SOURCE_IMAGE);
         if replaces && self.run.running() {
             self.warn("Wait for the backup to finish before changing the source.");

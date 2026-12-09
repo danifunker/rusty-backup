@@ -355,6 +355,20 @@ impl BrowseView {
         self.active.get() && self.ctrl.borrow().has_unsaved_edits()
     }
 
+    /// The open volume is being written (an apply, a tool, an Edit Mode save).
+    pub fn writing(&self) -> bool {
+        self.active.get() && self.ctrl.borrow().writing()
+    }
+
+    /// Closing the window now would cut off a write or lose edits, so `hold_quit` asks.
+    pub fn quit_needs_asking(&self) -> bool {
+        self.active.get() && self.ctrl.borrow().quit_needs_asking()
+    }
+
+    pub fn hold_quit(&self) {
+        self.apply(A::RequestQuit);
+    }
+
     /// Open the partition the Inspect controller chose, with its edit flow and label prefix.
     pub fn open_request(&self, req: BrowseOpen) {
         self.close();

@@ -383,8 +383,10 @@ impl BackupScreen {
         self.recent_files.borrow_mut().clear();
     }
 
+    /// Running, or started and waiting for the minimum sizes: the disk is spoken for either way.
     pub fn is_running(&self) -> bool {
-        self.ctrl.borrow().is_running()
+        let c = self.ctrl.borrow();
+        c.is_running() || c.start_pending()
     }
 
     pub fn apply(&self, action: BackupAction) {

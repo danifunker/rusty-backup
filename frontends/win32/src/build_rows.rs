@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use rusty_backup::controller::build_disk::{
     cpm_presets, format_size, geometries, hints, ids, parse_size_field, BuildDiskAction,
-    BuildDiskController, FormatTarget, FsChoice, FsKind, FsOption, MacDriver, OptionEdit, RowContent,
-    TableKind, AFFS_VARIANTS, NTFS_VERSIONS, SECTOR_SIZES,
+    BuildDiskController, FormatTarget, FsChoice, FsKind, FsOption, MacDriver, OptionEdit,
+    RowContent, TableKind, AFFS_VARIANTS, NTFS_VERSIONS, SECTOR_SIZES,
 };
 use rusty_backup::controller::partition_edit::{type_choices, type_note, BuildAction};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -478,8 +478,14 @@ impl RowsStep {
         col
     }
 
-    /// "Pick...": a type from the catalog, stamped into the row's field.
-    fn pick_type(&self, kind: TableKind, row: usize, from: HWND) -> Option<BuildDiskAction> {
+    /// The row whose "Pick..." `from` is.
+    pub fn pick_row(&self, from: HWND) -> Option<usize> {
+        self.rows.borrow().iter().position(|r| r.pick == from)
+    }
+
+    /// "Pick...": a type from the catalog, stamped into the row's field. The menu pumps messages,
+    /// so the caller holds no borrow (W32-007).
+    pub fn pick_type(&self, kind: TableKind, row: usize, from: HWND) -> Option<BuildDiskAction> {
         let picks = type_choices(kind);
         let entries: Vec<(String, bool)> = picks
             .iter()
@@ -559,7 +565,6 @@ impl RowsStep {
                 row: i,
                 on: checked(from),
             }),
-            BN_CLICKED if from == r.pick => self.pick_type(ctrl.table_view().kind, i, from),
             BN_CLICKED if from == r.image => table(BuildAction::PickRowSource(i)),
             BN_CLICKED if from == r.folder => Some(BuildDiskAction::PickRowFolder(i)),
             BN_CLICKED if from == r.clear && ctrl.row_content(i) == RowContent::Format => {

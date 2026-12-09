@@ -1054,7 +1054,11 @@ impl InspectController {
 
     /// The label of a running job other tabs must wait for, if any.
     pub fn running_job(&self) -> Option<&'static str> {
-        self.export.running().or_else(|| self.tools.running())
+        let remote = self.remote_backup_running();
+        self.export
+            .running()
+            .or_else(|| remote.then_some("Inspect: Back Up Image"))
+            .or_else(|| self.tools.running())
     }
 
     /// Block until the open and its probes end; for a headless shell's worker, never a UI thread.

@@ -674,3 +674,55 @@ fn an_icon_disk_converts_between_releases_only_when_asked() {
     let (_d, _i, plain) = opened_fat();
     assert!(!plain.icon_disk_convertible());
 }
+
+#[test]
+fn a_disk_held_by_a_resize_window_is_neither_browsed_nor_written() {
+    let (_dir, mut ctl) = opened_two_fat();
+    assert!(ctl.begin_resize().is_some());
+    ctl.hold_disk();
+    ctl.take_requests();
+    let index = ctl.partitions()[0].index;
+    ctl.apply(InspectAction::Browse(index));
+    assert_eq!(browse_offset(ctl.take_requests()), None);
+    let log = ctl.take_log();
+    assert!(
+        log.iter().any(|(_, m)| m.contains("resize window")),
+        "{log:?}"
+    );
+    assert!(ctl.begin_resize().is_none());
+    assert!(ctl.resize_image_source().is_err());
+    ctl.release_disks();
+    ctl.apply(InspectAction::Browse(index));
+    assert!(browse_offset(ctl.take_requests()).is_some());
+}
+
+#[test]
+fn the_table_editor_closes_with_the_table_it_shows() {
+    let (_dir, mut ctl) = opened_two_fat();
+    ctl.apply(InspectAction::EditTable);
+    assert!(ctl.editor_open());
+    let (_other, img, _) = opened_fat();
+    ctl.apply(InspectAction::Load(InspectSource::Image {
+        path: img,
+        temp: None,
+    }));
+    assert!(!ctl.editor_open(), "another disk's rows must not stay up");
+}
+
+#[test]
+fn applied_table_edits_are_not_offered_again() {
+    let (_dir, mut ctl) = opened_two_fat();
+    ctl.apply(InspectAction::EditTable);
+    ctl.apply(InspectAction::Table(
+        crate::controller::partition_edit::TableEditAction::Delete(0),
+    ));
+    let asked = ctl.apply(InspectAction::ApplyTableEdits);
+    let [Effect::Confirm(c)] = &asked[..] else {
+        panic!("{asked:?}");
+    };
+    let purpose = c.purpose;
+    ctl.apply(InspectAction::Confirmed { purpose, yes: true });
+    settle(&mut ctl);
+    assert!(!ctl.editor_open());
+    assert!(ctl.apply(InspectAction::ApplyTableEdits).is_empty());
+}

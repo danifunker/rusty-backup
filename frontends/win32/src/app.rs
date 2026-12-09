@@ -5,8 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rusty_backup::controller::app::{
-    about, app_version, elevation_button_hover, elevation_button_label, elevation_confirm,
-    elevation_gate, ids, AppAction, AppController, AppTab, ElevationGate, UpdateButton,
+    about, app_version, busy_elsewhere, busy_elsewhere_notice, elevation_button_hover,
+    elevation_button_label, elevation_confirm, elevation_gate, exit_waits_for, ids,
+    quit_running_message, AppAction, AppController, AppTab, ElevationGate, Notify, UpdateButton,
 };
 use rusty_backup::controller::log::{capture, LogLevel};
 use rusty_backup::controller::{Controller, Effect};
@@ -93,6 +94,8 @@ pub struct App {
     optical: Rc<OpticalScreen>,
     archives: Rc<ArchivesScreen>,
     convert: Rc<ConvertScreen>,
+    /// A wake that came while the controller was in use; `apply` repeats it.
+    missed: Cell<bool>,
     settings: RefCell<Option<Rc<SettingsWindow>>>,
     /// The Optical tab's disc browser, in its page's place while open.
     disc_page: HWND,
@@ -445,6 +448,7 @@ impl App {
             archives,
             convert,
             settings: RefCell::default(),
+            missed: Cell::new(false),
             disc_page,
             playing: Cell::new(false),
             commander: RefCell::default(),
@@ -463,14 +467,81 @@ impl App {
     }
 
     fn apply(&self, action: AppAction) {
-        let effects = self.ctrl.borrow_mut().apply(action);
+        let blocker = self.exit_blocker();
+        let effects = {
+            let mut c = self.ctrl.borrow_mut();
+            c.set_exit_blocker(blocker);
+            c.apply(action)
+        };
+        if self.missed.replace(false) {
+            self.wake.wake();
+        }
         self.after(effects);
     }
 
     fn tick(&self) {
         self.wake.ticked();
-        let effects = self.ctrl.borrow_mut().tick();
+        // The elevation prompt can pump messages while the action that raised it is in hand.
+        let Ok(mut c) = self.ctrl.try_borrow_mut() else {
+            self.missed.set(true);
+            return;
+        };
+        let effects = c.tick();
+        drop(c);
         self.after(effects);
+    }
+
+    /// Each tab's disk job, by name.
+    fn running(&self) -> [(AppTab, Option<&'static str>); 6] {
+        let named = |on: bool, name| on.then_some(name);
+        [
+            (AppTab::Inspect, self.inspect.running_job()),
+            (AppTab::Backup, named(self.backup.is_running(), "Backup")),
+            (AppTab::Restore, named(self.restore.is_running(), "Restore")),
+            (AppTab::Build, named(self.build.is_running(), "Build Disk")),
+            (AppTab::Optical, named(self.optical.is_running(), "Optical")),
+            (AppTab::Convert, named(self.convert.is_running(), "Convert")),
+        ]
+    }
+
+    fn running_job(&self) -> Option<&'static str> {
+        self.running().into_iter().find_map(|(_, job)| job)
+    }
+
+    /// What a restart or an elevated relaunch would cut off or lose now.
+    fn exit_blocker(&self) -> Option<String> {
+        if let Some(job) = self.running_job() {
+            return Some(exit_waits_for(job));
+        }
+        self.inspect.quit_needs_asking().then(|| {
+            "Apply or discard the edits in Inspect's browse view before restarting.".to_string()
+        })
+    }
+
+    /// The window was asked to close: edits and writes in a browser are its controller's question.
+    fn close_asked(&self) {
+        let commander = self.commander.borrow().as_ref().map(|(c, _)| c.clone());
+        if let Some(c) = commander.filter(|c| c.quit_needs_asking()) {
+            c.hold_quit();
+        } else if self.inspect.quit_needs_asking() {
+            self.inspect.hold_quit();
+        } else {
+            self.quit();
+        }
+    }
+
+    /// Close the window, asking first when that would stop a disk job part way (W32-001).
+    fn quit(&self) {
+        if let Some(job) = self.running_job() {
+            let buttons = ["Keep Running".to_string(), "Quit Anyway".to_string()];
+            let message = quit_running_message(job);
+            let title = "A job is still running";
+            if self.host.ask(title, &message, &buttons) != Some(1) {
+                return;
+            }
+        }
+        // SAFETY: closing our own window, which ends the message loop.
+        let _ = unsafe { DestroyWindow(self.window) };
     }
 
     fn after(&self, effects: Vec<Effect>) {
@@ -554,29 +625,14 @@ impl App {
 
     /// One disk job at a time: each tab hears who else runs.
     fn lock_tabs(&self) {
-        let running = [
-            ("Inspect", self.inspect.running_job()),
-            ("Backup", self.backup.is_running().then_some("Backup")),
-            ("Restore", self.restore.is_running().then_some("Restore")),
-            (
-                "Build Disk",
-                self.build.is_running().then_some("Build Disk"),
-            ),
-            ("Optical", self.optical.is_running().then_some("Optical")),
-            ("Convert", self.convert.is_running().then_some("Convert")),
-        ];
-        let elsewhere = |me: &str| {
-            running
-                .iter()
-                .find(|(t, r)| *t != me && r.is_some())
-                .and_then(|(_, r)| *r)
-        };
-        self.backup.set_busy(elsewhere("Backup"));
-        self.restore.set_busy(elsewhere("Restore"));
-        self.build.set_busy(elsewhere("Build Disk"));
-        self.optical.set_busy(elsewhere("Optical"));
-        self.convert.set_busy(elsewhere("Convert"));
-        self.archives.set_busy(elsewhere("Archives"));
+        let running = self.running();
+        let elsewhere = |tab| busy_elsewhere(tab, &running);
+        self.backup.set_busy(elsewhere(AppTab::Backup));
+        self.restore.set_busy(elsewhere(AppTab::Restore));
+        self.build.set_busy(elsewhere(AppTab::Build));
+        self.optical.set_busy(elsewhere(AppTab::Optical));
+        self.convert.set_busy(elsewhere(AppTab::Convert));
+        self.archives.set_busy(elsewhere(AppTab::Archives));
     }
 
     /// Restore and Inspect share a backup folder: the tab on screen publishes or adopts it.
@@ -627,6 +683,11 @@ impl App {
     /// Open Commander over the whole window; the app's own controls hide until it closes.
     fn open_commander(&self) {
         if self.commander.borrow().is_some() {
+            return;
+        }
+        // Commander could edit the disk a job reads or writes (GUB-003).
+        if let Some(job) = self.running_job() {
+            append_log(vec![(LogLevel::Warning, busy_elsewhere_notice(job))]);
             return;
         }
         let mut covered: Vec<(HWND, bool)> = self
@@ -1152,15 +1213,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             info.ptMinTrackSize.x = layout::scale(700, dpi);
             info.ptMinTrackSize.y = layout::scale(460, dpi);
         }
-        WM_CLOSE => {
-            let commander = app.commander.borrow().as_ref().map(|(c, _)| c.clone());
-            if let Some(c) = commander.filter(|c| c.has_staged_edits()) {
-                c.hold_quit();
-                return LRESULT(0);
-            }
-            // SAFETY: closing our own window.
-            let _ = unsafe { DestroyWindow(hwnd) };
-        }
+        WM_CLOSE => app.close_asked(),
+        crate::effects::WM_APP_QUIT => app.quit(),
         WM_DROPFILES => {
             let drop = windows::Win32::UI::Shell::HDROP(wp.0 as _);
             let mut paths = Vec::new();

@@ -771,9 +771,9 @@ impl CommanderScreen {
         screen
     }
 
-    /// Staged edits would be lost if the window closed now.
-    pub fn has_staged_edits(&self) -> bool {
-        self.ctrl.borrow().has_staged_edits()
+    /// Closing the window now would cut off a write or lose edits, so `hold_quit` asks.
+    pub fn quit_needs_asking(&self) -> bool {
+        self.ctrl.borrow().quit_needs_asking()
     }
 
     /// Files dropped from Explorer at screen point `at`, for the pane under it; a drop between
@@ -846,7 +846,7 @@ impl CommanderScreen {
         })
     }
 
-    /// The window is closing with edits staged: ask the controller, which may quit after.
+    /// The window is closing over a write or edits: ask the controller, which may quit after.
     pub fn hold_quit(&self) {
         self.apply(A::RequestQuit);
     }

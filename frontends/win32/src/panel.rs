@@ -20,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect,
     RegisterClassW, SetWindowLongPtrW, SetWindowPos, CW_USEDEFAULT, GWLP_USERDATA, HMENU,
     SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NOTIFY, WM_SIZE,
-    WM_VSCROLL, WNDCLASSW, WS_CAPTION,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WM_VSCROLL, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::layout::{self, Rect};
@@ -232,15 +232,10 @@ pub fn client(hwnd: HWND) -> (Rect, u32) {
 
 /// Lay `tree`'s showing controls out in `area`; when they need more height than it has, in a
 /// taller area moved up by the panel's scroll position, with the vertical scroll bar shown.
-pub fn place(
-    hwnd: HWND,
-    tree: layout::Node<HWND>,
-    area: Rect,
-    dpi: u32,
-) -> Vec<(HWND, Rect)> {
+pub fn place(hwnd: HWND, tree: layout::Node<HWND>, area: Rect, dpi: u32) -> Vec<(HWND, Rect)> {
     use windows::Win32::UI::Controls::{SetScrollInfo, ShowScrollBar};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetScrollPos, SCROLLINFO, SB_VERT, SIF_PAGE, SIF_RANGE,
+        GetScrollPos, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_RANGE,
     };
     // Hidden controls (another step's, a closed section's) take no room, on screen or in the measure.
     let Some(tree) = tree.prune(&|h| crate::ui::shown(*h)) else {
@@ -280,8 +275,8 @@ pub fn place(
 fn scroll(hwnd: HWND, code: Option<u32>, wheel: i32) -> bool {
     use windows::Win32::UI::Controls::SetScrollInfo;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetScrollInfo, SCROLLINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN,
-        SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SIF_ALL, SIF_POS,
+        GetScrollInfo, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION,
+        SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_ALL, SIF_POS,
     };
     let mut si = SCROLLINFO {
         cbSize: std::mem::size_of::<SCROLLINFO>() as u32,

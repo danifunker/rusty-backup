@@ -88,8 +88,12 @@ impl RestoreController {
         if let Some(image) = self.src.image_path() {
             return image.display().to_string();
         }
+        // The path the user picked: an image or `.cbk` is loaded from a temporary folder.
+        let picked = self.src.folder.clone();
         match (
-            self.loaded().map(|l| l.folder.display().to_string()),
+            picked
+                .or_else(|| self.loaded().map(|l| l.folder.clone()))
+                .map(|f| f.display().to_string()),
             self.src.source_partition,
         ) {
             (Some(folder), Some(p)) if self.mode != RestoreMode::FullDisk => {
