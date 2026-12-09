@@ -40,9 +40,12 @@
 //!   extent holds (after the 16-byte header, running on into its following
 //!   blocks) and `bound` the blocks it spans beyond the first. A file's length
 //!   is the sum of its extents' `size`.
-//! - A directory's data starts `{u16 parent_xtnt, u16 dir_index}` (plus a u16
-//!   when `dir_index`'s top bit is set), then 48-byte entries. A deleted entry
-//!   keeps its name and extents with the `0x40` status bit clear.
+//! - A directory's data starts `{u16 parent_xtnt, u16 dir_index}`, then 48-byte
+//!   entries. When the parent's first extent is past block 65535 the header is
+//!   six bytes, `{u16 low, u16 dir_index | 0x8000, u16 high}`, the parent being
+//!   `low | high << 16` (checked against all 3409 folders of a 336 MB ICON
+//!   fileserver disk). A deleted entry keeps its name and extents with the
+//!   `0x40` status bit clear.
 //! - Text files end lines with RS (`0x1E`); [`rs_to_lf`] and [`lf_to_rs`] convert.
 //!
 //! Writing follows what QNX 4.10.01 itself does, learned by diffing disks it wrote
@@ -53,7 +56,7 @@
 //!   `dir_index` of the directory whose first extent is `parent_xtnt` (the root's
 //!   says block 1, slot 1), which is where its date and extent counts live.
 //! - `mkdir` allocates one block holding the header and ten empty slots
-//!   (`size` 484). A directory's entries are one stream across its extents, so a
+//!   (`size` 484, or 486 with the long header). A directory's entries are one stream across its extents, so a
 //!   48-byte slot may straddle two; a new slot reuses the first one not in use,
 //!   else the stream grows by 48, a new one-block extent taking the overflow.
 //! - New files: status `0x50`, owner attributes `0x17` (`rwa-m`), group and other
@@ -1197,18 +1200,23 @@ impl<D: Read + Seek> Volume<D> {
             .collect())
     }
 
-    /// The entry describing directory `dir`, from the `{parent_xtnt, dir_index}` header.
+    /// The entry describing directory `dir`, from its `{parent_xtnt, dir_index}` header, short or long.
     fn self_loc(&mut self, dir: u32) -> Result<EntryLoc> {
-        let mut h = [0u8; 4];
-        self.read_stream(dir, 0, &mut h)?;
+        let mut h = [0u8; 6];
+        self.read_stream(dir, 0, &mut h[..4])?;
         let index = u16::from_le_bytes([h[2], h[3]]);
+        let low = u32::from(u16::from_le_bytes([h[0], h[1]]));
         if index & 0x8000 != 0 {
-            return Err(Error::Unsupported(
-                "qnx2: extended directory headers are not supported for editing".into(),
-            ));
+            // A parent past block 65535: {low16, index | 0x8000, high16}, as QNX writes it.
+            self.read_stream(dir, 0, &mut h)?;
+            let high = u32::from(u16::from_le_bytes([h[4], h[5]]));
+            return Ok(EntryLoc {
+                dir: low | high << 16,
+                slot: (index & 0x7FFF) as usize,
+            });
         }
         Ok(EntryLoc {
-            dir: u32::from(u16::from_le_bytes([h[0], h[1]])),
+            dir: low,
             slot: index as usize,
         })
     }
@@ -1609,15 +1617,22 @@ impl<D: Read + Write + Seek> Volume<D> {
         if self.name_taken(dir, name)? {
             return Err(Error::AlreadyExists(name.to_string()));
         }
-        let parent_xtnt = u16::try_from(dir)
-            .map_err(|_| Error::Unsupported("qnx2: parent directory past block 65535".into()))?;
         let slot = self.free_slot(dir)?;
-        let nb = self.allocate(ENTRY as u64 * 10 + 4)?[0].0;
+        // A parent past block 65535 takes the long header {low16, slot | 0x8000, high16}.
+        let long = dir > 0xFFFF;
+        let hl: u32 = if long { 6 } else { 4 };
+        if slot > 0x7FFF {
+            return Err(Error::Unsupported("qnx2: directory slot past 32767".into()));
+        }
+        let nb = self.allocate(ENTRY as u64 * 10 + hl as u64)?[0].0;
         // A new directory is one block: the header and ten empty slots, as `mkdir` writes it.
-        self.write_header(nb, [0, 0, 4 + 10 * ENTRY as u32, 0])?;
+        self.write_header(nb, [0, 0, hl + 10 * ENTRY as u32, 0])?;
         let mut body = vec![0u8; (BLOCK - XTNT_HDR) as usize];
-        body[0..2].copy_from_slice(&parent_xtnt.to_le_bytes());
-        body[2..4].copy_from_slice(&(slot as u16).to_le_bytes());
+        body[0..2].copy_from_slice(&((dir & 0xFFFF) as u16).to_le_bytes());
+        body[2..4].copy_from_slice(&(slot as u16 | if long { 0x8000 } else { 0 }).to_le_bytes());
+        if long {
+            body[4..6].copy_from_slice(&((dir >> 16) as u16).to_le_bytes());
+        }
         self.write_block_bytes(nb, XTNT_HDR, &body)?;
         let bits = Self::bits_of(opts, true);
         let date = self.date_of(opts);

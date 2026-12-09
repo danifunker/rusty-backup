@@ -3,6 +3,16 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.4.4
+
+### Fixed
+- `create_dir` works in a folder whose first block is past 65535: the new folder takes
+  QNX 2's long header `{u16 low, u16 slot | 0x8000, u16 high}` and is 486 bytes, not 484,
+  as QNX itself writes it (checked against a 336 MB ICON fileserver disk). Slots past
+  32767 are refused.
+- Folders with the long header can be edited: adding an entry (growing the folder) and
+  dating it on a change find its own entry through the long header instead of refusing.
+
 ## 0.4.3
 
 ### Added
