@@ -986,7 +986,7 @@ impl InspectScreen {
     }
 
     fn show(&self, s: Shown) {
-        ui::set_text(self.source, &s.source);
+        ui::set_caption(self.source, &s.source);
         let open = s.remote.is_some();
         for h in [self.pick_another, self.backup_remote, self.close_remote] {
             ui::set_visible(h, open);
@@ -1195,7 +1195,7 @@ impl InspectScreen {
         let picked = unsafe {
             let menu = CreatePopupMenu().ok()?;
             let add = |flags, id: usize, text: &str| {
-                let t = ui::wide(&ui::plain(text));
+                let t = ui::caption(text);
                 let _ = AppendMenuW(menu, flags, id, PCWSTR(t.as_ptr()));
             };
             add(MF_STRING | MF_GRAYED, 0, "Recent files");

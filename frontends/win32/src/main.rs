@@ -139,6 +139,7 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        ui::release_com();
         ui::free_fonts();
         CoUninitialize();
     }

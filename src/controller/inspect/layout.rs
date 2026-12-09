@@ -116,7 +116,10 @@ pub fn segment_widths(segments: &[LayoutSegment], total_width: f32, min_px: f32)
     if n == 0 {
         return Vec::new();
     }
-    let total_bytes: u64 = segments.iter().map(|s| s.size_bytes).sum();
+    // A hostile table can name sizes past what a u64 sum holds.
+    let total_bytes = segments
+        .iter()
+        .fold(0u64, |n, s| n.saturating_add(s.size_bytes));
     if total_bytes == 0 || min_px * n as f32 > total_width {
         return vec![total_width / n as f32; n];
     }

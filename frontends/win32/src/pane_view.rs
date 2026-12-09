@@ -996,6 +996,24 @@ impl PaneView {
     }
 }
 
+impl Drop for PaneView {
+    /// A list view frees its image list; a tree view leaves it to its owner.
+    fn drop(&mut self) {
+        // SAFETY: our own tree, or a window already gone, which answers 0.
+        unsafe {
+            let old = SendMessageW(
+                self.tree,
+                TVM_SETIMAGELIST,
+                Some(WPARAM(TVSIL_NORMAL as usize)),
+                Some(LPARAM(0)),
+            );
+            if old.0 != 0 {
+                let _ = ImageList_Destroy(Some(HIMAGELIST(old.0 as _)));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::find_prefix;

@@ -371,6 +371,12 @@ fn pick(owner: HWND, spec: &PickSpec, folder: bool) -> Option<PathBuf> {
         let _ = dialog.SetOptions(opts);
         let title = ui::wide(&spec.title);
         let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        // Without one a name typed bare is saved bare, and the overwrite question asks about it.
+        let first = spec.filters.iter().flat_map(|(_, exts)| exts).next();
+        if let Some(ext) = first.filter(|e| spec.save && !e.contains('*')) {
+            let ext = ui::wide(ext);
+            let _ = dialog.SetDefaultExtension(PCWSTR(ext.as_ptr()));
+        }
         if !spec.file_name.is_empty() {
             let name = ui::wide(&spec.file_name);
             let _ = dialog.SetFileName(PCWSTR(name.as_ptr()));
@@ -425,7 +431,7 @@ fn task_dialog(
 ) -> Option<usize> {
     let title_w = ui::wide(title);
     let message_w = ui::wide(message);
-    let labels: Vec<Vec<u16>> = buttons.iter().map(|b| ui::wide(b)).collect();
+    let labels: Vec<Vec<u16>> = buttons.iter().map(|b| ui::caption(b)).collect();
     let specs: Vec<TASKDIALOG_BUTTON> = labels
         .iter()
         .enumerate()
@@ -504,10 +510,10 @@ fn copy_text(owner: HWND, text: &str) {
             if !p.is_null() {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
                 let _ = GlobalUnlock(mem);
-                let _ = SetClipboardData(
-                    CF_UNICODETEXT.0 as u32,
-                    Some(windows::Win32::Foundation::HANDLE(mem.0)),
-                );
+                let block = windows::Win32::Foundation::HANDLE(mem.0);
+                if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(block)).is_err() {
+                    let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
+                }
             }
         }
         let _ = CloseClipboard();
@@ -694,7 +700,6 @@ impl Prompt {
                     windows::Win32::Graphics::Gdi::HGDIOBJ(font.0),
                 );
             }
-            let _ = SetFocus(Some(owner));
             answer
         }
     }

@@ -467,6 +467,11 @@ impl OpticalScreen {
         self.recent_files.borrow_mut().clear();
     }
 
+    /// The theme or the DPI changed: the disc browser's icons follow it.
+    pub fn theme_changed(&self) {
+        self.browse.set_icons();
+    }
+
     pub fn is_running(&self) -> bool {
         self.ctrl.borrow().is_running()
     }
@@ -751,7 +756,7 @@ impl OpticalScreen {
             ui::set_visible(h, image_mode);
         }
         let image = ctrl.image().map(|p| p.display().to_string());
-        ui::set_text(self.image, image.as_deref().unwrap_or("No file selected"));
+        ui::set_caption(self.image, image.as_deref().unwrap_or("No file selected"));
 
         let job = ctrl.detecting();
         let (line, pct) = job

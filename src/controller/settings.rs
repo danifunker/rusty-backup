@@ -166,12 +166,12 @@ impl SettingsController {
                             .then(|| env!("APP_VERSION").to_string());
                     }
                 }
-                Err(e) => assoc_error = Some(format!("File associations were not changed: {e}")),
+                Err(e) => assoc_error = Some(format!("File associations were not changed: {e}.")),
             }
         }
         self.status = Some(match (self.config.try_save(&config), assoc_error) {
             (Err(e), _) => format!("Error saving settings: {e}"),
-            (Ok(()), Some(why)) => format!("Settings saved, but: {why}"),
+            (Ok(()), Some(why)) => format!("Error: {why} The other settings were saved."),
             (Ok(()), None) => {
                 "Settings saved successfully! Restart to apply update check changes.".to_string()
             }

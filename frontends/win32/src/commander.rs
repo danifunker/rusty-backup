@@ -257,7 +257,7 @@ impl SideView {
             return false;
         }
         let b = s.bars;
-        ui::set_text(self.source, &b.source);
+        ui::set_caption(self.source, &b.source);
         ui::set_visible(self.close_image, b.close_image.is_some());
         ui::set_enabled(self.close_image, b.close_image.unwrap_or(false));
         ui::set_visible(self.close, b.can_close);

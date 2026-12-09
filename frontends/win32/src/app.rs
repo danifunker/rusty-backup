@@ -20,11 +20,11 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GetClientRect,
-    GetWindowTextLengthW, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetWindowPos, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, HMENU, IDC_ARROW, MINMAXINFO, SWP_NOACTIVATE,
-    SWP_NOZORDER, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowTextLengthW,
+    LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos,
+    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_READONLY, HMENU, IDC_ARROW, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER,
+    WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
     WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY, WM_SETTINGCHANGE, WM_SIZE,
     WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
@@ -1113,6 +1113,7 @@ impl App {
         toolbar::set_icons(self.part(Part::Screens), names, dpi);
         toolbar::set_icons(self.part(Part::Commander), ["commander"].into_iter(), dpi);
         self.inspect.theme_changed();
+        self.optical.theme_changed();
         if let Some((c, _)) = &*self.commander.borrow() {
             c.set_icons();
         }
@@ -1120,8 +1121,7 @@ impl App {
     }
 
     fn dpi_changed(&self, dpi: u32, suggested: &RECT) {
-        let font = ui::font_at(dpi);
-        // SAFETY: the suggested rectangle comes with WM_DPICHANGED; children get the new font.
+        // SAFETY: the suggested rectangle comes with WM_DPICHANGED.
         unsafe {
             let _ = SetWindowPos(
                 self.window,
@@ -1132,12 +1132,13 @@ impl App {
                 suggested.bottom - suggested.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            let _ = EnumChildWindows(Some(self.window), Some(refont), LPARAM(font.0 as isize));
         }
+        ui::refont(self.window, dpi);
         let names = AppTab::ALL.iter().map(|t| t.icon());
         toolbar::set_icons(self.part(Part::Screens), names, dpi);
         toolbar::set_icons(self.part(Part::Commander), ["commander"].into_iter(), dpi);
         self.inspect.theme_changed();
+        self.optical.theme_changed();
         if let Some((c, _)) = &*self.commander.borrow() {
             c.set_icons();
         }
@@ -1147,11 +1148,6 @@ impl App {
 
 fn ui_visible(h: HWND) -> bool {
     ui::shown(h)
-}
-
-unsafe extern "system" fn refont(h: HWND, font: LPARAM) -> windows::core::BOOL {
-    ui::set_font(h, windows::Win32::Graphics::Gdi::HFONT(font.0 as _));
-    true.into()
 }
 
 /// The timer that ticks the CD-DA player while a track plays.
@@ -1216,6 +1212,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             info.ptMinTrackSize.x = layout::scale(700, dpi);
             info.ptMinTrackSize.y = layout::scale(460, dpi);
         }
+        WM_ACTIVATE if crate::panel::activated(hwnd, wp, false) => {}
         WM_CLOSE => app.close_asked(),
         crate::effects::WM_APP_QUIT => app.quit(),
         WM_DROPFILES => {

@@ -666,7 +666,7 @@ impl BackupScreen {
     }
 
     fn show(&self, s: Shown) {
-        ui::set_text(self.source, &s.source);
+        ui::set_caption(self.source, &s.source);
         let notice = self.busy.get().map(busy_elsewhere_notice);
         ui::set_text(self.busy_note, notice.as_deref().unwrap_or(""));
         ui::set_visible(self.busy_note, notice.is_some());

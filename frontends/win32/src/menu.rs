@@ -78,17 +78,17 @@ pub fn track(owner: HWND, items: Vec<MenuItem>, x: i32, y: i32) -> Option<A> {
                     if checked {
                         flags |= MF_CHECKED;
                     }
-                    let t = ui::wide(&ui::plain(&label));
+                    let t = ui::caption(&label);
                     let _ = AppendMenuW(menu, flags, actions.len(), PCWSTR(t.as_ptr()));
                 }
                 MenuItem::Sub { label, items } => {
                     let Ok(sub) = CreatePopupMenu() else { continue };
                     for (l, a) in items {
                         actions.push(a);
-                        let t = ui::wide(&ui::plain(&l));
+                        let t = ui::caption(&l);
                         let _ = AppendMenuW(sub, MF_STRING, actions.len(), PCWSTR(t.as_ptr()));
                     }
-                    let t = ui::wide(&ui::plain(&label));
+                    let t = ui::caption(&label);
                     let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(t.as_ptr()));
                 }
             }
@@ -121,7 +121,7 @@ pub fn choose(owner: HWND, entries: &[(String, bool)], x: i32, y: i32) -> Option
             } else {
                 MF_STRING | MF_GRAYED
             };
-            let t = ui::wide(&ui::plain(label));
+            let t = ui::caption(label);
             let _ = AppendMenuW(menu, flags, i + 1, PCWSTR(t.as_ptr()));
         }
         let picked = TrackPopupMenu(menu, TPM_RETURNCMD, x, y, None, owner, None);

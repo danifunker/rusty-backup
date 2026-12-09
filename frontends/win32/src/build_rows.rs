@@ -782,6 +782,7 @@ impl OptionsStep {
             *self.built.borrow_mut() = key;
         }
         for (cells, t) in self.targets.borrow().iter().zip(&targets) {
+            ui::set_text(cells.title, &t.title);
             ui::set_visible(cells.title, on);
             let error = t.error.as_deref().filter(|_| on);
             let tone = rusty_backup::controller::commander::Tone::Error;
