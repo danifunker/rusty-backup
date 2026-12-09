@@ -64,10 +64,16 @@ pub mod labels {
     /// The image-file question's go-ahead button.
     pub const CONFIRM: &str = "Write";
     pub const DONE: &str = "Write complete.";
+    pub const SYNTHESIZE: &str = "Synthesize partition table";
+    pub const TARGET_IMAGE: &str = "Image file...";
+    pub const WRITE: &str = "Write to disk...";
     /// Id to label, with `<task>.done` naming the outcome message, for drivers that find by label.
     pub const TABLE: &[(&str, &str)] = &[
         (purpose::OVERWRITE_FILE, CONFIRM),
         ("disk_write.done", DONE),
+        (super::ids::SYNTHESIZE, SYNTHESIZE),
+        (super::ids::TARGET_IMAGE, TARGET_IMAGE),
+        (super::ids::WRITE, WRITE),
     ];
 }
 

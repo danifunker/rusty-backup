@@ -98,7 +98,18 @@ pub mod labels {
     use super::ids;
     pub const EXPAND_IMAGE: &str = "Expand Image...";
 
-    pub const TABLE: &[(&str, &str)] = &[(ids::EXPAND_IMAGE, EXPAND_IMAGE)];
+    pub const OPEN_FILE: &str = "Open File...";
+    pub const CONNECT_REMOTE: &str = "Connect to Remote...";
+    pub const ROW_EXPAND_HFS: &str = "Expand/Export...";
+    pub const ROW_BROWSE: &str = "Browse";
+
+    pub const TABLE: &[(&str, &str)] = &[
+        (ids::EXPAND_IMAGE, EXPAND_IMAGE),
+        (ids::OPEN_FILE, OPEN_FILE),
+        (ids::CONNECT_REMOTE, CONNECT_REMOTE),
+        (ids::ROW_EXPAND_HFS, ROW_EXPAND_HFS),
+        (ids::ROW_BROWSE, ROW_BROWSE),
+    ];
 }
 
 /// Stable widget ids, shared by every shell's accessibility identifiers.

@@ -111,10 +111,16 @@ impl BackupScreen {
                 source: ids::SOURCE,
                 recent: ids::SOURCE_RECENT,
                 device: ids::SOURCE_DEVICE,
-                open_file: Some(ids::OPEN_IMAGE),
+                open_file: Some((
+                    ids::OPEN_IMAGE,
+                    rusty_backup::controller::backup::labels::OPEN_IMAGE,
+                )),
                 open_folder: None,
                 open_backup: None,
-                connect: Some(ids::REMOTE_OPEN),
+                connect: Some((
+                    ids::REMOTE_OPEN,
+                    rusty_backup::controller::backup::labels::REMOTE_OPEN,
+                )),
                 connect_live: BackupController::remote_available(),
                 no_devices: Some(no_devices_hint()),
                 width_chars: 44,

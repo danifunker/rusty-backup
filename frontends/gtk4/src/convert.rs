@@ -128,7 +128,10 @@ impl ConvertScreen {
         content.append(&intro);
 
         let source_group = group("Source");
-        let pick_file = button("Choose Image...", ids::SOURCE_FILE);
+        let pick_file = button(
+            rusty_backup::controller::convert::labels::SOURCE_FILE,
+            ids::SOURCE_FILE,
+        );
         let pick_folder = button("Choose Folder...", ids::SOURCE_FOLDER);
         pick_folder.set_valign(gtk::Align::Center);
         let source = path_row("Image or folder", &pick_file);
@@ -137,7 +140,10 @@ impl ConvertScreen {
         let recursive = switch("Include subfolders", ids::RECURSIVE);
         recursive.set_subtitle(hints::RECURSIVE);
         source_group.add(&recursive);
-        let output_button = button("Choose...", ids::OUTPUT);
+        let output_button = button(
+            rusty_backup::controller::convert::labels::OUTPUT,
+            ids::OUTPUT,
+        );
         let output = path_row("Save as", &output_button);
         source_group.add(&output);
         let scan_jobs = JobList::new(ids::CANCEL, Rc::new(|| {}));
@@ -236,7 +242,7 @@ impl ConvertScreen {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         content.append(&files_group);
 
-        let start = button("Convert", ids::START);
+        let start = button(rusty_backup::controller::convert::labels::START, ids::START);
         start.add_css_class("suggested-action");
         let cancel = button("Cancel", ids::CANCEL);
         let problem = line();

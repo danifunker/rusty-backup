@@ -138,7 +138,11 @@ impl RestoreScreen {
             let jobs = JobList::new(ids::JOB_CANCEL, Rc::new(|| {}));
 
             let labels: Vec<&str> = MODES.iter().map(|m| m.1).collect();
-            let mode = combo("Mode", ids::MODE, &labels);
+            let mode = combo(
+                rusty_backup::controller::restore::labels::MODE,
+                ids::MODE,
+                &labels,
+            );
             let s = send.clone();
             mode.connect_selected_notify(move |row| {
                 if let Some(m) = MODES.get(row.selected() as usize) {
@@ -538,7 +542,10 @@ impl RestoreScreen {
 
 /// "Choose target and write..." opens the Physical Disk Export window on the image.
 fn write_target_button(send: &ActionFn) -> gtk::Button {
-    let write = button("Choose target and write...", ids::WRITE_TARGET);
+    let write = button(
+        rusty_backup::controller::restore::labels::WRITE_TARGET,
+        ids::WRITE_TARGET,
+    );
     let s = send.clone();
     write.connect_clicked(move |_| s(RestoreAction::WriteImageTarget));
     write

@@ -117,6 +117,11 @@ pub mod labels {
     /// The confirmation's go-ahead button.
     pub const CONFIRM: &str = "I understand, proceed";
     pub const DONE: &str = "Restore complete.";
+    pub const WRITE_IMAGE: &str = "Choose...";
+    pub const WRITE_TARGET: &str = "Choose target and write...";
+    pub const REMOTE_CONNECT: &str = "Connect";
+    pub const REMOTE_USE_IMAGE: &str = "Use file";
+    pub const MODE: &str = "Mode";
     /// Id to label, with `<task>.done` naming the outcome message, for drivers that find by label.
     pub const TABLE: &[(&str, &str)] = &[
         (ids::BACKUP_FOLDER, BACKUP_FOLDER),
@@ -129,6 +134,11 @@ pub mod labels {
         (ids::REMOTE_TARGET, super::hints::REMOTE),
         (super::purpose::RESTORE, CONFIRM),
         ("restore.done", DONE),
+        (ids::WRITE_IMAGE, WRITE_IMAGE),
+        (ids::WRITE_TARGET, WRITE_TARGET),
+        (ids::REMOTE_CONNECT, REMOTE_CONNECT),
+        (ids::REMOTE_USE_IMAGE, REMOTE_USE_IMAGE),
+        (ids::MODE, MODE),
     ];
 }
 

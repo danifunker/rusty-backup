@@ -41,6 +41,20 @@ pub use disk_core::display::format_size;
 #[cfg(feature = "chd")]
 pub mod chd;
 
+/// What every shell calls each control (D8).
+pub mod labels {
+    use super::ids;
+    pub const CLOSE_BACKUP: &str = "Close Backup";
+    pub const SETTINGS: &str = "Settings...";
+    pub const COMMANDER: &str = "Commander Mode";
+
+    pub const TABLE: &[(&str, &str)] = &[
+        (ids::CLOSE_BACKUP, CLOSE_BACKUP),
+        (ids::SETTINGS, SETTINGS),
+        (ids::COMMANDER, COMMANDER),
+    ];
+}
+
 /// Stable widget ids, shared by every shell's accessibility identifiers.
 pub mod ids {
     pub const LOG_COPY: &str = "log.copy";

@@ -168,7 +168,10 @@ impl Detail {
         ));
         let save_archive = action_button("Save as Mac archive...", ids::SAVE_ARCHIVE);
         let browse_archive = action_button("Browse archive...", ids::BROWSE_ARCHIVE);
-        let edit_text = action_button("Edit as text...", ids::EDIT_TEXT);
+        let edit_text = action_button(
+            rusty_backup::controller::browser::labels::EDIT_TEXT,
+            ids::EDIT_TEXT,
+        );
         let metadata = action_button("Edit Metadata...", ids::EDIT_METADATA);
 
         let row = flow();

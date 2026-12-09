@@ -222,12 +222,13 @@ impl App {
         elevate.set_visible(gate == ElevationGate::NeedsElevation);
         header.pack_end(&elevate);
 
-        let close_backup = gtk::Button::with_label("Close Backup");
+        let close_backup =
+            gtk::Button::with_label(rusty_backup::controller::app::labels::CLOSE_BACKUP);
         close_backup.set_widget_name(ids::CLOSE_BACKUP);
         close_backup.set_visible(false);
         header.pack_end(&close_backup);
 
-        let settings = gtk::Button::with_label("Settings...");
+        let settings = gtk::Button::with_label(rusty_backup::controller::app::labels::SETTINGS);
         settings.set_widget_name(ids::SETTINGS);
         let about_button = gtk::Button::with_label("About Rusty Backup");
         about_button.set_widget_name(ids::ABOUT);

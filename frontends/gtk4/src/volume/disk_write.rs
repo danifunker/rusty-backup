@@ -130,7 +130,10 @@ impl DiskWriteDialog {
                     d.apply(DiskWriteAction::SelectDevice { row, device });
                 }
             });
-            let pick_image = button("Image file...", ids::TARGET_IMAGE);
+            let pick_image = button(
+                rusty_backup::controller::disk_write::labels::TARGET_IMAGE,
+                ids::TARGET_IMAGE,
+            );
             let s = send.clone();
             pick_image.connect_clicked(move |_| s(DiskWriteAction::PickTargetImage));
             let target_row = row("Target disk:", &device);
@@ -155,7 +158,9 @@ impl DiskWriteDialog {
             region.append(&region_note);
             region.append(&warning);
 
-            let synth = gtk::CheckButton::with_label("Synthesize partition table");
+            let synth = gtk::CheckButton::with_label(
+                rusty_backup::controller::disk_write::labels::SYNTHESIZE,
+            );
             synth.set_widget_name(ids::SYNTHESIZE);
             let s = send.clone();
             synth.connect_toggled(move |b| s(DiskWriteAction::SetSynthesize(b.is_active())));
@@ -252,7 +257,10 @@ impl DiskWriteDialog {
 
             let target = fact_line();
             target.add_css_class("heading");
-            let write = button("Write to disk...", ids::WRITE);
+            let write = button(
+                rusty_backup::controller::disk_write::labels::WRITE,
+                ids::WRITE,
+            );
             write.add_css_class("destructive-action");
             let d = me.clone();
             write.connect_clicked(move |_| {
