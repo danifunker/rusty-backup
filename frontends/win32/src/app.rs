@@ -5,8 +5,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rusty_backup::controller::app::{
-    about, app_version, elevation_button_hover, elevation_button_label, elevation_confirm,
-    elevation_gate, ids, AppAction, AppController, AppTab, ElevationGate, UpdateButton,
+    about, app_version, busy_elsewhere, busy_elsewhere_notice, elevation_button_hover,
+    elevation_button_label, elevation_confirm, elevation_gate, exit_waits_for, ids,
+    quit_running_message, AppAction, AppController, AppTab, ElevationGate, Notify, UpdateButton,
 };
 use rusty_backup::controller::log::{capture, LogLevel};
 use rusty_backup::controller::{Controller, Effect};
@@ -19,14 +20,15 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, GetClientRect, LoadCursorW,
-    LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos, BM_GETCHECK,
-    BM_SETCHECK, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE,
-    ES_READONLY, HMENU, IDC_ARROW, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_STYLE,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_NOTIFY, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE,
-    WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowTextLengthW,
+    LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos,
+    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_READONLY, HMENU, IDC_ARROW, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER,
+    WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY, WM_SETTINGCHANGE, WM_SIZE,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VSCROLL,
 };
 
 use crate::archives::ArchivesScreen;
@@ -93,6 +95,10 @@ pub struct App {
     optical: Rc<OpticalScreen>,
     archives: Rc<ArchivesScreen>,
     convert: Rc<ConvertScreen>,
+    /// A wake that came while the controller was in use; `apply` repeats it.
+    missed: Cell<bool>,
+    /// How far a close has got with its questions.
+    quit_step: Cell<u8>,
     settings: RefCell<Option<Rc<SettingsWindow>>>,
     /// The Optical tab's disc browser, in its page's place while open.
     disc_page: HWND,
@@ -176,6 +182,7 @@ pub fn start() {
     crate::theme::title_bar(window);
     // SAFETY: our own window takes files dropped from Explorer.
     unsafe { windows::Win32::UI::Shell::DragAcceptFiles(window, true) };
+    allow_drops_when_elevated(window);
     let app = App::build(window, wake);
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.relayout();
@@ -445,6 +452,8 @@ impl App {
             archives,
             convert,
             settings: RefCell::default(),
+            missed: Cell::new(false),
+            quit_step: Cell::new(0),
             disc_page,
             playing: Cell::new(false),
             commander: RefCell::default(),
@@ -463,14 +472,108 @@ impl App {
     }
 
     fn apply(&self, action: AppAction) {
-        let effects = self.ctrl.borrow_mut().apply(action);
+        let blocker = self.exit_blocker();
+        let effects = {
+            let mut c = self.ctrl.borrow_mut();
+            c.set_exit_blocker(blocker);
+            c.apply(action)
+        };
+        if self.missed.replace(false) {
+            self.wake.wake();
+        }
         self.after(effects);
     }
 
     fn tick(&self) {
         self.wake.ticked();
-        let effects = self.ctrl.borrow_mut().tick();
+        // The elevation prompt can pump messages while the action that raised it is in hand.
+        let Ok(mut c) = self.ctrl.try_borrow_mut() else {
+            self.missed.set(true);
+            return;
+        };
+        let effects = c.tick();
+        drop(c);
         self.after(effects);
+    }
+
+    /// Each tab's disk job, by name.
+    fn running(&self) -> [(AppTab, Option<&'static str>); 6] {
+        let named = |on: bool, name| on.then_some(name);
+        [
+            (AppTab::Inspect, self.inspect.running_job()),
+            (AppTab::Backup, named(self.backup.is_running(), "Backup")),
+            (AppTab::Restore, named(self.restore.is_running(), "Restore")),
+            (AppTab::Build, named(self.build.is_running(), "Build Disk")),
+            (AppTab::Optical, named(self.optical.is_running(), "Optical")),
+            (AppTab::Convert, named(self.convert.is_running(), "Convert")),
+        ]
+    }
+
+    fn running_job(&self) -> Option<&'static str> {
+        self.running().into_iter().find_map(|(_, job)| job)
+    }
+
+    /// The work an exit would cut off: the tabs' disk jobs, Commander's writes, an extraction.
+    fn unfinished(&self) -> Option<&'static str> {
+        let commander = self.commander.borrow();
+        let writing = commander.as_ref().is_some_and(|(c, _)| c.writing());
+        self.running_job()
+            .or(writing.then_some("Commander"))
+            .or(self.archives.is_running().then_some("Archives"))
+    }
+
+    /// What a restart or an elevated relaunch would cut off or lose now.
+    fn exit_blocker(&self) -> Option<String> {
+        if let Some(job) = self.unfinished() {
+            return Some(exit_waits_for(job));
+        }
+        self.inspect.quit_needs_asking().then(|| {
+            "Apply or discard the edits in Inspect's browse view before restarting.".to_string()
+        })
+    }
+
+    /// The window was asked to close (W32-001).
+    fn close_asked(&self) {
+        self.quit_step.set(0);
+        self.quit_next();
+    }
+
+    /// The next thing a close must ask: the work it stops, Commander's edits, then Inspect's. An
+    /// edits question is its controller's, whose yes comes back here as `WM_APP_QUIT`.
+    fn quit_next(&self) {
+        let step = self.quit_step.get();
+        self.quit_step.set(step + 1);
+        match step {
+            0 => {
+                if let Some(job) = self.unfinished() {
+                    let buttons = ["Keep Running".to_string(), "Quit Anyway".to_string()];
+                    let message = quit_running_message(job);
+                    let title = "A job is still running";
+                    if self.host.ask(title, &message, &buttons) != Some(1) {
+                        return;
+                    }
+                }
+            }
+            1 => {
+                let commander = self.commander.borrow().as_ref().map(|(c, _)| c.clone());
+                if let Some(c) = commander.filter(|c| c.quit_needs_asking()) {
+                    c.hold_quit();
+                    return;
+                }
+            }
+            2 => {
+                if self.inspect.quit_needs_asking() {
+                    self.inspect.hold_quit();
+                    return;
+                }
+            }
+            _ => {
+                // SAFETY: closing our own window, which ends the message loop.
+                let _ = unsafe { DestroyWindow(self.window) };
+                return;
+            }
+        }
+        self.quit_next();
     }
 
     fn after(&self, effects: Vec<Effect>) {
@@ -554,29 +657,14 @@ impl App {
 
     /// One disk job at a time: each tab hears who else runs.
     fn lock_tabs(&self) {
-        let running = [
-            ("Inspect", self.inspect.running_job()),
-            ("Backup", self.backup.is_running().then_some("Backup")),
-            ("Restore", self.restore.is_running().then_some("Restore")),
-            (
-                "Build Disk",
-                self.build.is_running().then_some("Build Disk"),
-            ),
-            ("Optical", self.optical.is_running().then_some("Optical")),
-            ("Convert", self.convert.is_running().then_some("Convert")),
-        ];
-        let elsewhere = |me: &str| {
-            running
-                .iter()
-                .find(|(t, r)| *t != me && r.is_some())
-                .and_then(|(_, r)| *r)
-        };
-        self.backup.set_busy(elsewhere("Backup"));
-        self.restore.set_busy(elsewhere("Restore"));
-        self.build.set_busy(elsewhere("Build Disk"));
-        self.optical.set_busy(elsewhere("Optical"));
-        self.convert.set_busy(elsewhere("Convert"));
-        self.archives.set_busy(elsewhere("Archives"));
+        let running = self.running();
+        let elsewhere = |tab| busy_elsewhere(tab, &running);
+        self.backup.set_busy(elsewhere(AppTab::Backup));
+        self.restore.set_busy(elsewhere(AppTab::Restore));
+        self.build.set_busy(elsewhere(AppTab::Build));
+        self.optical.set_busy(elsewhere(AppTab::Optical));
+        self.convert.set_busy(elsewhere(AppTab::Convert));
+        self.archives.set_busy(elsewhere(AppTab::Archives));
     }
 
     /// Restore and Inspect share a backup folder: the tab on screen publishes or adopts it.
@@ -627,6 +715,11 @@ impl App {
     /// Open Commander over the whole window; the app's own controls hide until it closes.
     fn open_commander(&self) {
         if self.commander.borrow().is_some() {
+            return;
+        }
+        // Commander could edit the disk a job reads or writes (GUB-003).
+        if let Some(job) = self.running_job() {
+            append_log(vec![(LogLevel::Warning, busy_elsewhere_notice(job))]);
             return;
         }
         let mut covered: Vec<(HWND, bool)> = self
@@ -840,11 +933,13 @@ impl App {
         // SAFETY: plain edit-control messages; `w` outlives EM_REPLACESEL.
         unsafe {
             let top = SendMessageW(log, EM_GETFIRSTVISIBLELINE, None, None).0;
+            // The real end: an edit box reads 32 bits, and a 64-bit "maximum" there means -1.
+            let end = GetWindowTextLengthW(log);
             SendMessageW(
                 log,
                 EM_SETSEL,
-                Some(WPARAM(usize::MAX >> 1)),
-                Some(LPARAM(isize::MAX)),
+                Some(WPARAM(end as usize)),
+                Some(LPARAM(end as isize)),
             );
             SendMessageW(
                 log,
@@ -1049,6 +1144,7 @@ impl App {
         toolbar::set_icons(self.part(Part::Screens), names, dpi);
         toolbar::set_icons(self.part(Part::Commander), ["commander"].into_iter(), dpi);
         self.inspect.theme_changed();
+        self.optical.theme_changed();
         if let Some((c, _)) = &*self.commander.borrow() {
             c.set_icons();
         }
@@ -1056,8 +1152,7 @@ impl App {
     }
 
     fn dpi_changed(&self, dpi: u32, suggested: &RECT) {
-        let font = ui::font_at(dpi);
-        // SAFETY: the suggested rectangle comes with WM_DPICHANGED; children get the new font.
+        // SAFETY: the suggested rectangle comes with WM_DPICHANGED.
         unsafe {
             let _ = SetWindowPos(
                 self.window,
@@ -1068,12 +1163,13 @@ impl App {
                 suggested.bottom - suggested.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            let _ = EnumChildWindows(Some(self.window), Some(refont), LPARAM(font.0 as isize));
         }
+        ui::refont(self.window, dpi);
         let names = AppTab::ALL.iter().map(|t| t.icon());
         toolbar::set_icons(self.part(Part::Screens), names, dpi);
         toolbar::set_icons(self.part(Part::Commander), ["commander"].into_iter(), dpi);
         self.inspect.theme_changed();
+        self.optical.theme_changed();
         if let Some((c, _)) = &*self.commander.borrow() {
             c.set_icons();
         }
@@ -1081,13 +1177,22 @@ impl App {
     }
 }
 
-fn ui_visible(h: HWND) -> bool {
-    ui::shown(h)
+/// Explorer runs unelevated, and Windows keeps its drop messages from an elevated window unless
+/// it lets them in (W32-043: the owner's call, 2026-12-09).
+fn allow_drops_when_elevated(window: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_COPYDATA,
+    };
+    // WM_COPYGLOBALDATA, which a drop sends before WM_DROPFILES; Windows names no constant for it.
+    const WM_COPYGLOBALDATA: u32 = 0x0049;
+    for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+        // SAFETY: a message filter on our own window; a failure leaves drops as they were.
+        let _ = unsafe { ChangeWindowMessageFilterEx(window, msg, MSGFLT_ALLOW, None) };
+    }
 }
 
-unsafe extern "system" fn refont(h: HWND, font: LPARAM) -> windows::core::BOOL {
-    ui::set_font(h, windows::Win32::Graphics::Gdi::HFONT(font.0 as _));
-    true.into()
+fn ui_visible(h: HWND) -> bool {
+    ui::shown(h)
 }
 
 /// The timer that ticks the CD-DA player while a track plays.
@@ -1152,15 +1257,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             info.ptMinTrackSize.x = layout::scale(700, dpi);
             info.ptMinTrackSize.y = layout::scale(460, dpi);
         }
-        WM_CLOSE => {
-            let commander = app.commander.borrow().as_ref().map(|(c, _)| c.clone());
-            if let Some(c) = commander.filter(|c| c.has_staged_edits()) {
-                c.hold_quit();
-                return LRESULT(0);
-            }
-            // SAFETY: closing our own window.
-            let _ = unsafe { DestroyWindow(hwnd) };
-        }
+        WM_ACTIVATE if crate::panel::activated(hwnd, wp, false) => {}
+        WM_CLOSE => app.close_asked(),
+        crate::effects::WM_APP_QUIT => app.quit_next(),
         WM_DROPFILES => {
             let drop = windows::Win32::UI::Shell::HDROP(wp.0 as _);
             let mut paths = Vec::new();

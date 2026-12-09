@@ -237,6 +237,8 @@ pub enum RestoreAction {
     DropSwapFiles,
     /// A dropped or recent path: a folder restores in full, a file is a partition image.
     OpenDropped(PathBuf),
+    /// An entry of the recent list: every one was opened as a whole backup, so it opens as one.
+    OpenRecent(PathBuf),
     /// Forget the backup (the top bar's Close Backup).
     ClearBackup,
     SetSourcePartition(Option<usize>),
@@ -578,8 +580,10 @@ impl RestoreController {
                 self.target_image(slot)
                     .filter(|_| !self.target_is_device(slot))
             })
-            .zip(src_image)
-            .is_some_and(|(dst, src)| crate::model::same_file(dst, src));
+            .is_some_and(|dst| {
+                self.src.holds(dst)
+                    || src_image.is_some_and(|src| crate::model::same_file(dst, src))
+            });
         if into_source {
             return Err("The target image is the source image; choose another file.".into());
         }
@@ -652,6 +656,10 @@ impl Controller for RestoreController {
             }
             RestoreAction::OpenSourceImage(path) => self.open_source_image(path),
             RestoreAction::OpenDropped(path) => self.open_dropped(path),
+            RestoreAction::OpenRecent(path) => {
+                self.mode = RestoreMode::FullDisk;
+                self.open_backup(path);
+            }
             RestoreAction::ClearBackup => self.clear_backup(),
             RestoreAction::SetSourcePartition(idx) => self.src.source_partition = idx,
             RestoreAction::SelectDevice { slot, row, device } => {

@@ -245,3 +245,26 @@ fn remote_drive_opens_only_when_built() {
         assert!(ctl.take_log().iter().any(|(_, m)| m == REMOTE_NOT_BUILT));
     }
 }
+
+#[test]
+fn a_name_taken_while_the_vhd_window_is_up_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctl = controller();
+    open(&mut ctl, blank_fat(dir.path()));
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("old.vhd"), b"an earlier backup").unwrap();
+    ctl.apply(BackupAction::SetDestination(Some(out.clone())));
+    ctl.apply(BackupAction::SetName("new".into()));
+    ctl.apply(BackupAction::SetFormat(CompressionType::Vhd));
+    ctl.apply(BackupAction::Start(None));
+    assert!(ctl.vhd_open());
+    ctl.apply(BackupAction::SetName("old".into()));
+    ctl.apply(BackupAction::VhdStart);
+    assert!(!ctl.is_running());
+    assert!(matches!(ctl.last_result(), Some(Err(e)) if e.contains("already exists")));
+    assert_eq!(
+        std::fs::read(out.join("old.vhd")).unwrap(),
+        b"an earlier backup"
+    );
+}

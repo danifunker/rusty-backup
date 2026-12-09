@@ -89,6 +89,9 @@ struct Inner {
 }
 
 /// Posted to the effects window: open the questions that waited for a message of their own.
+/// Quit was chosen in a question about edits; the main window goes on with its own.
+pub const WM_APP_QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
+
 const WM_APP_QUESTION: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 
 thread_local! {
@@ -269,9 +272,10 @@ impl EffectHost {
             }
             Effect::CopyToClipboard(text) => copy_text(owner, &ui::plain(&text)),
             Effect::CloseScreen => reply(Reply::CloseScreen),
+            // Posted: the window may have more to ask before it goes.
             Effect::Quit => {
-                // SAFETY: the owner is the main window; destroying it ends the message loop.
-                let _ = unsafe { DestroyWindow(owner) };
+                // SAFETY: posting to the main window, which owns this host.
+                let _ = unsafe { PostMessageW(Some(owner), WM_APP_QUIT, WPARAM(0), LPARAM(0)) };
             }
         }
     }
@@ -318,6 +322,23 @@ impl EffectHost {
         }
     }
 
+    /// Ask with `buttons`, as the queue's own dialogs do: an effect raised meanwhile waits for it.
+    pub fn ask(&self, title: &str, message: &str, buttons: &[String]) -> Option<usize> {
+        self.modal(|owner| task_dialog(owner, title, message, buttons, false, true))
+    }
+
+    /// Run a dialog outside the queue, then carry out what queued up behind it.
+    fn modal<R>(&self, run: impl FnOnce(HWND) -> R) -> R {
+        let was = self.inner.busy.replace(true);
+        let out = run(self.inner.owner);
+        self.inner.busy.set(was);
+        let waiting = !self.inner.queue.borrow().is_empty();
+        if !was && waiting && !self.inner.posted.replace(true) {
+            post_later(&self.inner);
+        }
+        out
+    }
+
     /// Put `text` on the clipboard.
     pub fn copy(&self, text: &str) {
         copy_text(self.inner.owner, &ui::plain(text));
@@ -350,6 +371,16 @@ fn pick(owner: HWND, spec: &PickSpec, folder: bool) -> Option<PathBuf> {
         let _ = dialog.SetOptions(opts);
         let title = ui::wide(&spec.title);
         let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        // Without one a name typed bare is saved bare, and the overwrite question asks about it.
+        let suggested = std::path::Path::new(&spec.file_name)
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned());
+        let first = spec.filters.iter().flat_map(|(_, exts)| exts).next();
+        let default = suggested.or_else(|| first.cloned());
+        if let Some(ext) = default.filter(|e| spec.save && !e.contains('*')) {
+            let ext = ui::wide(&ext);
+            let _ = dialog.SetDefaultExtension(PCWSTR(ext.as_ptr()));
+        }
         if !spec.file_name.is_empty() {
             let name = ui::wide(&spec.file_name);
             let _ = dialog.SetFileName(PCWSTR(name.as_ptr()));
@@ -404,7 +435,7 @@ fn task_dialog(
 ) -> Option<usize> {
     let title_w = ui::wide(title);
     let message_w = ui::wide(message);
-    let labels: Vec<Vec<u16>> = buttons.iter().map(|b| ui::wide(b)).collect();
+    let labels: Vec<Vec<u16>> = buttons.iter().map(|b| ui::caption(b)).collect();
     let specs: Vec<TASKDIALOG_BUTTON> = labels
         .iter()
         .enumerate()
@@ -483,10 +514,10 @@ fn copy_text(owner: HWND, text: &str) {
             if !p.is_null() {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
                 let _ = GlobalUnlock(mem);
-                let _ = SetClipboardData(
-                    CF_UNICODETEXT.0 as u32,
-                    Some(windows::Win32::Foundation::HANDLE(mem.0)),
-                );
+                let block = windows::Win32::Foundation::HANDLE(mem.0);
+                if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(block)).is_err() {
+                    let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
+                }
             }
         }
         let _ = CloseClipboard();
@@ -673,7 +704,6 @@ impl Prompt {
                     windows::Win32::Graphics::Gdi::HGDIOBJ(font.0),
                 );
             }
-            let _ = SetFocus(Some(owner));
             answer
         }
     }

@@ -227,8 +227,24 @@ impl BackupController {
         self.warn("Cancellation requested...");
     }
 
+    /// The form may have changed since Start, while minimums were walked or the VHD window was
+    /// up: an existing name would be written over (W32-006).
+    fn still_startable(&mut self) -> bool {
+        match self.validate().err().or_else(|| self.name_taken()) {
+            Some(why) => {
+                self.warn(why.as_str());
+                self.run.last = Some(Err(why));
+                false
+            }
+            None => true,
+        }
+    }
+
     /// The backup itself, from the remote drive or the local source.
     fn begin(&mut self) {
+        if !self.still_startable() {
+            return;
+        }
         if self.remote_active() {
             self.start_remote_backup();
         } else {
@@ -263,7 +279,7 @@ impl BackupController {
     }
 
     pub(super) fn vhd_start(&mut self) {
-        if self.run.vhd.is_none() || self.run.running() {
+        if self.run.vhd.is_none() || self.run.running() || !self.still_startable() {
             return;
         }
         if self.run.vhd_whole_disk {

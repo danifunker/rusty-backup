@@ -62,6 +62,8 @@ pub(super) struct ToolState {
     hfs_place: Option<crate::model::hfs_expand_runner::PartitionPlace>,
     chd_info: Option<Job<Result<String, String>>>,
     chd_info_text: Option<String>,
+    /// Disks a view's own resize window works on; no tool here touches one meanwhile (W32-003).
+    held: Vec<String>,
 }
 
 impl ToolState {
@@ -81,6 +83,10 @@ impl ToolState {
         self.pending_repack = None;
         self.boot_pending = None;
         self.table_asked = None;
+        // Its rows describe the table read before: applied to another one they delete or resize
+        // the wrong entries (W32-004).
+        self.editor_open = false;
+        self.editor = Default::default();
     }
 
     pub fn repacking(&self) -> bool {
@@ -119,6 +125,8 @@ impl ToolState {
             Some("Inspect: Swab16")
         } else if self.icon_rebase.is_some() {
             Some("Inspect: Convert ICON Disk")
+        } else if self.job_writing() {
+            Some("Inspect: a disk tool")
         } else {
             None
         }
@@ -465,6 +473,47 @@ impl InspectController {
         }));
     }
 
+    /// Hold the open disk for a window of the view's own that rewrites it (Resize Partitions,
+    /// Resize Image) until [`Self::release_disks`].
+    pub fn hold_disk(&mut self) {
+        self.tools.held.extend(self.disk_key());
+    }
+
+    /// The open disk's name among those held: its path, or a remote image's on its connection.
+    fn disk_key(&self) -> Option<String> {
+        #[cfg(feature = "remote")]
+        if let Some(Source::Remote { conn }) = &self.source {
+            return Some(format!("{:p} {}", Arc::as_ptr(&conn.0), conn.1));
+        }
+        self.disk_path().map(|p| p.display().to_string())
+    }
+
+    pub fn release_disks(&mut self) {
+        self.tools.held.clear();
+    }
+
+    /// Why nothing here may write the open disk right now.
+    fn disk_taken(&self) -> Option<&'static str> {
+        if self.tools.writing() {
+            return Some("Another tool is writing to this disk; wait for it to finish.");
+        }
+        self.disk_changing()
+    }
+
+    /// Why the open disk can't be read for browsing: something rewrites it, or is about to.
+    pub(super) fn disk_changing(&self) -> Option<&'static str> {
+        // A swap or an ICON conversion only reads this disk; its output is another file.
+        if self.tools.job_writing() && self.tools.swab.is_none() && self.tools.icon_rebase.is_none()
+        {
+            return Some("Another tool is writing to this disk; wait for it to finish.");
+        }
+        let key = self.disk_key()?;
+        self.tools
+            .held
+            .contains(&key)
+            .then_some("A resize window is open for this disk; close it first.")
+    }
+
     /// Before an in-place write: no other tool writing, and the browse view closed so its cached
     /// metadata can't write stale edits after; staged edits there must go first (CIN-002/004/005).
     fn ready_to_write(&mut self) -> bool {
@@ -472,8 +521,8 @@ impl InspectController {
             self.error("This image is a temporary copy unpacked from an archive, so a change to it would be lost. Extract it to a file and open that.");
             return false;
         }
-        if self.tools.writing() {
-            self.error("Another tool is writing to this disk; wait for it to finish.");
+        if let Some(why) = self.disk_taken() {
+            self.error(why);
             return false;
         }
         if self.browse_dirty {
@@ -858,12 +907,7 @@ impl InspectController {
         match result {
             Ok(()) => {
                 self.info("Partition table updated successfully.");
-                self.tools.editor.status = Some(
-                    "Changes applied successfully! Close and re-inspect to see updates."
-                        .to_string(),
-                );
-                self.tools.editor.edits.clear();
-                // Add Partition and the editors would otherwise work from the old table.
+                // Closes the editor too: its rows would offer the same edits against the new table.
                 self.reinspect();
             }
             Err(e) => {
@@ -978,6 +1022,15 @@ impl InspectController {
     pub fn resize_image_source(
         &mut self,
     ) -> Result<crate::controller::resize_image::ResizeImageSource, String> {
+        if let Some(why) = self.disk_taken() {
+            return Err(why.to_string());
+        }
+        if self.browse_dirty {
+            return Err("Apply or discard the staged edits in the browse view first.".to_string());
+        }
+        if self.browsing().is_some() {
+            self.requests.push(HostRequest::CloseBrowse);
+        }
         #[cfg(feature = "remote")]
         if let Some(Source::Remote { conn }) = &self.source {
             return self.remote_resize_source(conn.clone());

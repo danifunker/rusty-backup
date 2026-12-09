@@ -173,19 +173,6 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-/// Asset-name arch tag used in the Windows release ZIPs
-/// (`Rusty-Backup-windows-<tag>-<version>.zip`). `x86` = i686, `x64` = x86_64.
-#[cfg(all(not(target_os = "macos"), any(feature = "gui", feature = "tui-update")))]
-fn windows_arch_tag() -> &'static str {
-    if cfg!(target_arch = "x86") {
-        "x86"
-    } else if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    }
-}
-
 impl Default for UpdateCheckConfig {
     fn default() -> Self {
         UpdateCheckConfig {
@@ -414,10 +401,9 @@ pub fn check_for_updates(
     // in-app update. Naming is set by .github/workflows/release.yml:
     //   Rusty-Backup-windows-<arch>-<version>.zip        (egui)
     //   Rusty-Backup-Win32-windows-<arch>-<version>.zip  (the Win32 shell)
-    //   Rusty-Backup-CLI-windows-<arch>-<version>.exe
     //   Rusty-Backup-macos-<arch>-<version>.dmg          (egui; the AppKit shell's own prefix)
-    //   rb-cli-macos-<arch>-<version>.zip
-    let (asset_url, cli_asset_url) = match_assets(&release.assets, &asset_patterns());
+    //   rb-cli-{windows,macos}-<arch>-<version>.zip, rb-cli-linux[-musl]-<arch>-<version>.tar.gz
+    let (asset_url, cli_asset_url) = match_assets(&release.assets, gui_asset(), cli_asset_prefix());
 
     Ok(UpdateInfo {
         current_version: current.to_string(),
@@ -429,47 +415,76 @@ pub fn check_for_updates(
     })
 }
 
-/// The GUI package and the CLI asset among `assets` for the `patterns` of [`asset_patterns`].
+/// The GUI package (prefix, extension) and the CLI archive (prefix) among `assets`.
 #[cfg(any(feature = "gui", feature = "tui-update"))]
 fn match_assets(
     assets: &[GithubAsset],
-    patterns: &(String, &'static str, &'static str, String),
+    gui: Option<(String, &str)>,
+    cli: Option<String>,
 ) -> (Option<String>, Option<String>) {
-    let (gui_prefix, gui_ext, cli_prefix, cli_arch) = patterns;
-    let gui = assets
-        .iter()
-        .find(|a| a.name.starts_with(gui_prefix) && a.name.to_ascii_lowercase().ends_with(gui_ext))
-        .map(|a| a.browser_download_url.clone());
-    let cli = assets
-        .iter()
-        .find(|a| a.name.starts_with(cli_prefix) && a.name.contains(cli_arch.as_str()))
-        .map(|a| a.browser_download_url.clone());
-    (gui, cli)
+    let find = |prefix: &str, exts: &[&str]| {
+        assets
+            .iter()
+            .find(|a| {
+                let name = a.name.to_ascii_lowercase();
+                a.name.starts_with(prefix) && exts.iter().any(|e| name.ends_with(e))
+            })
+            .map(|a| a.browser_download_url.clone())
+    };
+    (
+        gui.and_then(|(prefix, ext)| find(&prefix, &[ext])),
+        cli.and_then(|prefix| find(&prefix, &[".zip", ".tar.gz"])),
+    )
 }
 
-/// This platform's GUI asset prefix and extension, then its CLI asset prefix and arch part.
+/// The running GUI's package in a release: its prefix and extension. Linux updates its AppImage.
 #[cfg(any(feature = "gui", feature = "tui-update"))]
-fn asset_patterns() -> (String, &'static str, &'static str, String) {
+fn gui_asset() -> Option<(String, &'static str)> {
     #[cfg(target_os = "macos")]
-    {
-        let arch = mac::arch_tag();
-        (
-            format!("{}-macos-{}-", mac::dmg_prefix(), arch),
-            ".dmg",
-            "rb-cli-macos-",
-            format!("macos-{}-", arch),
-        )
+    let found = Some((
+        format!("{}-macos-{}-", mac::dmg_prefix(), mac::arch_tag()),
+        ".dmg",
+    ));
+    #[cfg(windows)]
+    let found = cli_arch_tag("windows", std::env::consts::ARCH, false).map(|arch| {
+        let gui = crate::os::windows_gui::WindowsGui::current();
+        (format!("{}-{arch}-", gui.zip_prefix()), ".zip")
+    });
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let found = None;
+    found
+}
+
+/// This build's rb-cli archive in a release, up to the version; `None` where CI ships none.
+#[cfg(any(feature = "gui", feature = "tui-update"))]
+fn cli_asset_prefix() -> Option<String> {
+    // CI's ppc64 build is big-endian; the arch name alone can't tell ppc64le apart.
+    if cfg!(all(target_arch = "powerpc64", target_endian = "little")) {
+        return None;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let zip = format!(
-            "{}-{}-",
-            crate::os::windows_gui::WindowsGui::current().zip_prefix(),
-            windows_arch_tag()
-        );
-        let arch = format!("windows-{}-", windows_arch_tag());
-        (zip, ".zip", "Rusty-Backup-CLI-windows", arch)
-    }
+    let musl = cfg!(target_env = "musl");
+    let os = match (std::env::consts::OS, musl) {
+        ("linux", true) => "linux-musl",
+        (os, _) => os,
+    };
+    let arch = cli_arch_tag(os, std::env::consts::ARCH, cfg!(target_feature = "sse2"))?;
+    Some(format!("rb-cli-{os}-{arch}-"))
+}
+
+/// The arch part of a release name for `os` (as the names spell it) and Rust's `arch`.
+#[cfg(any(feature = "gui", feature = "tui-update"))]
+fn cli_arch_tag(os: &str, arch: &str, sse2: bool) -> Option<&'static str> {
+    Some(match (os, arch) {
+        ("windows", "x86") => "x86",
+        ("windows" | "macos" | "linux" | "linux-musl", "x86_64") => "x64",
+        ("windows" | "macos" | "linux" | "linux-musl", "aarch64") => "arm64",
+        ("linux-musl", "x86") if sse2 => "i686",
+        ("linux-musl", "x86") => "i586",
+        ("linux", "riscv64") => "riscv64",
+        ("linux" | "linux-musl", "powerpc") => "ppc32",
+        ("linux" | "linux-musl", "powerpc64") => "ppc64",
+        _ => return None,
+    })
 }
 
 /// No release asset is this big; a larger one is refused rather than held in memory (RT-002).
@@ -612,38 +627,52 @@ fn apply_zip_update(
     // and we have a writable install dir. rb-cli is not running, so a plain
     // copy is safe. Failures here never abort the GUI update.
     if let Some(cli_url) = info.cli_asset_url.as_ref() {
-        let _ = update_sidecar_cli(cli_url);
+        if let Err(e) = update_sidecar_cli(cli_url) {
+            log::warn!("rb-cli beside the app was not updated: {e}");
+        }
     }
 
     Ok(())
 }
 
-/// macOS / Linux in-place self-update for the **`rb-cli` binary**, via the
-/// classic temp-file + `rename` swap: download the CLI asset, extract the
-/// `rb-cli` executable, write it beside the running binary, mark it executable,
-/// then atomically `rename` it over the running file. On Unix a running
-/// program keeps its old inode open, so replacing the directory entry is safe;
-/// the new bytes take effect on the next launch (or the re-exec the caller
-/// performs). Returns the path that was replaced.
-///
-/// Conservative by design: it only proceeds when it can positively extract a
-/// non-empty `rb-cli` executable from a recognized asset (`.zip`, `.tar.gz`, or
-/// a raw ELF/Mach-O binary). Anything ambiguous errors out so the caller can
-/// fall back to printing the download link rather than clobbering the binary.
-#[cfg(all(unix, any(feature = "tui-update", feature = "gui")))]
-pub fn download_and_apply_cli_update_unix(
+/// Replace the running `rb-cli` with the release's: download its archive, take the executable out
+/// and swap it in. Returns the path replaced; anything but a valid rb-cli leaves it alone.
+#[cfg(all(any(unix, windows), any(feature = "tui-update", feature = "gui")))]
+pub fn download_and_apply_cli_update(
     info: &UpdateInfo,
     progress: &dyn Fn(u64, Option<u64>),
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
-
     let asset_url = info
         .cli_asset_url
         .as_ref()
-        .or(info.asset_url.as_ref())
         .ok_or("No downloadable rb-cli asset for this platform/arch")?;
-
     let exe = std::env::current_exe()?;
+    let bytes = download_bytes(asset_url, progress)?;
+    let new_bytes = extract_cli_binary(asset_url, &bytes)?;
+    swap_running_cli(&exe, &new_bytes)?;
+    Ok(exe)
+}
+
+/// Windows can't overwrite a running exe, so `self_replace` moves it aside first.
+#[cfg(all(windows, any(feature = "tui-update", feature = "gui")))]
+fn swap_running_cli(
+    _exe: &std::path::Path,
+    new_bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let staging = tempfile::Builder::new().prefix("rb-update-").tempdir()?;
+    let new_exe = staging.path().join("rb-cli.exe");
+    fs::write(&new_exe, new_bytes)?;
+    replace_running_exe(&new_exe)
+}
+
+/// Unix: a temp file beside the binary, renamed over it (the running program keeps its inode).
+#[cfg(all(unix, any(feature = "tui-update", feature = "gui")))]
+fn swap_running_cli(
+    exe: &std::path::Path,
+    new_bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
     let exe_name = exe
         .file_name()
         .and_then(|n| n.to_str())
@@ -654,19 +683,13 @@ pub fn download_and_apply_cli_update_unix(
         .ok_or("cannot determine the install directory")?
         .to_path_buf();
 
-    let bytes = download_bytes(asset_url, progress)?;
-    let new_bytes = extract_cli_binary(asset_url, &bytes, &exe_name)?;
-    if new_bytes.len() < 4 || !looks_like_unix_executable(&new_bytes) {
-        return Err("downloaded asset did not contain a valid rb-cli executable".into());
-    }
-
     // Stage into the install dir (same filesystem) so the final rename is atomic.
     let tmp = install_dir.join(format!(".{exe_name}.update.tmp"));
     let _ = fs::remove_file(&tmp);
     {
         let mut f = fs::File::create(&tmp)?;
         use std::io::Write;
-        f.write_all(&new_bytes)?;
+        f.write_all(new_bytes)?;
         f.flush()?;
         f.sync_all()?;
         let mut perms = f.metadata()?.permissions();
@@ -675,33 +698,36 @@ pub fn download_and_apply_cli_update_unix(
     }
     // A signed rb-cli only gives way to one signed by the same team, as the app does (RT-001).
     #[cfg(target_os = "macos")]
-    if let Some(team) = mac::team_id(&exe) {
+    if let Some(team) = mac::team_id(exe) {
         if mac::team_id(&tmp).as_deref() != Some(team.as_str()) {
             let _ = fs::remove_file(&tmp);
             return Err("the downloaded rb-cli is not signed by the same developer".into());
         }
     }
     // Atomic replace of the running binary's directory entry.
-    if let Err(e) = fs::rename(&tmp, &exe) {
+    if let Err(e) = fs::rename(&tmp, exe) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("could not replace {}: {e}", exe.display()).into());
     }
-    Ok(exe)
+    Ok(())
 }
 
-/// Extract the `rb-cli` executable bytes from a downloaded asset. Handles a
-/// `.zip`, a `.tar.gz`/`.tgz`, or a raw binary (the URL has no archive
-/// extension and the bytes carry an ELF / Mach-O magic).
-#[cfg(all(unix, any(feature = "tui-update", feature = "gui")))]
-fn extract_cli_binary(
-    url: &str,
-    bytes: &[u8],
-    exe_name: &str,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+/// The `rb-cli` executable inside a downloaded asset: a `.zip`, a `.tar.gz`, or the bare binary.
+#[cfg(all(any(unix, windows), any(feature = "tui-update", feature = "gui")))]
+fn extract_cli_binary(url: &str, bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let found = cli_binary_in(url, bytes)?;
+    match looks_like_executable(&found) {
+        true => Ok(found),
+        false => Err("downloaded asset did not contain a valid rb-cli executable".into()),
+    }
+}
+
+#[cfg(all(any(unix, windows), any(feature = "tui-update", feature = "gui")))]
+fn cli_binary_in(url: &str, bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let lower = url.to_ascii_lowercase();
     let matches_name = |name: &str| {
         let leaf = name.rsplit('/').next().unwrap_or(name);
-        leaf == exe_name || leaf == "rb-cli"
+        leaf == "rb-cli" || leaf == "rb-cli.exe"
     };
     if lower.ends_with(".zip") {
         use crate::compat::ZipEntryName as _;
@@ -733,7 +759,7 @@ fn extract_cli_binary(
             }
         }
         Err("rb-cli not found inside the .tar.gz asset".into())
-    } else if looks_like_unix_executable(bytes) {
+    } else if looks_like_executable(bytes) {
         // A bare binary asset.
         Ok(bytes.to_vec())
     } else {
@@ -741,9 +767,15 @@ fn extract_cli_binary(
     }
 }
 
+/// True when `bytes` begins with a PE (Windows) magic number.
+#[cfg(all(windows, any(feature = "tui-update", feature = "gui")))]
+fn looks_like_executable(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && bytes.starts_with(b"MZ")
+}
+
 /// True when `bytes` begins with an ELF (Linux) or Mach-O (macOS) magic number.
 #[cfg(all(unix, any(feature = "tui-update", feature = "gui")))]
-fn looks_like_unix_executable(bytes: &[u8]) -> bool {
+fn looks_like_executable(bytes: &[u8]) -> bool {
     if bytes.len() < 4 {
         return false;
     }
@@ -787,9 +819,14 @@ fn update_sidecar_cli(cli_url: &str) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let bytes = download_bytes(cli_url, &|_, _| {})?;
-    // rb-cli is not running -> a plain overwrite is safe.
-    fs::write(&target, bytes)?;
-    Ok(())
+    let new_cli = extract_cli_binary(cli_url, &bytes)?;
+    // Staged beside it, so a failed write never leaves half an rb-cli.
+    let staged = target.with_extension("exe.new");
+    let swapped = fs::write(&staged, new_cli).and_then(|()| fs::rename(&staged, &target));
+    if swapped.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    Ok(swapped?)
 }
 
 #[cfg(all(
@@ -1009,7 +1046,7 @@ pub(crate) mod mac {
     any(feature = "tui-update", feature = "gui")
 ))]
 mod mac_update_tests {
-    use super::{asset_patterns, match_assets, GithubAsset};
+    use super::{cli_asset_prefix, gui_asset, match_assets, GithubAsset};
 
     fn asset(name: &str) -> GithubAsset {
         GithubAsset {
@@ -1034,7 +1071,7 @@ mod mac_update_tests {
             asset(&format!("rb-cli-macos-{arch}-1.zip")),
         ];
         // A test binary is not rusty-backup-appkit, so it counts as egui.
-        let (gui, cli) = match_assets(&assets, &asset_patterns());
+        let (gui, cli) = match_assets(&assets, gui_asset(), cli_asset_prefix());
         assert_eq!(
             gui.as_deref(),
             Some(format!("https://example.invalid/Rusty-Backup-macos-{arch}-1.dmg").as_str())
@@ -1046,29 +1083,36 @@ mod mac_update_tests {
     }
 }
 
-#[cfg(all(test, unix, any(feature = "tui-update", feature = "gui")))]
+#[cfg(all(test, any(unix, windows), any(feature = "tui-update", feature = "gui")))]
 mod cli_update_tests {
-    use super::{extract_cli_binary, looks_like_unix_executable};
+    use super::extract_cli_binary;
     use std::io::Write;
 
-    /// A minimal ELF header magic + filler so the bytes read as an executable.
-    fn fake_elf() -> Vec<u8> {
-        let mut v = vec![0x7f, b'E', b'L', b'F'];
+    /// This platform's executable magic + filler.
+    fn fake_exe() -> Vec<u8> {
+        let magic: &[u8] = if cfg!(windows) {
+            b"MZ\x90\0"
+        } else {
+            b"\x7fELF"
+        };
+        let mut v = magic.to_vec();
         v.extend_from_slice(&[0u8; 60]);
         v
     }
 
     #[test]
+    #[cfg(unix)]
     fn detects_elf_and_macho_magic() {
-        assert!(looks_like_unix_executable(&fake_elf()));
-        assert!(looks_like_unix_executable(&[0xfe, 0xed, 0xfa, 0xcf, 0, 0])); // Mach-O 64
-        assert!(!looks_like_unix_executable(b"PK\x03\x04")); // a zip header
-        assert!(!looks_like_unix_executable(&[0u8; 2]));
+        use super::looks_like_executable;
+        assert!(looks_like_executable(&fake_exe()));
+        assert!(looks_like_executable(&[0xfe, 0xed, 0xfa, 0xcf, 0, 0])); // Mach-O 64
+        assert!(!looks_like_executable(b"PK\x03\x04")); // a zip header
+        assert!(!looks_like_executable(&[0u8; 2]));
     }
 
     #[test]
     fn extracts_rb_cli_from_zip() {
-        let elf = fake_elf();
+        let elf = fake_exe();
         let mut buf = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
@@ -1079,13 +1123,13 @@ mod cli_update_tests {
             zip.write_all(&elf).unwrap();
             zip.finish().unwrap();
         }
-        let got = extract_cli_binary("https://x/Rusty-Backup-linux.zip", &buf, "rb-cli").unwrap();
+        let got = extract_cli_binary("https://x/Rusty-Backup-linux.zip", &buf).unwrap();
         assert_eq!(got, elf);
     }
 
     #[test]
     fn extracts_rb_cli_from_tar_gz() {
-        let elf = fake_elf();
+        let elf = fake_exe();
         let mut gz = Vec::new();
         {
             let enc = flate2::write::GzEncoder::new(&mut gz, flate2::Compression::default());
@@ -1098,14 +1142,14 @@ mod cli_update_tests {
                 .unwrap();
             tar.into_inner().unwrap().finish().unwrap();
         }
-        let got = extract_cli_binary("https://x/rb-cli.tar.gz", &gz, "rb-cli").unwrap();
+        let got = extract_cli_binary("https://x/rb-cli.tar.gz", &gz).unwrap();
         assert_eq!(got, elf);
     }
 
     #[test]
     fn raw_binary_asset_passes_through() {
-        let elf = fake_elf();
-        let got = extract_cli_binary("https://x/rb-cli", &elf, "rb-cli").unwrap();
+        let elf = fake_exe();
+        let got = extract_cli_binary("https://x/rb-cli", &elf).unwrap();
         assert_eq!(got, elf);
     }
 
@@ -1119,7 +1163,174 @@ mod cli_update_tests {
             zip.write_all(b"not the cli").unwrap();
             zip.finish().unwrap();
         }
-        assert!(extract_cli_binary("https://x/win.zip", &buf, "rb-cli").is_err());
+        assert!(extract_cli_binary("https://x/win.zip", &buf).is_err());
+    }
+
+    #[test]
+    fn an_rb_cli_that_is_no_executable_is_refused() {
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            zip.start_file("rb-cli.exe", opts).unwrap();
+            zip.write_all(b"PK not an executable").unwrap();
+            zip.finish().unwrap();
+        }
+        assert!(extract_cli_binary("https://x/win.zip", &buf).is_err());
+    }
+}
+
+/// Asset matching against the names `.github/workflows/release.yml` publishes (LCO-005).
+#[cfg(all(test, any(feature = "gui", feature = "tui-update")))]
+mod asset_name_tests {
+    use super::{cli_arch_tag, cli_asset_prefix, gui_asset, match_assets, GithubAsset};
+
+    /// Every asset of release v2026-12-09-00-35 whose name starts like an app or rb-cli package.
+    const RELEASE: &[&str] = &[
+        "rb-cli-linux-arm64-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-musl-arm64-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-musl-i586-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-musl-i686-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-musl-ppc32-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-musl-ppc64-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-musl-x64-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-ppc32-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-ppc64-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-riscv64-2026-12-09-00-35.tar.gz",
+        "rb-cli-linux-x64-2026-12-09-00-35.tar.gz",
+        "rb-cli-macos-arm64-2026-12-09-00-35.zip",
+        "rb-cli-macos-vintage-x64-2026-12-09-00-35.zip",
+        "rb-cli-macos-x64-2026-12-09-00-35.zip",
+        "rb-cli-mini-armv7",
+        "rb-cli-mini-armv7-linux-2026-12-09-00-35.tar.gz",
+        "rb-cli-solaris9-sparc64-2026-12-09-00-35.tar.gz",
+        "rb-cli-win7-x64-2026-12-09-00-35.zip",
+        "rb-cli-win7-x86-2026-12-09-00-35.zip",
+        "rb-cli-windows-arm64-2026-12-09-00-35.zip",
+        "rb-cli-windows-x64-2026-12-09-00-35.zip",
+        "rb-cli-windows-x86-2026-12-09-00-35.zip",
+        "Rusty-Backup-AppKit-macos-arm64-2026-12-09-00-35.dmg",
+        "Rusty-Backup-AppKit-macos-x64-2026-12-09-00-35.dmg",
+        "Rusty-Backup-Cocoa-macos-vintage-x64-2026-12-09-00-35.dmg",
+        "Rusty-Backup-GTK-linux-arm64-2026-12-09-00-35.AppImage",
+        "Rusty-Backup-GTK-linux-arm64-2026-12-09-00-35.AppImage.zsync",
+        "Rusty-Backup-GTK-linux-arm64-2026-12-09-00-35.deb",
+        "Rusty-Backup-GTK-linux-arm64-2026-12-09-00-35.pkg.tar.zst",
+        "Rusty-Backup-GTK-linux-arm64-2026-12-09-00-35.rpm",
+        "Rusty-Backup-GTK-linux-riscv64-2026-12-09-00-35.deb",
+        "Rusty-Backup-GTK-linux-riscv64-2026-12-09-00-35.rpm",
+        "Rusty-Backup-GTK-linux-riscv64-2026-12-09-00-35.tar.gz",
+        "Rusty-Backup-GTK-linux-x64-2026-12-09-00-35.AppImage",
+        "Rusty-Backup-GTK-linux-x64-2026-12-09-00-35.AppImage.zsync",
+        "Rusty-Backup-GTK-linux-x64-2026-12-09-00-35.deb",
+        "Rusty-Backup-GTK-linux-x64-2026-12-09-00-35.pkg.tar.zst",
+        "Rusty-Backup-GTK-linux-x64-2026-12-09-00-35.rpm",
+        "Rusty-Backup-Win32-Setup-windows-arm64-2026-12-09-00-35.exe",
+        "Rusty-Backup-Win32-Setup-windows-x64-2026-12-09-00-35.exe",
+        "Rusty-Backup-Win32-Setup-windows-x86-2026-12-09-00-35.exe",
+        "Rusty-Backup-Win32-windows-arm64-2026-12-09-00-35.zip",
+        "Rusty-Backup-Win32-windows-x64-2026-12-09-00-35.zip",
+        "Rusty-Backup-Win32-windows-x86-2026-12-09-00-35.zip",
+    ];
+
+    fn assets() -> Vec<GithubAsset> {
+        RELEASE
+            .iter()
+            .map(|n| GithubAsset {
+                name: n.to_string(),
+                browser_download_url: n.to_string(),
+            })
+            .collect()
+    }
+
+    fn cli_for(os: &str, arch: &str, sse2: bool) -> Option<String> {
+        let tag = cli_arch_tag(os, arch, sse2)?;
+        match_assets(&assets(), None, Some(format!("rb-cli-{os}-{tag}-"))).1
+    }
+
+    #[test]
+    fn every_build_finds_its_own_rb_cli() {
+        for (os, arch, sse2, want) in [
+            ("windows", "x86_64", true, "rb-cli-windows-x64-"),
+            ("windows", "x86", true, "rb-cli-windows-x86-"),
+            ("windows", "aarch64", false, "rb-cli-windows-arm64-"),
+            ("macos", "x86_64", true, "rb-cli-macos-x64-"),
+            ("macos", "aarch64", false, "rb-cli-macos-arm64-"),
+            ("linux", "x86_64", true, "rb-cli-linux-x64-"),
+            ("linux", "aarch64", false, "rb-cli-linux-arm64-"),
+            ("linux", "riscv64", false, "rb-cli-linux-riscv64-"),
+            ("linux", "powerpc", false, "rb-cli-linux-ppc32-"),
+            ("linux", "powerpc64", false, "rb-cli-linux-ppc64-"),
+            ("linux-musl", "x86_64", true, "rb-cli-linux-musl-x64-"),
+            ("linux-musl", "aarch64", false, "rb-cli-linux-musl-arm64-"),
+            ("linux-musl", "x86", true, "rb-cli-linux-musl-i686-"),
+            ("linux-musl", "x86", false, "rb-cli-linux-musl-i586-"),
+            ("linux-musl", "powerpc", false, "rb-cli-linux-musl-ppc32-"),
+            ("linux-musl", "powerpc64", false, "rb-cli-linux-musl-ppc64-"),
+        ] {
+            let got = cli_for(os, arch, sse2);
+            assert!(
+                got.as_deref().is_some_and(|n| n.starts_with(want)),
+                "{os} {arch}: {got:?}"
+            );
+        }
+        // CI ships none of these, so no other build's archive may stand in for them.
+        for (os, arch) in [("linux", "x86"), ("freebsd", "x86_64"), ("linux", "arm")] {
+            assert_eq!(cli_for(os, arch, true), None, "{os} {arch}");
+        }
+    }
+
+    #[test]
+    fn a_gui_and_its_rb_cli_never_take_each_others_package() {
+        for arch in ["x64", "x86", "arm64"] {
+            let gui = Some((format!("Rusty-Backup-Win32-windows-{arch}-"), ".zip"));
+            let cli = Some(format!("rb-cli-windows-{arch}-"));
+            let (gui, cli) = match_assets(&assets(), gui, cli);
+            let v = "2026-12-09-00-35";
+            assert_eq!(
+                gui,
+                Some(format!("Rusty-Backup-Win32-windows-{arch}-{v}.zip"))
+            );
+            assert_eq!(cli, Some(format!("rb-cli-windows-{arch}-{v}.zip")));
+        }
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn this_build_finds_its_rb_cli() {
+        let (_, cli) = match_assets(&assets(), gui_asset(), cli_asset_prefix());
+        let os = std::env::consts::OS;
+        assert!(cli.is_some_and(|n| n.starts_with(&format!("rb-cli-{os}-"))));
+    }
+
+    #[test]
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn linux_offers_no_gui_package() {
+        assert_eq!(gui_asset(), None);
+        if let Some(prefix) = cli_asset_prefix() {
+            assert!(prefix.starts_with("rb-cli-"));
+        }
+    }
+
+    /// A renamed package in release.yml fails here instead of in a user's `rb-cli update`.
+    #[test]
+    fn release_yml_still_publishes_these_names() {
+        let yml = concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows/release.yml");
+        // The vintage and cross manifests reuse this file from another folder.
+        let Ok(yml) = std::fs::read_to_string(yml) else {
+            return;
+        };
+        for name in [
+            "rb-cli-windows-${{ matrix.arch }}-",
+            "rb-cli-windows-arm64-",
+            "rb-cli-macos-${{ matrix.arch }}-",
+            "rb-cli-linux-${{ matrix.arch }}-",
+            "rb-cli-linux-musl-${{ matrix.arch }}-",
+            "Rusty-Backup-Win32-windows-${{ matrix.arch }}-",
+            "Rusty-Backup-Win32-windows-arm64-",
+        ] {
+            assert!(yml.contains(name), "release.yml no longer publishes {name}");
+        }
     }
 }
 

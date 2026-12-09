@@ -383,8 +383,10 @@ impl BackupScreen {
         self.recent_files.borrow_mut().clear();
     }
 
+    /// Running, or started and waiting for the minimum sizes: the disk is spoken for either way.
     pub fn is_running(&self) -> bool {
-        self.ctrl.borrow().is_running()
+        let c = self.ctrl.borrow();
+        c.is_running() || c.start_pending()
     }
 
     pub fn apply(&self, action: BackupAction) {
@@ -664,7 +666,7 @@ impl BackupScreen {
     }
 
     fn show(&self, s: Shown) {
-        ui::set_text(self.source, &s.source);
+        ui::set_caption(self.source, &s.source);
         let notice = self.busy.get().map(busy_elsewhere_notice);
         ui::set_text(self.busy_note, notice.as_deref().unwrap_or(""));
         ui::set_visible(self.busy_note, notice.is_some());

@@ -58,21 +58,22 @@ enum Cmd {
 struct Shape {
     kind: TableKind,
     boot: BootStyle,
-    rows: Vec<(bool, bool, bool, Vec<SizeMode>)>,
-    gaps: Vec<(u64, u64, String)>,
+    rows: Vec<RowShape>,
 }
+
+/// A row's number and start, what kind of row it is, and its size choices.
+type RowShape = (usize, u64, (bool, bool, bool), Vec<SizeMode>);
 
 impl Shape {
     fn of(v: &TableEditView) -> Shape {
-        let rows = v
-            .rows
-            .iter()
-            .map(|r| (r.deleted, r.extended, r.logical, r.mode_choices()));
+        let rows = v.rows.iter().map(|r| {
+            let kind = (r.deleted, r.extended, r.logical);
+            (r.index, r.start_lba, kind, r.mode_choices())
+        });
         Shape {
             kind: v.kind,
             boot: v.boot_style,
             rows: rows.collect(),
-            gaps: v.gaps.clone(),
         }
     }
 }
@@ -107,6 +108,8 @@ pub struct EditorWindow {
     shape: RefCell<Option<Shape>>,
     gaps_caption: HWND,
     gaps: RefCell<Vec<HWND>>,
+    /// The free gaps shown; they follow the sizes typed, so they are built apart from the rows.
+    gaps_shown: RefCell<Option<Vec<(u64, u64, String)>>>,
     add_head: HWND,
     add_captions: [HWND; 3],
     add_start: HWND,
@@ -178,6 +181,7 @@ impl EditorWindow {
             shape: RefCell::default(),
             gaps_caption: ui::cell_label(w, ""),
             gaps: RefCell::default(),
+            gaps_shown: RefCell::default(),
             add_head: ui::label(w, "Add Partition"),
             add_captions,
             add_start: ui::edit(w, ids::TABLE_ADD_START),
@@ -233,6 +237,10 @@ impl EditorWindow {
             if rebuilt {
                 self.build(v);
                 *self.shape.borrow_mut() = Some(shape);
+            }
+            let gaps = self.gaps_shown.borrow().as_ref() != Some(&v.gaps);
+            if gaps {
+                self.build_gaps(v);
             }
             for (row, c) in v.rows.iter().zip(self.rows.borrow().iter()) {
                 if let Some((entry, _, note)) = &c.kind {
@@ -293,7 +301,7 @@ impl EditorWindow {
                     .unwrap_or_default(),
             );
             ui::set_enabled(self.apply, v.can_apply);
-            if rebuilt {
+            if rebuilt || gaps {
                 self.layout();
             }
         });
@@ -305,7 +313,7 @@ impl EditorWindow {
         partition_bar::show(bar, b.layout_segments(), None);
     }
 
-    /// Rebuild the row grid and the gap buttons for `v`'s shape.
+    /// Rebuild the row grid for `v`'s shape.
     fn build(&self, v: &TableEditView) {
         let w = self.window;
         for c in self.rows.borrow_mut().drain(..) {
@@ -333,10 +341,6 @@ impl EditorWindow {
                 // SAFETY: our own controls, rebuilt for the new shape.
                 let _ = unsafe { DestroyWindow(h) };
             }
-        }
-        for h in self.gaps.borrow_mut().drain(..) {
-            // SAFETY: as above.
-            let _ = unsafe { DestroyWindow(h) };
         }
         let mut cmds = self.fixed_cmds();
         let mut rows = Vec::new();
@@ -448,6 +452,20 @@ impl EditorWindow {
             rows.push(c);
         }
         *self.rows.borrow_mut() = rows;
+        *self.cmds.borrow_mut() = cmds;
+        // The new command list has no gaps yet.
+        self.gaps_shown.replace(None);
+    }
+
+    /// Rebuild the gap buttons, leaving the row being typed in alone.
+    fn build_gaps(&self, v: &TableEditView) {
+        let w = self.window;
+        let mut cmds = self.cmds.borrow().clone();
+        cmds.retain(|(_, c)| !matches!(c, Cmd::Gap(..)));
+        for h in self.gaps.borrow_mut().drain(..) {
+            // SAFETY: our own buttons, rebuilt for the new gaps.
+            let _ = unsafe { DestroyWindow(h) };
+        }
         let caption = if v.gaps.is_empty() {
             "No unallocated space on this disk."
         } else {
@@ -464,6 +482,7 @@ impl EditorWindow {
             })
             .collect();
         *self.gaps.borrow_mut() = gaps;
+        *self.gaps_shown.borrow_mut() = Some(v.gaps.clone());
         *self.cmds.borrow_mut() = cmds;
     }
 

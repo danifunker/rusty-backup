@@ -455,6 +455,7 @@ impl InspectScreen {
     }
 
     pub fn apply(&self, action: InspectAction) {
+        self.release_disks();
         let effects = self.ctrl.borrow_mut().apply(action);
         self.after(effects);
     }
@@ -538,6 +539,7 @@ impl InspectScreen {
     }
 
     pub fn tick(&self) {
+        self.release_disks();
         self.remote_pick.tick();
         self.browse.tick();
         let writer = self.writer.borrow().clone();
@@ -673,6 +675,9 @@ impl InspectScreen {
         {
             return;
         }
+        self.release_disks();
+        // The browse view's staged edits counted first: they refuse the resize.
+        self.after(Vec::new());
         let source = self.ctrl.borrow_mut().resize_image_source();
         match source {
             Ok(source) => {
@@ -683,6 +688,9 @@ impl InspectScreen {
                     source,
                 );
                 *self.resize_image.borrow_mut() = Some(d);
+                self.ctrl.borrow_mut().hold_disk();
+                // The browse view closes before the image changes under it.
+                self.after(Vec::new());
             }
             Err(e) => crate::app::append_log(vec![(LogLevel::Error, e)]),
         }
@@ -692,6 +700,7 @@ impl InspectScreen {
         if self.resize.borrow().as_ref().is_some_and(|d| d.is_open()) {
             return;
         }
+        self.release_disks();
         // The browse view's staged edits counted first, then its close and any refusal carried out.
         self.after(Vec::new());
         let plan = self.ctrl.borrow_mut().begin_resize();
@@ -700,12 +709,17 @@ impl InspectScreen {
             let d = ResizeWindow::open(self.owner, self.notify.clone(), self.host.clone(), plan);
             d.set_devices(&self.devices.borrow());
             *self.resize.borrow_mut() = Some(d);
+            self.ctrl.borrow_mut().hold_disk();
         }
+    }
+
+    fn hfs_open(&self) -> bool {
+        self.hfs.borrow().as_ref().is_some_and(|d| d.is_open())
     }
 
     /// Resize Alto Disk: a dialog with its own controller, on the open image file.
     fn open_alto(&self) {
-        if self.alto.borrow().is_some() {
+        if self.alto.borrow().as_ref().is_some_and(|d| d.is_open()) {
             return;
         }
         let source = self.ctrl.borrow().alto_resize_source();
@@ -732,11 +746,21 @@ impl InspectScreen {
         *self.devices.borrow_mut() = devices.to_vec();
     }
 
-    /// The disk job running here, by name, for the other tabs' locks.
-    #[allow(dead_code)] // read by the app once a second tab runs jobs
+    /// The disk job running here, by name, for the other tabs' locks and the question on quitting.
     pub fn running_job(&self) -> Option<&'static str> {
         if let Some(job) = self.ctrl.borrow().running_job() {
             Some(job)
+        } else if self.browse.writing() {
+            Some("Inspect: Browse")
+        } else if self
+            .resize_image
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.is_running())
+        {
+            Some("Inspect: Expand Image")
+        } else if self.alto.borrow().as_ref().is_some_and(|d| d.is_running()) {
+            Some("Inspect: Resize Alto Disk")
         } else if self
             .resize
             .borrow()
@@ -755,6 +779,28 @@ impl InspectScreen {
             Some("Inspect: Physical Disk Export")
         } else {
             None
+        }
+    }
+
+    /// Closing the window now would lose the browse view's edits.
+    pub fn quit_needs_asking(&self) -> bool {
+        self.browse.quit_needs_asking()
+    }
+
+    pub fn hold_quit(&self) {
+        self.browse.hold_quit();
+    }
+
+    /// Let the disk go once neither resize window is up.
+    fn release_disks(&self) {
+        let up = self.resize.borrow().as_ref().is_some_and(|d| d.is_open())
+            || self
+                .resize_image
+                .borrow()
+                .as_ref()
+                .is_some_and(|d| d.is_open());
+        if !up {
+            self.ctrl.borrow_mut().release_disks();
         }
     }
 
@@ -852,6 +898,10 @@ impl InspectScreen {
                 self.backup_closed.set(true);
                 None
             }
+            // One at a time: a second window would orphan the first, even mid-write (W32-012).
+            HostRequest::ExpandHfs(_) if self.hfs_open() => {
+                Some("Close the open Expand HFS window first.".to_string())
+            }
             HostRequest::ExpandHfs(source) => {
                 let d = ExpandHfsWindow::open(
                     self.owner,
@@ -936,7 +986,7 @@ impl InspectScreen {
     }
 
     fn show(&self, s: Shown) {
-        ui::set_text(self.source, &s.source);
+        ui::set_caption(self.source, &s.source);
         let open = s.remote.is_some();
         for h in [self.pick_another, self.backup_remote, self.close_remote] {
             ui::set_visible(h, open);
@@ -1145,7 +1195,7 @@ impl InspectScreen {
         let picked = unsafe {
             let menu = CreatePopupMenu().ok()?;
             let add = |flags, id: usize, text: &str| {
-                let t = ui::wide(&ui::plain(text));
+                let t = ui::caption(text);
                 let _ = AppendMenuW(menu, flags, id, PCWSTR(t.as_ptr()));
             };
             add(MF_STRING | MF_GRAYED, 0, "Recent files");

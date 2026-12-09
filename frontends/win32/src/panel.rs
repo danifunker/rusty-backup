@@ -17,11 +17,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::NMHDR;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect,
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, LoadCursorW,
     RegisterClassW, SetWindowLongPtrW, SetWindowPos, CW_USEDEFAULT, GWLP_USERDATA, HMENU,
-    SWP_NOZORDER, WM_CLOSE, WM_COMMAND, WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NOTIFY, WM_SIZE,
-    WM_VSCROLL, WNDCLASSW, WS_CAPTION,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_MOUSEWHEEL, WM_NOTIFY, WM_SIZE, WM_VSCROLL, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::layout::{self, Rect};
@@ -87,6 +87,20 @@ fn combo_codes(from: HWND, code: u32) -> Vec<u32> {
     })
 }
 
+/// The pick delivered at close-up may have put the list back (a cancelled dialog), so what the
+/// late real notification is checked against is the selection as it stands now.
+fn settle_sent(from: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, CB_GETCURSEL};
+    // SAFETY: a plain combo query; a list destroyed meanwhile answers 0 and is never asked again.
+    let now = unsafe { SendMessageW(from, CB_GETCURSEL, None, None).0 };
+    let key = from.0 as isize;
+    SENT.with(|s| {
+        for held in s.borrow_mut().iter_mut().filter(|(h, _)| *h == key) {
+            held.1 = now;
+        }
+    });
+}
+
 /// Send `hwnd`'s function keys to `hook` first, as GTK forwards a window's keys to its screen.
 pub fn set_keys(hwnd: HWND, hook: KeyHook) {
     KEYS.with(|k| {
@@ -112,6 +126,7 @@ pub fn register(hwnd: HWND, handler: Weak<dyn Handler>) {
 }
 
 pub fn unregister(hwnd: HWND) {
+    FOCUS.with(|f| f.borrow_mut().retain(|(w, _)| *w != hwnd.0 as isize));
     PANELS.with(|p| p.borrow_mut().retain(|(h, _)| *h != hwnd.0 as isize));
     KEYS.with(|k| k.borrow_mut().retain(|(h, _)| *h != hwnd.0 as isize));
 }
@@ -139,6 +154,7 @@ fn class() -> PCWSTR {
                 lpfnWndProc: Some(proc),
                 hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
                 lpszClassName: name,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as _),
                 ..Default::default()
             };
@@ -232,15 +248,10 @@ pub fn client(hwnd: HWND) -> (Rect, u32) {
 
 /// Lay `tree`'s showing controls out in `area`; when they need more height than it has, in a
 /// taller area moved up by the panel's scroll position, with the vertical scroll bar shown.
-pub fn place(
-    hwnd: HWND,
-    tree: layout::Node<HWND>,
-    area: Rect,
-    dpi: u32,
-) -> Vec<(HWND, Rect)> {
+pub fn place(hwnd: HWND, tree: layout::Node<HWND>, area: Rect, dpi: u32) -> Vec<(HWND, Rect)> {
     use windows::Win32::UI::Controls::{SetScrollInfo, ShowScrollBar};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetScrollPos, SCROLLINFO, SB_VERT, SIF_PAGE, SIF_RANGE,
+        GetScrollPos, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_RANGE,
     };
     // Hidden controls (another step's, a closed section's) take no room, on screen or in the measure.
     let Some(tree) = tree.prune(&|h| crate::ui::shown(*h)) else {
@@ -272,7 +283,71 @@ pub fn place(
             }
         }
     };
-    layout::layout(&tree, area, dpi)
+    // The bar coming or going changed the width `area` was measured with.
+    let w = client(hwnd).0.w;
+    layout::layout(&tree, Rect { w, ..area }, dpi)
+}
+
+/// Posted to a dialog as it opens: give its first field the focus.
+const WM_APP_FIRST: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
+
+/// The first field, unless the window's own code already chose one.
+fn focus_first(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::GetNextDlgTabItem;
+    // SAFETY: plain focus calls on our own window.
+    unsafe {
+        if GetFocus() == hwnd {
+            if let Ok(to) = GetNextDlgTabItem(hwnd, None, false) {
+                crate::ui::focus_field(hwnd, to);
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The control that had the focus when each window was left.
+    static FOCUS: RefCell<Vec<(isize, isize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A `WM_ACTIVATE` of a top-level window: remember its focused control on leaving and give it the
+/// focus back on return, which Windows does only for dialog boxes. `first` gives a window opening
+/// its first field. True when it set the focus.
+pub fn activated(hwnd: HWND, wp: WPARAM, first: bool) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::{IsChild, IsIconic, PostMessageW};
+    let key = hwnd.0 as isize;
+    // SAFETY: plain focus calls on our own windows.
+    unsafe {
+        if wp.0 & 0xffff == 0 {
+            let focus = GetFocus();
+            if IsChild(hwnd, focus).as_bool() {
+                FOCUS.with(|f| {
+                    let mut f = f.borrow_mut();
+                    f.retain(|(w, _)| *w != key);
+                    f.push((key, focus.0 as isize));
+                });
+            }
+            return false;
+        }
+        if IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let held = FOCUS.with(|f| f.borrow().iter().find(|(w, _)| *w == key).map(|e| e.1));
+        let held = held
+            .map(|h| HWND(h as _))
+            .filter(|h| IsChild(hwnd, *h).as_bool())
+            .filter(|h| crate::ui::shown(*h) && crate::ui::enabled(*h));
+        if let Some(to) = held {
+            let _ = SetFocus(Some(to));
+            return GetFocus() == to;
+        }
+        // Its controls count as hidden until the window is up, so the first field waits for that.
+        if first {
+            let _ = PostMessageW(Some(hwnd), WM_APP_FIRST, WPARAM(0), LPARAM(0));
+        }
+        false
+    }
 }
 
 /// Move the panel's scroll position for a `WM_VSCROLL` (`code`) or a wheel turn (`wheel`); true
@@ -280,8 +355,8 @@ pub fn place(
 fn scroll(hwnd: HWND, code: Option<u32>, wheel: i32) -> bool {
     use windows::Win32::UI::Controls::SetScrollInfo;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetScrollInfo, SCROLLINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN,
-        SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SIF_ALL, SIF_POS,
+        GetScrollInfo, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION,
+        SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLINFO, SIF_ALL, SIF_POS,
     };
     let mut si = SCROLLINFO {
         cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
@@ -332,8 +407,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         (WM_COMMAND, Some(h)) => {
             let from = HWND(lp.0 as _);
-            for code in combo_codes(from, ((wp.0 >> 16) & 0xffff) as u32) {
-                h.command(from, code);
+            let codes = combo_codes(from, ((wp.0 >> 16) & 0xffff) as u32);
+            for code in &codes {
+                h.command(from, *code);
+            }
+            if codes.len() > 1 {
+                settle_sent(from);
             }
             LRESULT(0)
         }
@@ -345,6 +424,30 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 // SAFETY: the default handling.
                 None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
             }
+        }
+        (WM_ACTIVATE, _) if activated(hwnd, wp, true) => LRESULT(0),
+        (WM_APP_FIRST, _) => {
+            focus_first(hwnd);
+            LRESULT(0)
+        }
+        // A dialog moved to a monitor of another scale; a page gets its fonts from the main window.
+        (WM_DPICHANGED, Some(h)) => {
+            // SAFETY: WM_DPICHANGED's lParam is the suggested window rectangle.
+            unsafe {
+                let r = *(lp.0 as *const RECT);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            crate::ui::refont(hwnd, (wp.0 & 0xffff) as u32);
+            h.resized();
+            LRESULT(0)
         }
         (WM_SIZE, Some(h)) => {
             h.resized();

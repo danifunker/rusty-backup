@@ -3313,6 +3313,14 @@ fn inspect_asks_when_the_remote_daemon_drops() {
     );
     ctl.take_requests();
 
+    // A resize window holds a remote image as it does a local one (W32-003).
+    let index = ctl.partitions()[0].index;
+    ctl.hold_disk();
+    ctl.apply(InspectAction::Browse(index));
+    assert!(ctl.take_requests().is_empty(), "held: no browsing");
+    assert!(ctl.resize_image_source().is_err());
+    ctl.release_disks();
+
     cut(&cuts);
     // Any read through the session (here a heartbeat) marks it; the next tick asks.
     assert!(!conn.lock().unwrap().heartbeat());

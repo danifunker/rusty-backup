@@ -1533,7 +1533,7 @@ fn the_inspect_table_editor_adds_a_partition_and_applies() {
     let mbr = std::fs::read(&img).unwrap();
     assert_eq!(mbr[0x1BE + 4], 0x0E);
     assert_eq!(mbr[0x1CE + 4], 0x83);
-    ikey(&mut app, KeyCode::Esc);
+    // The editor closes with the table it edited, or it would offer the same edits again.
     assert!(!app.inspect.as_ref().unwrap().dialog_open());
     assert_eq!(app.key_context().0, "Inspect - partitions");
 }

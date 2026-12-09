@@ -2568,7 +2568,7 @@ Usage: update [OPTIONS]
 
 **Options**
 
-- `--apply` — After checking, download the newer release and replace this binary in place (requires `--features tui-update`). Without it, `update` only reports what's available. On macOS/Linux this swaps the running `rb-cli` via a temp-file + rename; on Windows it uses the self-replace path
+- `--apply` — After checking, download the newer release and replace this binary in place (requires `--features tui-update`). Without it, `update` only reports what's available
 
 ### `write`
 

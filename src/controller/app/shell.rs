@@ -489,6 +489,16 @@ pub fn busy_elsewhere_notice(tab: &str) -> String {
     format!("A disk job is running ({tab}); start controls unlock when it finishes.")
 }
 
+/// Why a restart or an elevated relaunch is refused while `job` runs.
+pub fn exit_waits_for(job: &str) -> String {
+    format!("Wait for \"{job}\" to finish before restarting.")
+}
+
+/// What closing the window asks while `job` runs: Keep Running or Quit Anyway.
+pub fn quit_running_message(job: &str) -> String {
+    format!("{job} is still running. Quitting now stops it part way.")
+}
+
 /// The text on the shared progress bar; `full` is the untrimmed size when compaction saves space.
 pub fn progress_text(current: u64, total: u64, full: u64, rate_eta: &str) -> String {
     use disk_core::display::format_size;

@@ -29,11 +29,25 @@ pub fn plain(s: &str) -> String {
     s.replace('\0', "")
 }
 
+/// `s` for a menu entry, a button or a Task Dialog button, where a single `&` is not drawn.
+pub fn caption(s: &str) -> Vec<u16> {
+    wide(&plain(s).replace('&', "&&"))
+}
+
+/// `SS_NOPREFIX`: a label draws `&` as it stands, so `R&D.img` is not shown as `RD.img`.
+const NO_PREFIX: u32 = 0x80;
+
+thread_local! {
+    static SVC: RefCell<Option<IAccPropServices>> = const { RefCell::new(None) };
+}
+
+/// Let the COM objects go while COM still runs.
+pub fn release_com() {
+    SVC.with(|s| s.take());
+}
+
 /// Set the UIA AutomationId of `hwnd` to the controller id, so drivers find it by id (Gate 0).
 pub fn set_automation_id(hwnd: HWND, id: &str) {
-    thread_local! {
-        static SVC: RefCell<Option<IAccPropServices>> = const { RefCell::new(None) };
-    }
     if id.is_empty() {
         return;
     }
@@ -122,7 +136,7 @@ pub fn label(parent: HWND, text: &str) -> HWND {
         parent,
         w!("STATIC"),
         text,
-        WINDOW_STYLE(0),
+        WINDOW_STYLE(NO_PREFIX),
         WINDOW_EX_STYLE(0),
         "",
     )
@@ -135,7 +149,7 @@ pub fn path_label(parent: HWND, text: &str) -> HWND {
         parent,
         w!("STATIC"),
         text,
-        WINDOW_STYLE(0x8000),
+        WINDOW_STYLE(0x8000 | NO_PREFIX),
         WINDOW_EX_STYLE(0),
         "",
     )
@@ -148,7 +162,7 @@ pub fn cell_label(parent: HWND, text: &str) -> HWND {
         parent,
         w!("STATIC"),
         text,
-        WINDOW_STYLE(0x4200),
+        WINDOW_STYLE(0x4200 | NO_PREFIX),
         WINDOW_EX_STYLE(0),
         "",
     )
@@ -161,7 +175,7 @@ pub fn link_label(parent: HWND, text: &str) -> HWND {
         parent,
         w!("STATIC"),
         text,
-        WINDOW_STYLE(0x300),
+        WINDOW_STYLE(0x300 | NO_PREFIX),
         WINDOW_EX_STYLE(0),
         "",
     )
@@ -220,6 +234,68 @@ pub fn set_text(hwnd: HWND, value: &str) {
         // SAFETY: `w` outlives the call.
         let _ = unsafe { SetWindowTextW(hwnd, PCWSTR(w.as_ptr())) };
     }
+}
+
+/// Set a button's text to a name or path, whose `&` is drawn as it stands.
+pub fn set_caption(hwnd: HWND, value: &str) {
+    set_text(hwnd, &value.replace('&', "&&"));
+}
+
+/// `h` has the keyboard focus: a field being typed in keeps the user's text.
+pub fn focused(h: HWND) -> bool {
+    // SAFETY: a plain focus query.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == h }
+}
+
+pub fn enabled(h: HWND) -> bool {
+    // SAFETY: a plain query of our own control.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(h).as_bool() }
+}
+
+/// Give `h` the focus; for a radio button its group's chosen one, since Windows clicks an
+/// automatic radio button that gets the focus, which would change the choice.
+pub fn focus_field(root: HWND, h: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetNextDlgGroupItem, BM_GETCHECK, DLGC_RADIOBUTTON, WM_GETDLGCODE,
+    };
+    // SAFETY: plain queries and focus calls on our own controls.
+    unsafe {
+        let radio = |h: HWND| {
+            let code = SendMessageW(h, WM_GETDLGCODE, None, None).0 as u32;
+            code & DLGC_RADIOBUTTON != 0
+        };
+        let chosen = |h: HWND| SendMessageW(h, BM_GETCHECK, None, None).0 == 1;
+        let mut to = h;
+        // The group comes round to `h` again; the count only guards against one that does not.
+        for _ in 0..64 {
+            if !radio(to) || chosen(to) {
+                let _ = SetFocus(Some(to));
+                return;
+            }
+            match GetNextDlgGroupItem(root, Some(to), false) {
+                Ok(next) if next != h => to = next,
+                _ => return,
+            }
+        }
+    }
+}
+
+/// `h` is a read-only text box of several lines (the log, a report, a preview).
+pub fn is_report(h: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowLongW, ES_MULTILINE, ES_READONLY, GWL_STYLE,
+    };
+    let mut name = [0u16; 8];
+    // SAFETY: plain queries; the buffer is a local.
+    let (n, style) = unsafe {
+        (
+            GetClassNameW(h, &mut name) as usize,
+            GetWindowLongW(h, GWL_STYLE),
+        )
+    };
+    let both = ES_MULTILINE | ES_READONLY;
+    String::from_utf16_lossy(&name[..n]) == "Edit" && style & both == both
 }
 
 /// The control's own visible flag: `IsWindowVisible` is false for every child of a hidden parent.
@@ -382,6 +458,35 @@ pub fn set_font(hwnd: HWND, font: HFONT) {
             WM_SETFONT,
             Some(WPARAM(font.0 as usize)),
             Some(LPARAM(1)),
+        );
+    }
+}
+
+/// Give `root`'s controls the fonts of `dpi`, a monospace one staying monospace.
+pub fn refont(root: HWND, dpi: u32) {
+    unsafe extern "system" fn one(h: HWND, dpi: LPARAM) -> windows::core::BOOL {
+        // SAFETY: a plain query of one of our controls.
+        let now = unsafe {
+            SendMessageW(
+                h,
+                windows::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+                None,
+                None,
+            )
+        };
+        let mono = FONTS.with(|f| {
+            let fonts = f.borrow();
+            fonts.iter().any(|(k, f)| *f == now.0 && k >> 31 == 1)
+        });
+        set_font(h, cached_font(dpi.0 as u32, mono));
+        true.into()
+    }
+    // SAFETY: walking our own window's controls.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::EnumChildWindows(
+            Some(root),
+            Some(one),
+            LPARAM(dpi as isize),
         );
     }
 }
