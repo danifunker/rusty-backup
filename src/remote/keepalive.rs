@@ -171,12 +171,11 @@ mod imp {
     pub fn enable(_stream: &std::net::TcpStream) {}
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     /// The option is on after `enable`, read back from the kernel.
-    #[cfg(unix)]
     #[test]
     fn keepalive_is_on_after_enable() {
         use std::os::unix::io::AsRawFd;

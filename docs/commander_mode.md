@@ -197,11 +197,11 @@ every shell shares, and `src/gui/commander/` only draws:
 - Export Volume (`Command::ExportVolume`) archives the whole volume: Cmd/Ctrl+Shift+E in the
   browse views presses the Export Volume button with the format its list shows; the TUI's
   Alt+E opens an "Export volume as" menu (`volume_export_formats`) for the active pane.
-- **View menu** (AppKit, GTK and egui: a View button on each pane; Win32: one button, for the
-  active pane; F9 opens the active pane's everywhere, as a window in egui and a popup in the TUI).
-  Its entries come from `CommanderController::view_menu_for(side)` (`view_menu()` for the
-  active pane), so every view lists the same things: the pane's listing style (radio),
-  Quick view (with its chord), Session log and Keyboard shortcuts.
+- **View menu** (egui, AppKit, Win32 and GTK: a View button on each pane, with F9 for the
+  active pane's; TUI: a popup on F9).
+  Its entries come from `CommanderController::view_menu_for(side)` (`view_menu()` is the
+  active pane's), so every view lists the same things: that pane's listing style
+  (radio), Quick view (with its chord), Session log and Keyboard shortcuts.
 - **Listing styles** (per pane, remembered per view in config.json `listing_styles`
   under `commander-left` / `commander-right` / `explorer` / `inspect`):
   - *Flat list* (the default): the current folder with `..`, as before.

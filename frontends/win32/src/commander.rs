@@ -129,6 +129,7 @@ struct SideView {
     free: HWND,
     read_only: HWND,
     new_folder: HWND,
+    view: HWND,
     apply: HWND,
     discard: HWND,
     edits: HWND,
@@ -193,10 +194,11 @@ impl SideView {
             title: ui::cell_label(page, ""),
             free: ui::cell_label(page, ""),
             read_only: ui::cell_label(page, "Read-only"),
-            new_folder: ui::button(page, "New Folder...", names.new_folder),
             apply: ui::button(page, "Apply", names.apply),
             discard: ui::button(page, "Discard", names.discard),
             edits: ui::button(page, "Edits", names.edits),
+            new_folder: ui::button(page, "New Folder...", names.new_folder),
+            view: ui::button(page, "View...", names.view_menu),
             prefix: ui::cell_label(page, ""),
             crumbs: RefCell::default(),
             job: ui::cell_label(page, ""),
@@ -280,6 +282,7 @@ impl SideView {
             b.loaded && b.parts.is_empty() && !b.no_parts.is_empty(),
         );
         ui::set_visible(self.new_folder, b.new_folder);
+        ui::set_visible(self.view, b.loaded);
         ui::set_text(self.title, &b.title);
         ui::set_visible(self.title, b.loaded);
         ui::set_text(self.free, b.free.as_deref().unwrap_or(""));
@@ -358,7 +361,7 @@ impl SideView {
         if ui::shown(self.partition) {
             second.push(Node::leaf(
                 self.partition,
-                Size::Fixed(160),
+                Size::Fixed(140),
                 Size::Fixed(layout::ROW),
             ));
         }
@@ -366,7 +369,7 @@ impl SideView {
         for (h, w) in [
             (self.no_parts, Size::Fixed(110)),
             (self.title, Size::Stretch(1)),
-            (self.free, Size::Fixed(100)),
+            (self.free, Size::Fixed(90)),
             (self.read_only, Size::Fixed(70)),
         ] {
             if ui::shown(h) {
@@ -377,14 +380,9 @@ impl SideView {
             second.push(Node::Space(Size::Stretch(1)));
         }
         second.extend(
-            [
-                (self.new_folder, 95),
-                (self.apply, 80),
-                (self.discard, 65),
-                (self.edits, 75),
-            ]
-            .iter()
-            .filter_map(|(h, w)| shown(*h, *w)),
+            [(self.apply, 80), (self.discard, 65), (self.edits, 75)]
+                .iter()
+                .filter_map(|(h, w)| shown(*h, *w)),
         );
         // The path reads as one line: each piece as wide as its text, the prefix set off a little.
         let fit = |h: HWND| {
@@ -401,14 +399,17 @@ impl SideView {
         }
         path.extend(self.crumbs.borrow().iter().map(|(h, _)| fit(*h)));
         path.push(Node::Space(Size::Stretch(1)));
-        let mut rows = vec![
-            Node::row(first),
-            Node::row(second),
-            Node::Row {
-                children: path,
-                gap: 0,
-            },
-        ];
+        // A long path is cut at its buttons, which stay whole.
+        let mut third = vec![Node::even(Node::Row {
+            children: path,
+            gap: 0,
+        })];
+        third.extend(
+            [(self.new_folder, 95), (self.view, 60)]
+                .iter()
+                .filter_map(|(h, w)| shown(*h, *w)),
+        );
+        let mut rows = vec![Node::row(first), Node::row(second), Node::row(third)];
         if ui::shown(self.job) {
             let mut r = vec![
                 Node::leaf(self.job, Size::Stretch(1), Size::Fixed(layout::ROW)),
@@ -543,6 +544,7 @@ impl SideView {
             self.free,
             self.read_only,
             self.new_folder,
+            self.view,
             self.apply,
             self.discard,
             self.edits,
@@ -677,7 +679,6 @@ pub struct CommanderScreen {
     me: Weak<CommanderScreen>,
     page: HWND,
     title: HWND,
-    view: HWND,
     log: HWND,
     close: HWND,
     copy_job: HWND,
@@ -720,7 +721,6 @@ impl CommanderScreen {
         on_close: Rc<dyn Fn()>,
     ) -> Rc<CommanderScreen> {
         let title = ui::cell_label(page, "Commander Mode");
-        let view = ui::button(page, "View...", ids::VIEW_MENU);
         let log = ui::button(page, "Log (0)", ids::LOG);
         let close = ui::button(page, "Close", ids::CLOSE);
         let copy_job = ui::cell_label(page, "");
@@ -747,7 +747,6 @@ impl CommanderScreen {
             me: me.clone(),
             page,
             title,
-            view,
             log,
             close,
             copy_job,
@@ -963,7 +962,7 @@ impl CommanderScreen {
                     Some(self.page),
                     WM_COMMAND,
                     WPARAM((VIEW_MENU as usize) << 16),
-                    LPARAM(self.view.0 as isize),
+                    LPARAM(self.page.0 as isize),
                 );
             }
         }
@@ -1076,18 +1075,25 @@ impl CommanderScreen {
         unsafe { GetAncestor(self.page, GA_ROOT) }
     }
 
-    fn view_menu(&self) {
+    /// `side`'s own View menu, dropped from its button.
+    fn view_menu(&self, side: Side) {
         let items: Vec<MenuItem> = self
             .ctrl
             .borrow()
-            .view_menu()
+            .view_menu_for(side)
             .into_iter()
             .map(MenuItem::view)
             .collect();
         if self.ctrl.borrow().view_menu_shown() {
             self.apply(A::ShowViewMenu(false));
         }
-        let r = rect_of(self.view);
+        // A pane with no source hides its button; the key's menu then hangs from the title.
+        let button = self.sides[idx(side)].view;
+        let r = rect_of(if ui::shown(button) {
+            button
+        } else {
+            self.title
+        });
         if let Some(a) = track(self.owner(), items, r.left, r.bottom) {
             self.apply(a);
         }
@@ -1213,7 +1219,6 @@ impl CommanderScreen {
         let (area, dpi) = panel::client(self.page);
         let mut col = vec![Node::row(vec![
             Node::leaf(self.title, Size::Fixed(150), Size::Fixed(layout::ROW)),
-            Node::button(self.view, 70),
             Node::Space(Size::Stretch(1)),
             Node::button(self.log, 80),
             Node::button(self.close, 70),
@@ -1230,9 +1235,9 @@ impl CommanderScreen {
             ]));
         }
         col.push(Node::row(vec![
-            Node::column(self.sides[0].nodes()),
+            Node::even(Node::column(self.sides[0].nodes())),
             self.column.nodes(),
-            Node::column(self.sides[1].nodes()),
+            Node::even(Node::column(self.sides[1].nodes())),
         ]));
         col.push(Node::leaf(
             self.status,
@@ -1266,7 +1271,14 @@ impl Handler for CommanderScreen {
             return;
         }
         if code == VIEW_MENU {
-            self.view_menu();
+            // A second refresh posts again before the first menu is up; only the first opens it.
+            let side = {
+                let ctl = self.ctrl.borrow();
+                ctl.view_menu_shown().then(|| ctl.active())
+            };
+            if let Some(side) = side {
+                self.view_menu(side);
+            }
             return;
         }
         if self.sync.active() {
@@ -1287,8 +1299,8 @@ impl Handler for CommanderScreen {
         if code != BN_CLICKED {
             return;
         }
-        if from == self.view {
-            self.view_menu();
+        if let Some(view) = self.sides.iter().find(|v| v.view == from) {
+            self.view_menu(view.side);
         } else if from == self.log {
             let shown = self.ctrl.borrow().log_shown();
             self.apply(A::ShowLog(!shown));
