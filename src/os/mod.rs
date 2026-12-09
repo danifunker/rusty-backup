@@ -1075,15 +1075,22 @@ impl PositionalFile {
         // A device has no metadata length, so seek to its end as a plain File would (reads ignore
         // the shared cursor); a macOS raw disk still reports 0 there.
         // An ioctl first on macOS: seeking would move the offset a cached device's other users share (OSD-005).
-        #[cfg(target_os = "macos")]
-        let ioctl = macos::get_device_size(&file);
-        #[cfg(not(target_os = "macos"))]
-        let ioctl = None;
         let len = match file.metadata().map(|m| m.len()) {
             Ok(n) if n > 0 => n,
-            _ => ioctl.unwrap_or_else(|| (&file).seek(SeekFrom::End(0)).unwrap_or(0)),
+            _ => Self::ioctl_len(&file)
+                .unwrap_or_else(|| (&file).seek(SeekFrom::End(0)).unwrap_or(0)),
         };
         Self { file, pos: 0, len }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ioctl_len(file: &File) -> Option<u64> {
+        macos::get_device_size(file)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn ioctl_len(_: &File) -> Option<u64> {
+        None
     }
 }
 

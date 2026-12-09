@@ -745,7 +745,7 @@ fn flat_name(
     stats: &mut CopyStats,
     log: &dyn Fn(&str),
 ) -> Result<Option<(String, String)>> {
-    if !(opts.flatten && !dst_caps.subdirectories) {
+    if !opts.flatten || dst_caps.subdirectories {
         let name = resolve_name(dst, parent, desired, opts, stats, log)?;
         return Ok(name.map(|n| (n, desired.to_string())));
     }
