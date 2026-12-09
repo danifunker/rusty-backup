@@ -139,10 +139,18 @@ def named(n, want):
     return role_of(n) in ROW_ROLES and nm.startswith(want + " ")
 
 
+def is_screen(n):
+    """A page tab, or a button of the screens' toolbar (D9), which is named "Screens"."""
+    if role_of(n) == "page tab":
+        return True
+    p = n.get_parent()
+    return role_of(n) == "toggle button" and p is not None and name_of(p) == "Screens"
+
+
 def rank(n):
     role = role_of(n)
-    # A page tab can share a button's name (Convert); only the `tab` op means the tab.
-    if role == "page tab":
+    # A screen's tab or toolbar button can share a button's name (Convert); the `tab` op asks for it.
+    if is_screen(n):
         return 1
     if role in CONTROL_ROLES:
         return 0
@@ -541,7 +549,8 @@ def run(op):
     kind, arg = op["op"], op.get("arg", "")
     limit = op.get("timeout_ms", 30000) / 1000.0
     if kind == "tab":
-        activate(find(arg, pred=lambda n: role_of(n) == "page tab"))
+        # The screens' toolbar is toggle buttons (D9); a page tab before it.
+        activate(find(arg, pred=is_screen))
     elif kind == "focus":
         CURRENT = inner_control(find(arg, nth=op.get("nth", 0)))
         if role_of(CURRENT) == "label":

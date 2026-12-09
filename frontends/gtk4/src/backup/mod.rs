@@ -210,6 +210,13 @@ impl BackupScreen {
             root.append(&scroll);
             root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             root.append(&footer);
+            // Off screen it skips its refresh, so it catches up when it shows.
+            let target = me.clone();
+            root.connect_map(move |_| {
+                if let Some(screen) = target.upgrade() {
+                    screen.refresh();
+                }
+            });
 
             let recent_files = recent.list(RecentMode::Backup);
             let windows = Windows::new(host.clone(), send);

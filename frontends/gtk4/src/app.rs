@@ -32,48 +32,14 @@ use crate::inspect::InspectScreen;
 use crate::keys::{key_of, mods_of};
 use crate::settings::SettingsWindow;
 use crate::sync::SyncGuard;
+use crate::toolbar::Toolbar;
 use crate::wake::GtkWake;
 use crate::widgets::plain;
 
-const TABS: [(AppTab, &str, &str, &str); 7] = [
-    (AppTab::Backup, "backup", "Backup", "document-save-symbolic"),
-    (
-        AppTab::Restore,
-        "restore",
-        "Restore",
-        "document-revert-symbolic",
-    ),
-    (
-        AppTab::Build,
-        "build",
-        "Build Disk",
-        "drive-harddisk-symbolic",
-    ),
-    (
-        AppTab::Inspect,
-        "inspect",
-        "Inspect",
-        "system-search-symbolic",
-    ),
-    (
-        AppTab::Convert,
-        "convert",
-        "Convert",
-        "emblem-synchronizing-symbolic",
-    ),
-    (
-        AppTab::Optical,
-        "optical",
-        "Optical",
-        "media-optical-symbolic",
-    ),
-    (
-        AppTab::Archives,
-        "archives",
-        "Archives",
-        "package-x-generic-symbolic",
-    ),
-];
+/// Each screen's page name in the stack, in the controller's order.
+fn page_name(tab: AppTab) -> &'static str {
+    tab.icon()
+}
 
 pub struct App {
     ctrl: RefCell<AppController>,
@@ -93,6 +59,7 @@ pub struct App {
     screens: gtk::Stack,
     commander: RefCell<Option<Rc<CommanderScreen>>>,
     stack: adw::ViewStack,
+    toolbar: Toolbar,
     log_view: gtk::TextView,
     log_shown: Cell<usize>,
     auto_scroll: gtk::CheckButton,
@@ -218,11 +185,26 @@ impl App {
         // Each page as tall as itself, not as the tallest page, so only a tall one scrolls.
         stack.set_vhomogeneous(false);
 
-        let switcher = adw::ViewSwitcher::builder()
-            .stack(&stack)
-            .policy(adw::ViewSwitcherPolicy::Wide)
+        // Filled in once the app exists: the toolbar's buttons send to it.
+        let target: Rc<RefCell<std::rc::Weak<App>>> = Rc::default();
+        let to_app = target.clone();
+        let pick = Rc::new(move |tab| {
+            let app = to_app.borrow().upgrade();
+            if let Some(app) = app.filter(|a| !a.sync.active()) {
+                app.apply(AppAction::SelectTab(tab));
+            }
+        });
+        let to_app = target.clone();
+        let open = Rc::new(move || {
+            let app = to_app.borrow().upgrade();
+            if let Some(app) = app {
+                app.open_commander();
+            }
+        });
+        let toolbar = Toolbar::build(pick, open);
+        let header = adw::HeaderBar::builder()
+            .title_widget(toolbar.root())
             .build();
-        let header = adw::HeaderBar::builder().title_widget(&switcher).build();
 
         let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
         refresh.set_tooltip_text(Some("Refresh devices"));
@@ -239,10 +221,6 @@ impl App {
         elevate.set_widget_name(ids::ELEVATE);
         elevate.set_visible(gate == ElevationGate::NeedsElevation);
         header.pack_end(&elevate);
-
-        let commander = gtk::Button::with_label("Commander Mode");
-        commander.set_widget_name(ids::COMMANDER);
-        header.pack_start(&commander);
 
         let close_backup = gtk::Button::with_label("Close Backup");
         close_backup.set_widget_name(ids::CLOSE_BACKUP);
@@ -364,30 +342,17 @@ impl App {
         let archives = ArchivesScreen::build(ctrl.notify(), ctrl.recent_handle(), host.clone());
         let convert = ConvertScreen::build(ctrl.notify(), host.clone());
         view.add_top_bar(convert.strip());
-        for (tab, name, title, icon) in TABS {
-            match tab {
-                AppTab::Inspect => {
-                    stack.add_titled_with_icon(inspect.root(), Some(name), title, icon);
-                }
-                AppTab::Backup => {
-                    stack.add_titled_with_icon(backup.root(), Some(name), title, icon);
-                }
-                AppTab::Restore => {
-                    stack.add_titled_with_icon(restore.root(), Some(name), title, icon);
-                }
-                AppTab::Build => {
-                    stack.add_titled_with_icon(build.root(), Some(name), title, icon);
-                }
-                AppTab::Optical => {
-                    stack.add_titled_with_icon(optical.root(), Some(name), title, icon);
-                }
-                AppTab::Archives => {
-                    stack.add_titled_with_icon(archives.root(), Some(name), title, icon);
-                }
-                AppTab::Convert => {
-                    stack.add_titled_with_icon(convert.root(), Some(name), title, icon);
-                }
-            }
+        for tab in AppTab::ALL {
+            let page = match tab {
+                AppTab::Inspect => inspect.root().clone().upcast::<gtk::Widget>(),
+                AppTab::Backup => backup.root().clone().upcast(),
+                AppTab::Restore => restore.root().clone().upcast(),
+                AppTab::Build => build.root().clone().upcast(),
+                AppTab::Optical => optical.root().clone().upcast(),
+                AppTab::Archives => archives.root().clone().upcast(),
+                AppTab::Convert => convert.root().clone().upcast(),
+            };
+            stack.add_named(&page, Some(page_name(tab)));
         }
 
         let app = Rc::new(App {
@@ -407,12 +372,14 @@ impl App {
             screens,
             commander: RefCell::default(),
             stack: stack.clone(),
+            toolbar,
             log_view,
             log_shown: Cell::new(0),
             auto_scroll: auto_scroll.clone(),
             sync: SyncGuard::default(),
         });
 
+        *target.borrow_mut() = Rc::downgrade(&app);
         app.optical.find_drives();
         app.ctrl.borrow_mut().start_update_check();
 
@@ -420,8 +387,6 @@ impl App {
             let app = app.clone();
             move |_: &gtk::Button| app.apply(action())
         };
-        let a = app.clone();
-        commander.connect_clicked(move |_| a.open_commander());
         let a = app.clone();
         close_backup.connect_clicked(move |_| a.close_backup());
         refresh.connect_clicked(send(|| AppAction::RefreshDevices));
@@ -446,17 +411,6 @@ impl App {
         auto_scroll.connect_toggled(move |b| {
             if !a.sync.active() {
                 a.apply(AppAction::SetLogAutoScroll(b.is_active()));
-            }
-        });
-        let a = app.clone();
-        stack.connect_visible_child_name_notify(move |s| {
-            if a.sync.active() {
-                return;
-            }
-            let name = s.visible_child_name();
-            let tab = TABS.iter().find(|t| Some(t.1) == name.as_deref());
-            if let Some(t) = tab {
-                a.apply(AppAction::SelectTab(t.0));
             }
         });
         // On the window: a closing dialog leaves nothing focused, and keys must still work then.
@@ -727,11 +681,10 @@ impl App {
             crate::widgets::set_text(&self.banner_text, &text);
         }
         self.sync.run(|| {
-            if let Some((_, name, ..)) = TABS.iter().find(|t| t.0 == tab) {
-                if self.stack.visible_child_name().as_deref() != Some(*name) {
-                    self.stack.set_visible_child_name(name);
-                }
+            if self.stack.visible_child_name().as_deref() != Some(page_name(tab)) {
+                self.stack.set_visible_child_name(page_name(tab));
             }
+            self.toolbar.show(tab);
         });
         self.sync_log(&self.ctrl.borrow());
     }

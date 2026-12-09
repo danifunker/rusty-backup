@@ -23,6 +23,7 @@ mod size_row;
 mod source;
 mod sync;
 mod theme;
+mod toolbar;
 mod volume;
 mod wake;
 mod widgets;
