@@ -82,7 +82,10 @@ impl Options {
         let browse = button("Browse...", ids::PICK_DESTINATION);
         let s = send.clone();
         browse.connect_clicked(move |_| s(BackupAction::PickDestination));
-        let destination = path_row("Folder", &browse);
+        let destination = path_row(
+            rusty_backup::controller::backup::labels::DESTINATION,
+            &browse,
+        );
         destination.set_widget_name(ids::DESTINATION);
         let name = adw::EntryRow::builder().title("Backup Name").build();
         name.set_widget_name(ids::NAME);

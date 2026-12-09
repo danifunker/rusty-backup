@@ -526,7 +526,10 @@ impl RestoreScreen {
         self.why
             .set_visible(!s.running && !s.can_start && !writing_image);
         self.outcome.show(match &s.outcome {
-            Some(Ok(())) => vec![(Tone::Info, "Restore finished.".to_string())],
+            Some(Ok(())) => vec![(
+                Tone::Info,
+                rusty_backup::controller::restore::labels::DONE.to_string(),
+            )],
             Some(Err(e)) => vec![(Tone::Danger, e.clone())],
             None => Vec::new(),
         });

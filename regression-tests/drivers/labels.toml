@@ -41,17 +41,9 @@
 
 [gtk]
 "backup.open_image" = { label = "Open File...", via = "Select a device or image..." }
-"backup.destination" = { label = "Folder", pick = "Browse..." }
-"backup.name" = "Backup Name"
-"backup.format" = "Output Format"
-"backup.start" = "Start Backup"
-"backup.done" = "Backup finished."
+"backup.destination" = { pick = "Browse..." }
 "restore.backup_folder" = { label = "Open Backup Folder...", via = "No folder selected" }
-"restore.target_kind" = "Target"
-"restore.target_image" = { label = "Image File", pick = "Save As..." }
-"restore.start" = "Restore"
-"restore.confirm" = "I understand, proceed"
-"restore.done" = "Restore finished."
+"restore.target_image" = { pick = "Save As..." }
 "app.commander" = "Commander Mode"
 "commander.right.open_file" = { label = "Open File...", via = "Open image, backup, or folder...", nth = 1 }
 "commander.left.open_folder" = { label = "Open Local Folder...", via = "Open image, backup, or folder..." }
@@ -70,17 +62,7 @@
 "optical.browse_contents" = "Browse Contents"
 "browse.extract" = "Extract File..."
 "build_disk.kind" = { skip = true }
-"build_disk.next" = "Next"
-"build_disk.pick_image" = "Save As..."
-"build_disk.cd_layout" = "Layout"
-"build_disk.cd_auto_size" = "Size to the folder"
-"build_disk.cd_folder" = "Choose Folder..."
-"build_disk.create" = "Create Disk"
-"build_disk.build_another" = "Build Another"
 "inspect.row.expand_hfs" = "Expand/Export..."
-"expand_hfs.target_size" = "Target size (MiB):"
-"expand_hfs.save_as" = "Save As..."
-"expand_hfs.expand" = "Expand"
 
 "app.close_backup" = "Close Backup"
 "app.settings" = { label = "Settings...", via = "Menu" }

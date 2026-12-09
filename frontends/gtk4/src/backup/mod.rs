@@ -478,7 +478,10 @@ impl BackupScreen {
         set_text(&self.why, s.why.as_deref().unwrap_or(""));
         self.why.set_visible(!s.running && !s.can_start);
         self.outcome.show(match &s.outcome {
-            Some(Ok(())) => vec![(Tone::Info, "Backup finished.".to_string())],
+            Some(Ok(())) => vec![(
+                Tone::Info,
+                rusty_backup::controller::backup::labels::DONE.to_string(),
+            )],
             Some(Err(e)) => vec![(Tone::Danger, e.clone())],
             None => Vec::new(),
         });

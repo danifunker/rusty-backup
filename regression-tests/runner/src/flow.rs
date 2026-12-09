@@ -263,13 +263,20 @@ pub fn add_controller_labels(controls: &mut Controls, rb_cli: &Path) {
 
 /// Resolve `name` for `shell`: a listed controller id, or a literal label.
 fn control(controls: &Controls, shell: &str, name: &str) -> Control {
+    // A shell's entry that only adds behaviour (`pick`, `via`) keeps the controller's own words.
     let listed = |id: &str| {
-        controls
-            .get(shell)
-            .and_then(|m| m.get(id))
-            .or_else(|| controls.get("all").and_then(|m| m.get(id)))
-            .or_else(|| controls.get("controller").and_then(|m| m.get(id)))
-            .cloned()
+        let words = |id: &str| {
+            let find = |t: &str| controls.get(t).and_then(|m| m.get(id));
+            find("all").or_else(|| find("controller")).cloned()
+        };
+        match controls.get(shell).and_then(|m| m.get(id)).cloned() {
+            Some(c) if c.label.is_none() => Some(Control {
+                label: words(id).and_then(|w| w.label),
+                ..c
+            }),
+            Some(c) => Some(c),
+            None => words(id),
+        }
     };
     // `build_disk.label.0` is the first of `build_disk.label`'s copies, unless listed on its own.
     if listed(name).is_none() {
@@ -279,17 +286,11 @@ fn control(controls: &Controls, shell: &str, name: &str) -> Control {
             }
         }
     }
-    controls
-        .get(shell)
-        .and_then(|m| m.get(name))
-        .or_else(|| controls.get("all").and_then(|m| m.get(name)))
-        .or_else(|| controls.get("controller").and_then(|m| m.get(name)))
-        .cloned()
-        .unwrap_or_else(|| Control {
-            label: Some(name.to_string()),
-            literal: true,
-            ..Control::default()
-        })
+    listed(name).unwrap_or_else(|| Control {
+        label: Some(name.to_string()),
+        literal: true,
+        ..Control::default()
+    })
 }
 
 /// The shell a case drives, started at its first `ui` step and kept for the rest.
@@ -850,6 +851,21 @@ mod tests {
         controls.insert("gtk".into(), gtk);
         let c = super::control(&controls, "gtk", "build_disk.label.2");
         assert_eq!((c.label.as_deref(), c.nth), (Some("Label"), Some(2)));
+        // A shell entry with only a `pick` takes the controller's label.
+        let words = controls.remove("gtk").unwrap_or_default();
+        controls.insert("controller".into(), words);
+        controls.entry("gtk".to_string()).or_default().insert(
+            "build_disk.label".to_string(),
+            super::Control {
+                pick: Some("Browse...".into()),
+                ..Default::default()
+            },
+        );
+        let c = super::control(&controls, "gtk", "build_disk.label");
+        assert_eq!(
+            (c.label.as_deref(), c.pick.as_deref()),
+            (Some("Label"), Some("Browse..."))
+        );
         assert!(super::control(&controls, "gtk", "file.2.txt").literal);
     }
 
