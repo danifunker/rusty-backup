@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use rusty_backup::controller::app::{ids, AppTab};
+use rusty_backup::controller::app::{ids, labels, AppTab};
 
 /// The 32 px icon `name` in the set for a light or a dark theme.
 fn icon_png(name: &str, dark: bool) -> &'static [u8] {
@@ -89,7 +89,7 @@ impl Toolbar {
         open.add_css_class("flat");
         open.set_focus_on_click(false);
         open.set_widget_name(ids::COMMANDER);
-        open.update_property(&[gtk::accessible::Property::Label("Commander Mode")]);
+        open.update_property(&[gtk::accessible::Property::Label(labels::COMMANDER)]);
         open.connect_clicked(move |_| commander());
         root.append(&open);
         images.push((image, "commander"));

@@ -279,7 +279,8 @@ def label_of(n):
 
 def activate(n, want=None):
     """A button's action; a list row (a popover entry) by focus and Return; else a real click."""
-    if role_of(n) in BUTTON_ROLES and has_action(n):
+    # A screen's toolbar button too: GTK 4.22's positions are off by up to 17 px.
+    if (role_of(n) in BUTTON_ROLES or is_screen(n)) and has_action(n):
         n.get_action_iface().do_action(0)
         time.sleep(0.4)
         return
