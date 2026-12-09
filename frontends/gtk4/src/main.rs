@@ -28,12 +28,37 @@ mod wake;
 mod widgets;
 
 use adw::prelude::*;
+use gtk::pango::prelude::{FontFamilyExt, FontMapExt};
 use gtk::{gio, glib};
 use rusty_backup::controller::log::capture;
 
 pub const APP_ID: &str = "io.github.danifunker.RustyBackup";
 
+/// GTK crashes drawing its first label when fontconfig finds no font at all (a bare container).
+fn has_fonts() -> bool {
+    // Pango lists its generic names with or without a font behind them.
+    const GENERIC: [&str; 9] = [
+        "sans",
+        "sans-serif",
+        "serif",
+        "monospace",
+        "system-ui",
+        "cursive",
+        "fantasy",
+        "emoji",
+        "math",
+    ];
+    let families = pangocairo::FontMap::default().list_families();
+    families
+        .iter()
+        .any(|f| !GENERIC.contains(&f.name().to_lowercase().as_str()))
+}
+
 fn main() -> glib::ExitCode {
+    if !has_fonts() {
+        eprintln!("Rusty Backup needs a font, and none is installed. Install one, such as DejaVu Sans (fonts-dejavu-core), and start it again.");
+        return glib::ExitCode::FAILURE;
+    }
     capture::init();
     let application = adw::Application::builder()
         .application_id(APP_ID)
