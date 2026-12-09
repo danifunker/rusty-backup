@@ -182,6 +182,7 @@ pub fn start() {
     crate::theme::title_bar(window);
     // SAFETY: our own window takes files dropped from Explorer.
     unsafe { windows::Win32::UI::Shell::DragAcceptFiles(window, true) };
+    allow_drops_when_elevated(window);
     let app = App::build(window, wake);
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.relayout();
@@ -1173,6 +1174,20 @@ impl App {
             c.set_icons();
         }
         self.relayout();
+    }
+}
+
+/// Explorer runs unelevated, and Windows keeps its drop messages from an elevated window unless
+/// it lets them in (W32-043: the owner's call, 2026-12-09).
+fn allow_drops_when_elevated(window: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_COPYDATA,
+    };
+    // WM_COPYGLOBALDATA, which a drop sends before WM_DROPFILES; Windows names no constant for it.
+    const WM_COPYGLOBALDATA: u32 = 0x0049;
+    for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+        // SAFETY: a message filter on our own window; a failure leaves drops as they were.
+        let _ = unsafe { ChangeWindowMessageFilterEx(window, msg, MSGFLT_ALLOW, None) };
     }
 }
 

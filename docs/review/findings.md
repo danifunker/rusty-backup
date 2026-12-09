@@ -34,7 +34,7 @@ to another carries the other slice's prefix and is listed under that slice.
 | crates/rb-fsexporter, crates/fs-mac-unicode, root files (FEX, MUN, RT) | ~5,000 | 2026-11-29, separate agent | 26 |
 | frontends/appkit (APK) | 3,621 | 2026-11-29, separate agent | 16 |
 | src/gui, macOS pass (GUA, GUB) | 16,134 | 2026-11-29, two separate agents | 28 |
-| frontends/win32 (W32) | 24,622 | 2026-12-08, four separate agents | 10 |
+| frontends/win32 (W32) | 24,622 | 2026-12-08, four separate agents | 9 |
 
 ## Mechanical checks
 
@@ -1508,7 +1508,7 @@ starts (each is compared with the question asked).
 | W32-040 | S3 | confirmed | [backup.rs](../../frontends/win32/src/backup.rs), [restore.rs](../../frontends/win32/src/restore.rs), [build_disk.rs](../../frontends/win32/src/build_disk.rs) | A number out of range (a 50 MiB split, an alignment, heads and sectors) is dropped in the shell and the job starts with the old value. | open: send the text and let the controller's `validate` refuse it |
 | W32-041 | S3 | confirmed | [mod.rs](../../src/controller/backup/mod.rs), [mod.rs](../../src/controller/restore/mod.rs) | `validate` touches the filesystem (`exists`, `canonicalize`) on every refresh, on the UI thread: a source on a share that went away can block each keystroke. | open |
 | W32-042 | S3 | plausible | [backup.rs](../../frontends/win32/src/backup.rs) | The Backup source menu keeps the device list from before it opened; a refresh that ends meanwhile pairs the old row with a new list. | open: look the pick up by identity |
-| W32-043 | S3 | plausible | [app.rs](../../frontends/win32/src/app.rs) | Files can't be dropped from Explorer on the elevated app: Windows blocks `WM_DROPFILES` from a lower integrity level. | open, owner's call: allowing it lets any unelevated program send the elevated app paths to open |
+| W32-043 | S3 | plausible | [app.rs](../../frontends/win32/src/app.rs) | Files can't be dropped from Explorer on the elevated app: Windows blocks `WM_DROPFILES` from a lower integrity level. | fixed: the owner accepted that any unelevated program may send the elevated app paths to open (2026-12-09); `ChangeWindowMessageFilterEx` lets the drop messages in. Not tried elevated |
 | W32-044 | S4 | fixed | [pane_view.rs](../../frontends/win32/src/pane_view.rs), [optical.rs](../../frontends/win32/src/optical.rs) | Each Commander leaked its trees' image lists, and the disc browser kept old icons after a theme or DPI change. | freed with the pane; the disc browser follows |
 | W32-045 | S4 | fixed | [panel.rs](../../frontends/win32/src/panel.rs), [effects.rs](../../frontends/win32/src/effects.rs), [build_rows.rs](../../frontends/win32/src/build_rows.rs), [settings.rs](../../src/controller/settings.rs) | Small faults: no class cursor in dialogs, a clipboard block leaked on failure, an Options group titled for the old filesystem, a failed file association shown as a success, bar sizes of a hostile table summed past `u64`. | fixed; a busy clipboard is still silent |
 | W32-046 | S4 | confirmed | [convert.rs](../../frontends/win32/src/convert.rs), [restore.rs](../../frontends/win32/src/restore.rs), [restore_remote.rs](../../frontends/win32/src/restore_remote.rs) | A ticked Skipped file stays ticked in Convert; Drop Swap Files, Connect and Use file flicker enabled; a Custom size stays editable during a restore. The controllers refuse each. | open |
