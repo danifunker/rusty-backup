@@ -74,6 +74,25 @@ pub fn kind_ids(kind: ImageKind) -> (&'static str, &'static str) {
     }
 }
 
+/// What every shell calls each control (D8).
+pub mod labels {
+    use super::ids;
+    pub const FORMAT: &str = "Format";
+
+    pub const SOURCE_FILE: &str = "Choose Image...";
+    pub const OUTPUT: &str = "Choose...";
+    pub const START: &str = "Convert";
+
+    pub const TABLE: &[(&str, &str)] = &[
+        (ids::HARD_DISK_FORMAT, FORMAT),
+        (ids::FLOPPY_FORMAT, FORMAT),
+        (ids::DISC_FORMAT, FORMAT),
+        (ids::SOURCE_FILE, SOURCE_FILE),
+        (ids::OUTPUT, OUTPUT),
+        (ids::START, START),
+    ];
+}
+
 /// Plain-language help for each choice.
 pub mod hints {
     pub const INTRO: &str = "Change the format of one disk image, or of every image in a \

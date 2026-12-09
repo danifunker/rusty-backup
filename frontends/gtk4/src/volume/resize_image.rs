@@ -149,6 +149,7 @@ impl ResizeImageDialog {
                 let size = gtk::Entry::new();
                 size.set_widget_name(&format!("{}.{i}", ids::ROW_SIZE));
                 size.set_width_chars(8);
+                size.update_property(&[gtk::accessible::Property::Label(labels::ROW_SIZE)]);
                 let note = fact_line();
                 note.add_css_class("dim-label");
                 grid.attach(&title, 0, (i * 2) as i32, 1, 1);

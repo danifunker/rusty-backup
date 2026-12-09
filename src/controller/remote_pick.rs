@@ -29,6 +29,14 @@ pub fn asks_for_a_daemon(purpose: &str) -> bool {
     purpose == self::purpose::CONNECT || purpose == pane::CONNECT
 }
 
+/// What every shell calls each control (D8).
+pub mod labels {
+    use super::ids;
+    pub const BACKUP: &str = "Back Up Image...";
+
+    pub const TABLE: &[(&str, &str)] = &[(ids::BACKUP, BACKUP)];
+}
+
 /// Stable widget ids, shared by every shell's accessibility identifiers.
 pub mod ids {
     pub const DISCONNECT: &str = "remote_pick.disconnect";

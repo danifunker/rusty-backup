@@ -55,7 +55,10 @@ pub mod ids {
 
 /// What every shell shows on the same controls.
 pub mod labels {
+    use super::ids;
     pub const TITLE: &str = "Resize Image";
+    /// The accessible name of each partition's size field, which shows no caption of its own.
+    pub const ROW_SIZE: &str = "Partition size in MiB";
     pub const DISK_SIZE: &str = "New disk size";
     pub const CHECK: &str = "Check the volumes before and after resizing";
     pub const CONTINUE_ANYWAY: &str = "Resize anyway";
@@ -67,6 +70,13 @@ pub mod labels {
     pub const START: &str = "Resize";
     pub const OPEN_RESULT: &str = "Open in Inspect";
     pub const SIZE_HINT: &str = "Accepts K / M / G suffixes, e.g. 512M or 2G.";
+
+    pub const TABLE: &[(&str, &str)] = &[
+        (ids::DISK_SIZE, DISK_SIZE),
+        (ids::ROW_SIZE, ROW_SIZE),
+        (ids::IN_PLACE, IN_PLACE),
+        (ids::OPEN_RESULT, OPEN_RESULT),
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

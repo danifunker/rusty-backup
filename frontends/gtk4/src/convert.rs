@@ -15,7 +15,7 @@ use gtk::{gio, glib};
 use rusty_backup::controller::app::chd::{ChdOptionsControl, ChdProfile};
 use rusty_backup::controller::app::{busy_elsewhere_notice, Notify, Snapshot};
 use rusty_backup::controller::convert::{
-    floppy_size_choices, formats_for, hints, ids, kind_ids, ChdChoices, ConvertAction,
+    floppy_size_choices, formats_for, hints, ids, kind_ids, labels, ChdChoices, ConvertAction,
     ConvertController, ExtraUnit, FloppySize, Format, ImageKind, Row as FileRow, SizeChoice,
     ONLY_FILES,
 };
@@ -128,7 +128,10 @@ impl ConvertScreen {
         content.append(&intro);
 
         let source_group = group("Source");
-        let pick_file = button("Choose Image...", ids::SOURCE_FILE);
+        let pick_file = button(
+            rusty_backup::controller::convert::labels::SOURCE_FILE,
+            ids::SOURCE_FILE,
+        );
         let pick_folder = button("Choose Folder...", ids::SOURCE_FOLDER);
         pick_folder.set_valign(gtk::Align::Center);
         let source = path_row("Image or folder", &pick_file);
@@ -137,7 +140,10 @@ impl ConvertScreen {
         let recursive = switch("Include subfolders", ids::RECURSIVE);
         recursive.set_subtitle(hints::RECURSIVE);
         source_group.add(&recursive);
-        let output_button = button("Choose...", ids::OUTPUT);
+        let output_button = button(
+            rusty_backup::controller::convert::labels::OUTPUT,
+            ids::OUTPUT,
+        );
         let output = path_row("Save as", &output_button);
         source_group.add(&output);
         let scan_jobs = JobList::new(ids::CANCEL, Rc::new(|| {}));
@@ -155,7 +161,7 @@ impl ConvertScreen {
                 let labels: Vec<String> =
                     formats_for(kind).iter().map(|f| format_label(*f)).collect();
                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                let format = combo("Format", format_id, &refs);
+                let format = combo(labels::FORMAT, format_id, &refs);
                 let extension = adw::EntryRow::builder().title("Extension").build();
                 extension.set_widget_name(ext_id);
                 extension.set_tooltip_text(Some(hints::EXTENSION));
@@ -236,7 +242,7 @@ impl ConvertScreen {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         content.append(&files_group);
 
-        let start = button("Convert", ids::START);
+        let start = button(rusty_backup::controller::convert::labels::START, ids::START);
         start.add_css_class("suggested-action");
         let cancel = button("Cancel", ids::CANCEL);
         let problem = line();

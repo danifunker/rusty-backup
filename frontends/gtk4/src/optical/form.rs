@@ -69,7 +69,8 @@ pub struct SourceForm {
 
 impl SourceForm {
     pub fn build(send: &ActionFn) -> Rc<SourceForm> {
-        let drive_mode = gtk::CheckButton::with_label("Physical drive");
+        let drive_mode =
+            gtk::CheckButton::with_label(rusty_backup::controller::optical::labels::SOURCE_DRIVE);
         drive_mode.set_widget_name(ids::SOURCE_DRIVE);
         let image_mode = gtk::CheckButton::with_label("Image file");
         image_mode.set_widget_name(ids::SOURCE_IMAGE);
@@ -85,7 +86,10 @@ impl SourceForm {
                 }
             });
         }
-        let add_remote = button("Add remote daemon...", ids::ADD_REMOTE);
+        let add_remote = button(
+            rusty_backup::controller::optical::labels::ADD_REMOTE,
+            ids::ADD_REMOTE,
+        );
         add_remote.set_visible(OpticalController::remote_available());
         let s = send.clone();
         add_remote.connect_clicked(move |_| s(OpticalAction::OpenAddRemote));
@@ -124,7 +128,10 @@ impl SourceForm {
             source: ids::IMAGE,
             recent: ids::IMAGE_RECENT,
             device: ids::IMAGE,
-            open_file: Some(ids::BROWSE_IMAGE),
+            open_file: Some((
+                ids::BROWSE_IMAGE,
+                rusty_backup::controller::optical::labels::BROWSE_IMAGE,
+            )),
             open_folder: None,
             open_backup: None,
             connect: None,
@@ -239,7 +246,10 @@ impl DiscBar {
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .selectable(true)
             .build();
-        let browse = button("Browse Contents", ids::BROWSE_CONTENTS);
+        let browse = button(
+            rusty_backup::controller::optical::labels::BROWSE_CONTENTS,
+            ids::BROWSE_CONTENTS,
+        );
         let s = send.clone();
         browse.connect_clicked(move |_| s(OpticalAction::BrowseContents));
         let close = button("Close Disc", ids::CLOSE_DISC);

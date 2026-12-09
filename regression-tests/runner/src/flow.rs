@@ -261,15 +261,35 @@ pub fn add_controller_labels(controls: &mut Controls, rb_cli: &Path) {
     }
 }
 
+/// True when `name` is `base.N`, resolved through `base` because nothing lists it by itself.
+fn numbered_copy(controls: &Controls, shell: &str, name: &str) -> bool {
+    let listed = |id: &str| {
+        [shell, "all", "controller"]
+            .iter()
+            .any(|t| controls.get(*t).is_some_and(|m| m.contains_key(id)))
+    };
+    !listed(name)
+        && name
+            .rsplit_once('.')
+            .is_some_and(|(base, n)| n.parse::<usize>().is_ok() && listed(base))
+}
+
 /// Resolve `name` for `shell`: a listed controller id, or a literal label.
 fn control(controls: &Controls, shell: &str, name: &str) -> Control {
+    // A shell's entry that only adds behaviour (`pick`, `via`) keeps the controller's own words.
     let listed = |id: &str| {
-        controls
-            .get(shell)
-            .and_then(|m| m.get(id))
-            .or_else(|| controls.get("all").and_then(|m| m.get(id)))
-            .or_else(|| controls.get("controller").and_then(|m| m.get(id)))
-            .cloned()
+        let words = |id: &str| {
+            let find = |t: &str| controls.get(t).and_then(|m| m.get(id));
+            find("all").or_else(|| find("controller")).cloned()
+        };
+        match controls.get(shell).and_then(|m| m.get(id)).cloned() {
+            Some(c) if c.label.is_none() => Some(Control {
+                label: words(id).and_then(|w| w.label),
+                ..c
+            }),
+            Some(c) => Some(c),
+            None => words(id),
+        }
     };
     // `build_disk.label.0` is the first of `build_disk.label`'s copies, unless listed on its own.
     if listed(name).is_none() {
@@ -279,17 +299,11 @@ fn control(controls: &Controls, shell: &str, name: &str) -> Control {
             }
         }
     }
-    controls
-        .get(shell)
-        .and_then(|m| m.get(name))
-        .or_else(|| controls.get("all").and_then(|m| m.get(name)))
-        .or_else(|| controls.get("controller").and_then(|m| m.get(name)))
-        .cloned()
-        .unwrap_or_else(|| Control {
-            label: Some(name.to_string()),
-            literal: true,
-            ..Control::default()
-        })
+    listed(name).unwrap_or_else(|| Control {
+        label: Some(name.to_string()),
+        literal: true,
+        ..Control::default()
+    })
 }
 
 /// The shell a case drives, started at its first `ui` step and kept for the rest.
@@ -419,10 +433,12 @@ impl UiSession {
                 && (op.focus.is_some() || op.activate.is_some())
             {
                 if let Some(m) = msg.as_object_mut() {
-                    m.insert(
-                        "id".to_string(),
-                        serde_json::Value::String(resolve(op_target(op))),
-                    );
+                    let id = resolve(op_target(op));
+                    // `x.row.1` is that control's own id there, not the second `x.row`.
+                    if numbered_copy(&self.controls, shell, &id) {
+                        m.remove("nth");
+                    }
+                    m.insert("id".to_string(), serde_json::Value::String(id));
                 }
             }
             let limit = Duration::from_millis(op.timeout_ms.unwrap_or(30_000));
@@ -850,7 +866,34 @@ mod tests {
         controls.insert("gtk".into(), gtk);
         let c = super::control(&controls, "gtk", "build_disk.label.2");
         assert_eq!((c.label.as_deref(), c.nth), (Some("Label"), Some(2)));
+        // A shell entry with only a `pick` takes the controller's label.
+        let words = controls.remove("gtk").unwrap_or_default();
+        controls.insert("controller".into(), words);
+        controls.entry("gtk".to_string()).or_default().insert(
+            "build_disk.label".to_string(),
+            super::Control {
+                pick: Some("Browse...".into()),
+                ..Default::default()
+            },
+        );
+        let c = super::control(&controls, "gtk", "build_disk.label");
+        assert_eq!(
+            (c.label.as_deref(), c.pick.as_deref()),
+            (Some("Label"), Some("Browse..."))
+        );
         assert!(super::control(&controls, "gtk", "file.2.txt").literal);
+        // An id-based shell gets `build_disk.label.2` as the id itself, with no `nth`.
+        assert!(super::numbered_copy(
+            &controls,
+            "win32",
+            "build_disk.label.2"
+        ));
+        assert!(!super::numbered_copy(
+            &controls,
+            "win32",
+            "build_disk.label"
+        ));
+        assert!(!super::numbered_copy(&controls, "win32", "file.2.txt"));
     }
 
     #[test]

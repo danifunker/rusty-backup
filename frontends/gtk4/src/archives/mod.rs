@@ -112,7 +112,10 @@ impl ArchivesScreen {
                 source: ids::SOURCE,
                 recent: ids::RECENT,
                 device: ids::SOURCE,
-                open_file: Some(ids::BROWSE),
+                open_file: Some((
+                    ids::BROWSE,
+                    rusty_backup::controller::archives::labels::BROWSE,
+                )),
                 open_folder: None,
                 open_backup: None,
                 connect: None,
@@ -162,7 +165,10 @@ impl ArchivesScreen {
                     s(ArchivesAction::SetFormat(*f));
                 }
             });
-            let extract_all = button("Extract All...", ids::EXTRACT_ALL);
+            let extract_all = button(
+                rusty_backup::controller::archives::labels::EXTRACT_ALL,
+                ids::EXTRACT_ALL,
+            );
             let s = send.clone();
             extract_all.connect_clicked(move |_| s(ArchivesAction::ExtractAll));
             let extract_selected = button("Extract Selected... (0)", ids::EXTRACT_SELECTED);

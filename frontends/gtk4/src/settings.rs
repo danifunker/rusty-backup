@@ -59,9 +59,12 @@ impl SettingsWindow {
         recents.add(&clear);
 
         let status = crate::form::line();
-        let save = button("Save", ids::SAVE);
+        let save = button(rusty_backup::controller::settings::labels::SAVE, ids::SAVE);
         save.add_css_class("suggested-action");
-        let cancel = button("Cancel", ids::CANCEL);
+        let cancel = button(
+            rusty_backup::controller::settings::labels::CANCEL,
+            ids::CANCEL,
+        );
 
         let body = page();
         body.set_spacing(12);

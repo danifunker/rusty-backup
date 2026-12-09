@@ -27,14 +27,14 @@ pub struct PickerSpec {
     pub source: &'static str,
     pub recent: &'static str,
     pub device: &'static str,
-    /// Offers Open File, with this id.
-    pub open_file: Option<&'static str>,
+    /// Offers Open File, with this id and the controller's word for it.
+    pub open_file: Option<(&'static str, &'static str)>,
     /// Offers Open Local Folder, with this id.
     pub open_folder: Option<&'static str>,
     /// Offers Open Backup Folder, with this id.
     pub open_backup: Option<&'static str>,
-    /// Offers Connect to Remote, with this id.
-    pub connect: Option<&'static str>,
+    /// Offers Connect to Remote, with this id and the controller's word for it.
+    pub connect: Option<(&'static str, &'static str)>,
     /// Connect to Remote is greyed out until the remote picker exists on this screen.
     pub connect_live: bool,
     /// Said under Devices when there are none.
@@ -214,8 +214,8 @@ fn entries(spec: &PickerSpec, recent: &[String], devices: &[String]) -> Vec<Entr
     list.push(Entry::heading("Open"));
     let open =
         |id: &str, label: &str, pick| Entry::pick(id.to_string(), label.to_string(), None, pick);
-    if let Some(id) = spec.open_file {
-        list.push(open(id, "Open File...", Pick::OpenFile));
+    if let Some((id, label)) = spec.open_file {
+        list.push(open(id, label, Pick::OpenFile));
     }
     if let Some(id) = spec.open_folder {
         list.push(open(id, "Open Local Folder...", Pick::OpenFolder));
@@ -223,12 +223,12 @@ fn entries(spec: &PickerSpec, recent: &[String], devices: &[String]) -> Vec<Entr
     if let Some(id) = spec.open_backup {
         list.push(open(id, "Open Backup Folder...", Pick::OpenBackup));
     }
-    if let Some(id) = spec.connect {
+    if let Some((id, label)) = spec.connect {
         list.push(match spec.connect_live {
-            true => open(id, "Connect to Remote...", Pick::Connect),
+            true => open(id, label, Pick::Connect),
             false => Entry {
                 id: id.to_string(),
-                label: "Connect to Remote...".to_string(),
+                label: label.to_string(),
                 tooltip: Some("Coming soon: the remote picker".to_string()),
                 pick: None,
                 coming: true,

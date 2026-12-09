@@ -114,7 +114,10 @@ impl RemoteRows {
         address.set_tooltip_text(Some(hints::REMOTE_ADDRESS));
         let s = send.clone();
         address.connect_changed(move |e| s(RestoreAction::RemoteSetAddress(e.text().to_string())));
-        let connect = button("Connect", ids::REMOTE_CONNECT);
+        let connect = button(
+            rusty_backup::controller::restore::labels::REMOTE_CONNECT,
+            ids::REMOTE_CONNECT,
+        );
         connect.set_valign(gtk::Align::Center);
         let s = send.clone();
         connect.connect_clicked(move |_| s(RestoreAction::RemoteConnect));
@@ -128,7 +131,10 @@ impl RemoteRows {
         image.set_tooltip_text(Some(hints::REMOTE_IMAGE_NAME));
         let s = send.clone();
         image.connect_changed(move |e| s(RestoreAction::RemoteSetImageName(e.text().to_string())));
-        let use_image = button("Use file", ids::REMOTE_USE_IMAGE);
+        let use_image = button(
+            rusty_backup::controller::restore::labels::REMOTE_USE_IMAGE,
+            ids::REMOTE_USE_IMAGE,
+        );
         use_image.set_valign(gtk::Align::Center);
         let s = send.clone();
         use_image.connect_clicked(move |_| s(RestoreAction::RemoteUseImage));

@@ -232,8 +232,14 @@ Each of these failed silently until it was handled; keep them in mind before
   dropdown's entries, a combo's choices) are reached by keyboard: a combo steps
   the counted number of rows from its current value, a menu walks until the row
   is focused.
-- GTK 4 has no AT-SPI `grab_focus`, and some menu buttons ignore their action:
-  a `via` dropdown is opened with a real click.
+- GTK 4 has no AT-SPI `grab_focus`, and some menu buttons ignore their action: a
+  `via` dropdown is opened by its toggle's action, then by a real click if the
+  entry does not show. GTK 4.22 reports every position 13 to 17 px off, so a
+  click alone misses a small button.
+- A page tab can share a button's name (Convert): only the `tab` op finds tabs.
+- GTK 4.22 calls a FlowBox cell a table cell with its child's name: `focus` takes
+  the field inside.
+- One button with a name per step is listed as `"Next || Resize"`.
 - A label exposes clipboard actions, so "has an action" doesn't mean "is a
   control": controls are ranked by role first.
 - A combo row's title and subtitle are labels too; its value is the label in

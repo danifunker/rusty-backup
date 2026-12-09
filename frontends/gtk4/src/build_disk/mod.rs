@@ -210,6 +210,13 @@ impl BuildDiskScreen {
             root.append(&page);
             root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             root.append(&nav);
+            // Off screen it skips its refresh, so it catches up when it shows.
+            let target = me.clone();
+            root.connect_map(move |_| {
+                if let Some(screen) = target.upgrade() {
+                    screen.refresh();
+                }
+            });
 
             BuildDiskScreen {
                 ctrl: RefCell::new(BuildDiskController::new(notify)),

@@ -115,7 +115,10 @@ impl VhdWindow {
             body.append(&table);
         }
 
-        let start = button("Start VHD Backup", ids::VHD_START);
+        let start = button(
+            rusty_backup::controller::backup::labels::VHD_START,
+            ids::VHD_START,
+        );
         start.add_css_class("suggested-action");
         let s = send.clone();
         start.connect_clicked(move |_| s(BackupAction::VhdStart));
@@ -187,10 +190,16 @@ impl RemoteWindow {
         form.add(&address);
         body.append(&form);
 
-        let connect = button("Connect", ids::REMOTE_CONNECT);
+        let connect = button(
+            rusty_backup::controller::backup::labels::REMOTE_CONNECT,
+            ids::REMOTE_CONNECT,
+        );
         let s = send.clone();
         connect.connect_clicked(move |_| s(BackupAction::RemoteConnect));
-        let close = button("Close", ids::REMOTE_CLOSE);
+        let close = button(
+            rusty_backup::controller::backup::labels::REMOTE_CLOSE,
+            ids::REMOTE_CLOSE,
+        );
         let s = send.clone();
         close.connect_clicked(move |_| s(BackupAction::RemoteClose));
         let spinner = gtk::Spinner::new();

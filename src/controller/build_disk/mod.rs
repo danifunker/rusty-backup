@@ -235,6 +235,7 @@ pub mod labels {
     pub fn sgi_format(label_only: bool) -> &'static str {
         SGI_FORMATS[usize::from(label_only)]
     }
+    pub const SIZE: &str = "Size";
     /// Id to label, with `<task>.done` naming the outcome message, for drivers that find by label.
     pub const TABLE: &[(&str, &str)] = &[
         (ids::KIND, KIND),
@@ -247,6 +248,7 @@ pub mod labels {
         (ids::CD_AUTO_SIZE, CD_AUTO_SIZE),
         (ids::CD_FOLDER, CD_FOLDER),
         ("build_disk.done", DONE),
+        (ids::SIZE, SIZE),
     ];
 }
 

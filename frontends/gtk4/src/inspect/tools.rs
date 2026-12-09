@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use rusty_backup::controller::inspect::{hints, ids, InspectAction};
+use rusty_backup::controller::inspect::{hints, ids, labels, InspectAction};
 
 use super::ActionFn;
 use crate::widgets::{flow, flow_show};
@@ -85,7 +85,7 @@ impl ToolBar {
         let add = live("Add Partition...", ids::ADD_PARTITION, send, || {
             InspectAction::AddPartition
         });
-        let expand = view("Expand Image...", ids::EXPAND_IMAGE, resize_image);
+        let expand = view(labels::EXPAND_IMAGE, ids::EXPAND_IMAGE, resize_image);
         let bootable = live("Make Bootable...", ids::MAKE_BOOTABLE, send, || {
             InspectAction::MakeBootable
         });

@@ -438,7 +438,9 @@ impl DiskStep {
         volume_group.add(&fixed);
 
         let size_group = group("");
-        let size = adw::EntryRow::builder().title("Size").build();
+        let size = adw::EntryRow::builder()
+            .title(rusty_backup::controller::build_disk::labels::SIZE)
+            .build();
         size.set_widget_name(ids::SIZE);
         size.set_tooltip_text(Some(hints::SIZE));
         let s = send.clone();

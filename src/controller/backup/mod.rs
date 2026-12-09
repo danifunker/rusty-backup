@@ -94,6 +94,11 @@ pub mod labels {
     pub const FORMAT: &str = "Output Format";
     pub const START: &str = "Start Backup";
     pub const DONE: &str = "Backup complete.";
+    pub const REMOTE_CONNECT: &str = "Connect";
+    pub const REMOTE_CLOSE: &str = "Close";
+    pub const VHD_START: &str = "Start VHD Backup";
+    pub const OPEN_IMAGE: &str = "Open Image File...";
+    pub const REMOTE_OPEN: &str = "Remote Drive...";
     /// Id to label, with `<task>.done` naming the outcome message, for drivers that find by label.
     pub const TABLE: &[(&str, &str)] = &[
         (ids::DESTINATION, DESTINATION),
@@ -101,6 +106,11 @@ pub mod labels {
         (ids::FORMAT, FORMAT),
         (ids::START, START),
         ("backup.done", DONE),
+        (ids::REMOTE_CONNECT, REMOTE_CONNECT),
+        (ids::REMOTE_CLOSE, REMOTE_CLOSE),
+        (ids::VHD_START, VHD_START),
+        (ids::OPEN_IMAGE, OPEN_IMAGE),
+        (ids::REMOTE_OPEN, REMOTE_OPEN),
     ];
 }
 

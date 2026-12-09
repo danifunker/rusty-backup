@@ -177,10 +177,16 @@ impl InspectScreen {
                 source: ids::SOURCE,
                 recent: ids::SOURCE_RECENT,
                 device: ids::SOURCE_DEVICE,
-                open_file: Some(ids::OPEN_FILE),
+                open_file: Some((
+                    ids::OPEN_FILE,
+                    rusty_backup::controller::inspect::labels::OPEN_FILE,
+                )),
                 open_folder: None,
                 open_backup: Some(ids::OPEN_BACKUP),
-                connect: Some(ids::CONNECT_REMOTE),
+                connect: Some((
+                    ids::CONNECT_REMOTE,
+                    rusty_backup::controller::inspect::labels::CONNECT_REMOTE,
+                )),
                 connect_live: true,
                 no_devices: None,
                 width_chars: 44,

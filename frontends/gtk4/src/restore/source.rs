@@ -207,7 +207,10 @@ pub struct WriteImageRows {
 impl WriteImageRows {
     pub fn build(send: &ActionFn) -> WriteImageRows {
         let root = group("Source Image");
-        let choose = button("Choose...", ids::WRITE_IMAGE);
+        let choose = button(
+            rusty_backup::controller::restore::labels::WRITE_IMAGE,
+            ids::WRITE_IMAGE,
+        );
         let s = send.clone();
         choose.connect_clicked(move |_| s(RestoreAction::PickWriteImage));
         let image = path_row("Image file", &choose);
