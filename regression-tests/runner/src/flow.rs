@@ -261,6 +261,19 @@ pub fn add_controller_labels(controls: &mut Controls, rb_cli: &Path) {
     }
 }
 
+/// True when `name` is `base.N`, resolved through `base` because nothing lists it by itself.
+fn numbered_copy(controls: &Controls, shell: &str, name: &str) -> bool {
+    let listed = |id: &str| {
+        [shell, "all", "controller"]
+            .iter()
+            .any(|t| controls.get(*t).is_some_and(|m| m.contains_key(id)))
+    };
+    !listed(name)
+        && name
+            .rsplit_once('.')
+            .is_some_and(|(base, n)| n.parse::<usize>().is_ok() && listed(base))
+}
+
 /// Resolve `name` for `shell`: a listed controller id, or a literal label.
 fn control(controls: &Controls, shell: &str, name: &str) -> Control {
     // A shell's entry that only adds behaviour (`pick`, `via`) keeps the controller's own words.
@@ -420,10 +433,12 @@ impl UiSession {
                 && (op.focus.is_some() || op.activate.is_some())
             {
                 if let Some(m) = msg.as_object_mut() {
-                    m.insert(
-                        "id".to_string(),
-                        serde_json::Value::String(resolve(op_target(op))),
-                    );
+                    let id = resolve(op_target(op));
+                    // `x.row.1` is that control's own id there, not the second `x.row`.
+                    if numbered_copy(&self.controls, shell, &id) {
+                        m.remove("nth");
+                    }
+                    m.insert("id".to_string(), serde_json::Value::String(id));
                 }
             }
             let limit = Duration::from_millis(op.timeout_ms.unwrap_or(30_000));
@@ -867,6 +882,18 @@ mod tests {
             (Some("Label"), Some("Browse..."))
         );
         assert!(super::control(&controls, "gtk", "file.2.txt").literal);
+        // An id-based shell gets `build_disk.label.2` as the id itself, with no `nth`.
+        assert!(super::numbered_copy(
+            &controls,
+            "win32",
+            "build_disk.label.2"
+        ));
+        assert!(!super::numbered_copy(
+            &controls,
+            "win32",
+            "build_disk.label"
+        ));
+        assert!(!super::numbered_copy(&controls, "win32", "file.2.txt"));
     }
 
     #[test]
