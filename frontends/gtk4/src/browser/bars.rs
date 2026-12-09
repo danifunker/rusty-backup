@@ -6,11 +6,11 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use rusty_backup::controller::browser::{ids, CLOSE_LABEL};
-use rusty_backup::controller::inspect::ids as inspect_ids;
 use rusty_backup::controller::commander::{
     format_size, BrowseCaps, BrowserPaneAction as P, CommanderAction as A, CommanderController,
     ExportBar, ModeAction, Side, SpaceReadout, ViewItemKind, ViewMenuItem,
 };
+use rusty_backup::controller::inspect::ids as inspect_ids;
 
 use super::SendFn;
 use crate::widgets::{flow, flow_show, plain, set_text};
@@ -145,7 +145,12 @@ impl Header {
         view.set_create_popup_func(move |b| {
             b.set_popover(Some(&view_popover(&items(), &popup_send)));
         });
-        let close = button(CLOSE_LABEL, ids::CLOSE, send, A::Mode(ModeAction::RequestClose));
+        let close = button(
+            CLOSE_LABEL,
+            ids::CLOSE,
+            send,
+            A::Mode(ModeAction::RequestClose),
+        );
         let partition = gtk::DropDown::from_strings(&[]);
         partition.set_widget_name(inspect_ids::BROWSE_PARTITION);
         partition.set_tooltip_text(Some("Browse another partition of this disk"));
@@ -253,7 +258,8 @@ impl Header {
         self.partition_sync.set(true);
         if *self.partition_ids.borrow() != ids {
             let labels: Vec<&str> = choices.iter().map(|(_, l)| l.as_str()).collect();
-            self.partition.set_model(Some(&gtk::StringList::new(&labels)));
+            self.partition
+                .set_model(Some(&gtk::StringList::new(&labels)));
             *self.partition_ids.borrow_mut() = ids.clone();
         }
         if let Some(at) = ids.iter().position(|i| Some(*i) == current) {
@@ -438,7 +444,12 @@ impl DiscHeader {
         view.set_create_popup_func(move |b| {
             b.set_popover(Some(&view_popover(&items(), &popup_send)));
         });
-        let close = button(CLOSE_LABEL, ids::CLOSE, send, A::Mode(ModeAction::RequestClose));
+        let close = button(
+            CLOSE_LABEL,
+            ids::CLOSE,
+            send,
+            A::Mode(ModeAction::RequestClose),
+        );
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         root.set_margin_top(6);
         root.set_margin_start(8);

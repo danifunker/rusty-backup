@@ -8,10 +8,11 @@ use gtk::glib;
 use rusty_backup::controller::app::Snapshot;
 use rusty_backup::controller::commander::{
     format_size, ids, BrowserPaneAction as P, CommanderAction as A, CommanderController, Side,
+    ViewMenuItem,
 };
 
 use crate::browser::pane::{PaneHost, PaneShown, PaneView};
-use crate::browser::SendFn;
+use crate::browser::{view_popover, SendFn};
 use crate::progress::JobList;
 use crate::source::{Pick, PickerSpec, SourcePicker};
 use crate::widgets::{plain, set_text};
@@ -60,6 +61,7 @@ pub struct CommanderPane {
     apply: gtk::Button,
     discard: gtk::Button,
     edits: gtk::Button,
+    view_menu: gtk::MenuButton,
     part: gtk::DropDown,
     part_labels: gtk::StringList,
     new_folder: gtk::Button,
@@ -128,7 +130,13 @@ fn short_labels() -> gtk::SignalListItemFactory {
 }
 
 impl CommanderPane {
-    pub fn build(side: Side, send: &SendFn, host: Rc<dyn PaneHost>) -> Rc<CommanderPane> {
+    /// `menu` reads this side's View menu when it opens.
+    pub fn build(
+        side: Side,
+        send: &SendFn,
+        host: Rc<dyn PaneHost>,
+        menu: impl Fn() -> Vec<ViewMenuItem> + 'static,
+    ) -> Rc<CommanderPane> {
         let names = id_set(side);
         let source = SourcePicker::build(PickerSpec {
             source: names.source,
@@ -177,6 +185,13 @@ impl CommanderPane {
             source_bar.append(b);
         }
 
+        let view_menu = gtk::MenuButton::builder().label("View").build();
+        view_menu.set_widget_name(names.view_menu);
+        let to_menu = send.clone();
+        view_menu.set_create_popup_func(move |b| {
+            b.set_popover(Some(&view_popover(&menu(), &to_menu)));
+        });
+
         let part_labels = gtk::StringList::new(&[]);
         let part = gtk::DropDown::builder()
             .model(&part_labels)
@@ -212,6 +227,7 @@ impl CommanderPane {
              this pane are disabled.",
         ));
         let volume_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        volume_bar.append(&view_menu);
         volume_bar.append(&part);
         volume_bar.append(&new_folder);
         volume_bar.append(&title);
@@ -301,6 +317,7 @@ impl CommanderPane {
             apply,
             discard,
             edits,
+            view_menu,
             part,
             part_labels,
             new_folder,
@@ -343,6 +360,15 @@ impl CommanderPane {
         } else {
             self.view.focus();
         }
+    }
+
+    /// Open the View menu under its button; false while the pane has no source and hides it.
+    pub fn open_view_menu(&self) -> bool {
+        let on = self.view_menu.is_mapped();
+        if on {
+            self.view_menu.popup();
+        }
+        on
     }
 
     pub fn read(&self, ctl: &CommanderController) -> SideShown {
@@ -419,6 +445,7 @@ impl CommanderPane {
         for w in [&self.title, &self.free] {
             w.set_visible(b.loaded);
         }
+        shown(&self.view_menu, b.loaded);
         self.show_parts(&b);
         shown(&self.new_folder, b.new_folder);
         set_text(&self.title, &b.title);

@@ -38,7 +38,7 @@ reference the shells are measured against. Per-feature limits by build target li
 | `commander.apply` | yes | yes | yes | yes | `flow.commander.zip-to-image`, `flow.files.extract`, `flow.files.inject` |
 | `commander.archive-browse` | yes | yes | yes | yes | `flow.commander.open-zip`, `flow.commander.zip-to-image` |
 | `commander.copy` | yes | yes | yes | yes | `flow.commander.zip-to-image`, `flow.files.extract`, `flow.files.inject` |
-| `commander.host-folder` | yes | yes | yes | yes | `flow.commander.zip-to-image`, `flow.files.extract`, `flow.files.inject` |
+| `commander.host-folder` | yes | yes | yes | yes | `flow.commander.view-per-pane`, `flow.commander.zip-to-image`, `flow.files.extract`, `flow.files.inject` |
 | `convert.disc` | - | yes | yes | yes | `flow.convert.iso-to-chd` |
 | `convert.floppy` | - | yes | yes | yes | `flow.convert.floppy-2mg`, `flow.convert.floppy-d88`, `flow.convert.floppy-dc42`, `flow.convert.floppy-moof` |
 | `inspect.browse` | - | yes | yes | yes | `flow.browse.inspect-edit-text`, `flow.browse.inspect-extract-all`, `flow.browse.inspect-new-folder`, `flow.browse.inspect-switch-partition` |

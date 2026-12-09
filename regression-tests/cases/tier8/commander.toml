@@ -58,3 +58,36 @@ ui = [
   { activate = "commander.left.open_file" },
   { wait = "HELLO.TXT", timeout_ms = 15000 },
 ]
+
+[[case]]
+id = "flow.commander.view-per-pane"
+description = "With the right pane active, the left pane's own View button gives the left pane a folder tree and leaves the right one alone; F9 then does the same for the right pane"
+level = "full"
+area = ["commander"]
+# The menu is picked from by keyboard, which each toolkit does its own way.
+shells = ["gtk"]
+capabilities = ["commander.host-folder"]
+timeout_ms = 120000
+
+[[case.step]]
+ui = [
+  { activate = "app.commander" },
+  # The right pane first: an opened pane renames its dropdown, which would shift `nth`.
+  { pick = "{cases}/tier8" },
+  { activate = "commander.right.open_folder" },
+  { wait = "commander.toml" },
+  { pick = "{cases}/tier8/data" },
+  { activate = "commander.left.open_folder" },
+  { wait = "hello.txt" },
+  { focus = "commander.toml" },
+  { activate = "commander.left.view_menu" },
+  { wait = "Folder tree + list" },
+  # From the checked "Flat list" to the next style.
+  { keys = ["Down", "Space"] },
+  { wait = "zipdir/" },
+  { expect_not = "data/" },
+  { key = "F9" },
+  { wait = "Folder tree + list" },
+  { keys = ["Down", "Space"] },
+  { wait = "data/" },
+]
