@@ -57,7 +57,8 @@ pub struct CommanderScreen {
     me: Weak<CommanderScreen>,
     root: adw::ToolbarView,
     body: gtk::Box,
-    view_menu: gtk::MenuButton,
+    /// Holds the title; a label's own popover would be missing from the accessibility tree.
+    title: gtk::Box,
     log: gtk::Button,
     copying: JobList,
     panes: [Rc<CommanderPane>; 2],
@@ -159,17 +160,6 @@ impl CommanderScreen {
                 }
             });
 
-            let view_menu = gtk::MenuButton::builder().label("View").build();
-            view_menu.set_widget_name(ids::VIEW_MENU);
-            let (target, to_menu) = (me.clone(), send.clone());
-            view_menu.set_create_popup_func(move |b| {
-                let items = target.upgrade().map(|s: Rc<CommanderScreen>| {
-                    let ctl = s.ctrl.borrow();
-                    ctl.view_menu()
-                });
-                let items = items.unwrap_or_default();
-                b.set_popover(Some(&view_popover(&items, &to_menu)));
-            });
             let close = gtk::Button::with_label("Close");
             close.set_widget_name(ids::CLOSE);
             let to_screen = send.clone();
@@ -184,10 +174,11 @@ impl CommanderScreen {
                     screen.send(A::ShowLog(!shown));
                 }
             });
-            let title = gtk::Label::new(Some("Commander Mode"));
-            title.add_css_class("heading");
+            let heading = gtk::Label::new(Some("Commander Mode"));
+            heading.add_css_class("heading");
+            let title = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            title.append(&heading);
             let header = adw::HeaderBar::builder().title_widget(&title).build();
-            header.pack_start(&view_menu);
             header.pack_end(&close);
             header.pack_end(&log);
 
@@ -198,7 +189,12 @@ impl CommanderScreen {
 
             let pane_for = |side| {
                 let host = Rc::new(Host(me.clone()));
-                CommanderPane::build(side, &send, host)
+                let target = me.clone();
+                let menu = move || {
+                    let screen = target.upgrade();
+                    screen.map_or_else(Vec::new, |s| s.ctrl.borrow().view_menu_for(side))
+                };
+                CommanderPane::build(side, &send, host, menu)
             };
             let panes = [pane_for(Side::Left), pane_for(Side::Right)];
             // Each header row takes the taller side's height, so the two listings start level.
@@ -277,7 +273,7 @@ impl CommanderScreen {
                 me: me.clone(),
                 root,
                 body,
-                view_menu,
+                title,
                 log,
                 copying,
                 panes,
@@ -306,12 +302,12 @@ impl CommanderScreen {
         self.panes[self.active.get().idx()].focus();
     }
 
-    /// The window is closing: `true` holds it while the controller asks about staged edits.
     /// A path dropped from the file manager opens in the active pane.
     pub fn drop_path(&self, path: PathBuf) {
         self.send(A::OpenDropped(path));
     }
 
+    /// The window is closing: `true` holds it while the controller asks about staged edits.
     pub fn hold_quit(&self) -> bool {
         if !self.ctrl.borrow().has_staged_edits() {
             return false;
@@ -443,11 +439,39 @@ impl CommanderScreen {
     /// Read the controller first and release it: setting a widget can fire its change signal.
     fn refresh(&self) {
         let shown = self.read();
-        let follow = shown.follow;
+        let (follow, menu_up) = (shown.follow, shown.menu_up);
         self.sync.run(|| self.show(shown));
+        if menu_up {
+            self.open_view_menu();
+        }
         if follow {
             self.wake_for_follow();
         }
+    }
+
+    /// The key's menu: the active pane's own, or under the title while that pane is empty.
+    fn open_view_menu(&self) {
+        // Said first: a refresh while the menu still counts as up would open it again.
+        self.apply(A::ShowViewMenu(false));
+        let side = self.ctrl.borrow().active();
+        if self.panes[side.idx()].open_view_menu() {
+            return;
+        }
+        let me = self.me.clone();
+        let send: SendFn = Rc::new(move |action| {
+            if let Some(screen) = me.upgrade() {
+                screen.send(action);
+            }
+        });
+        let items = self.ctrl.borrow().view_menu_for(side);
+        let popover = view_popover(&items, &send);
+        popover.set_parent(&self.title);
+        // Only once it has closed: a widget must not leave its parent inside its own signal.
+        popover.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        popover.popup();
     }
 
     /// The cursor's preview starts after a rest with no job to wake the shell, so a one-shot does.
@@ -469,9 +493,6 @@ impl CommanderScreen {
         let log = format!("Log ({})", s.log_lines);
         if self.log.label().as_deref() != Some(log.as_str()) {
             self.log.set_label(&log);
-        }
-        if s.menu_up && !self.view_menu.is_active() {
-            self.view_menu.popup();
         }
         self.copying.show(&s.copying);
         for (pane, side) in self.panes.iter().zip(s.sides) {
