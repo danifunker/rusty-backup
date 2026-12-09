@@ -580,9 +580,9 @@ impl RestoreController {
                 self.target_image(slot)
                     .filter(|_| !self.target_is_device(slot))
             })
-            .is_some_and(|dst| match self.mode {
-                RestoreMode::FullDisk => self.src.holds(dst),
-                _ => src_image.is_some_and(|src| crate::model::same_file(dst, src)),
+            .is_some_and(|dst| {
+                self.src.holds(dst)
+                    || src_image.is_some_and(|src| crate::model::same_file(dst, src))
             });
         if into_source {
             return Err("The target image is the source image; choose another file.".into());

@@ -293,13 +293,13 @@ const WM_APP_FIRST: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 4;
 
 /// The first field, unless the window's own code already chose one.
 fn focus_first(hwnd: HWND) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
     use windows::Win32::UI::WindowsAndMessaging::GetNextDlgTabItem;
     // SAFETY: plain focus calls on our own window.
     unsafe {
         if GetFocus() == hwnd {
             if let Ok(to) = GetNextDlgTabItem(hwnd, None, false) {
-                let _ = SetFocus(Some(to));
+                crate::ui::focus_field(hwnd, to);
             }
         }
     }

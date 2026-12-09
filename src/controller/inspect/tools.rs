@@ -63,7 +63,7 @@ pub(super) struct ToolState {
     chd_info: Option<Job<Result<String, String>>>,
     chd_info_text: Option<String>,
     /// Disks a view's own resize window works on; no tool here touches one meanwhile (W32-003).
-    held: Vec<PathBuf>,
+    held: Vec<String>,
 }
 
 impl ToolState {
@@ -476,7 +476,16 @@ impl InspectController {
     /// Hold the open disk for a window of the view's own that rewrites it (Resize Partitions,
     /// Resize Image) until [`Self::release_disks`].
     pub fn hold_disk(&mut self) {
-        self.tools.held.extend(self.disk_path());
+        self.tools.held.extend(self.disk_key());
+    }
+
+    /// The open disk's name among those held: its path, or a remote image's on its connection.
+    fn disk_key(&self) -> Option<String> {
+        #[cfg(feature = "remote")]
+        if let Some(Source::Remote { conn }) = &self.source {
+            return Some(format!("{:p} {}", Arc::as_ptr(&conn.0), conn.1));
+        }
+        self.disk_path().map(|p| p.display().to_string())
     }
 
     pub fn release_disks(&mut self) {
@@ -498,10 +507,10 @@ impl InspectController {
         {
             return Some("Another tool is writing to this disk; wait for it to finish.");
         }
-        let path = self.disk_path()?;
+        let key = self.disk_key()?;
         self.tools
             .held
-            .contains(&path)
+            .contains(&key)
             .then_some("A resize window is open for this disk; close it first.")
     }
 
@@ -1013,6 +1022,15 @@ impl InspectController {
     pub fn resize_image_source(
         &mut self,
     ) -> Result<crate::controller::resize_image::ResizeImageSource, String> {
+        if let Some(why) = self.disk_taken() {
+            return Err(why.to_string());
+        }
+        if self.browse_dirty {
+            return Err("Apply or discard the staged edits in the browse view first.".to_string());
+        }
+        if self.browsing().is_some() {
+            self.requests.push(HostRequest::CloseBrowse);
+        }
         #[cfg(feature = "remote")]
         if let Some(Source::Remote { conn }) = &self.source {
             return self.remote_resize_source(conn.clone());
@@ -1022,15 +1040,6 @@ impl InspectController {
                 "This image is unpacked from a container; convert it to a raw image first."
                     .to_string(),
             );
-        }
-        if let Some(why) = self.disk_taken() {
-            return Err(why.to_string());
-        }
-        if self.browse_dirty {
-            return Err("Apply or discard the staged edits in the browse view first.".to_string());
-        }
-        if self.browsing().is_some() {
-            self.requests.push(HostRequest::CloseBrowse);
         }
         if !self.is_image_file() {
             return Err("Resize Image works on a disk image file.".to_string());

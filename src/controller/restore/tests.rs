@@ -839,3 +839,22 @@ fn a_recent_disk_image_opens_as_the_whole_disk_it_was() {
     assert_eq!(ctl.mode(), RestoreMode::FullDisk);
     assert!(ctl.has_backup());
 }
+
+#[test]
+fn a_new_disk_is_never_written_over_a_file_of_its_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, folder) = backup_of(dir.path());
+    let member = folder.join("metadata.json");
+    let mut ctl = controller();
+    open(&mut ctl, folder);
+    ctl.apply(RestoreAction::SetMode(RestoreMode::NewDisk));
+    ctl.apply(RestoreAction::SetSourcePartition(Some(0)));
+    ctl.apply(RestoreAction::SetTargetIsDevice(TargetSlot::NewDisk, false));
+    let target = |ctl: &mut RestoreController, p: PathBuf| {
+        ctl.apply(RestoreAction::SetTargetImage(TargetSlot::NewDisk, Some(p)))
+    };
+    target(&mut ctl, member);
+    assert!(ctl.validate().unwrap_err().contains("source image"));
+    target(&mut ctl, dir.path().join("new.img"));
+    assert!(!ctl.validate().is_err_and(|e| e.contains("source image")));
+}

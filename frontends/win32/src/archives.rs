@@ -237,6 +237,12 @@ impl ArchivesScreen {
         self.after(effects);
     }
 
+    /// An extraction or a mount is writing files.
+    pub fn is_running(&self) -> bool {
+        let c = self.ctrl.borrow();
+        c.is_extracting() || c.is_mounting()
+    }
+
     pub fn tick(&self) {
         let effects = self.ctrl.borrow_mut().tick();
         self.after(effects);

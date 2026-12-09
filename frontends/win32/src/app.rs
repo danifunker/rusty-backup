@@ -97,6 +97,8 @@ pub struct App {
     convert: Rc<ConvertScreen>,
     /// A wake that came while the controller was in use; `apply` repeats it.
     missed: Cell<bool>,
+    /// How far a close has got with its questions.
+    quit_step: Cell<u8>,
     settings: RefCell<Option<Rc<SettingsWindow>>>,
     /// The Optical tab's disc browser, in its page's place while open.
     disc_page: HWND,
@@ -450,6 +452,7 @@ impl App {
             convert,
             settings: RefCell::default(),
             missed: Cell::new(false),
+            quit_step: Cell::new(0),
             disc_page,
             playing: Cell::new(false),
             commander: RefCell::default(),
@@ -509,9 +512,18 @@ impl App {
         self.running().into_iter().find_map(|(_, job)| job)
     }
 
+    /// The work an exit would cut off: the tabs' disk jobs, Commander's writes, an extraction.
+    fn unfinished(&self) -> Option<&'static str> {
+        let commander = self.commander.borrow();
+        let writing = commander.as_ref().is_some_and(|(c, _)| c.writing());
+        self.running_job()
+            .or(writing.then_some("Commander"))
+            .or(self.archives.is_running().then_some("Archives"))
+    }
+
     /// What a restart or an elevated relaunch would cut off or lose now.
     fn exit_blocker(&self) -> Option<String> {
-        if let Some(job) = self.running_job() {
+        if let Some(job) = self.unfinished() {
             return Some(exit_waits_for(job));
         }
         self.inspect.quit_needs_asking().then(|| {
@@ -519,30 +531,48 @@ impl App {
         })
     }
 
-    /// The window was asked to close: edits and writes in a browser are its controller's question.
+    /// The window was asked to close (W32-001).
     fn close_asked(&self) {
-        let commander = self.commander.borrow().as_ref().map(|(c, _)| c.clone());
-        if let Some(c) = commander.filter(|c| c.quit_needs_asking()) {
-            c.hold_quit();
-        } else if self.inspect.quit_needs_asking() {
-            self.inspect.hold_quit();
-        } else {
-            self.quit();
-        }
+        self.quit_step.set(0);
+        self.quit_next();
     }
 
-    /// Close the window, asking first when that would stop a disk job part way (W32-001).
-    fn quit(&self) {
-        if let Some(job) = self.running_job() {
-            let buttons = ["Keep Running".to_string(), "Quit Anyway".to_string()];
-            let message = quit_running_message(job);
-            let title = "A job is still running";
-            if self.host.ask(title, &message, &buttons) != Some(1) {
+    /// The next thing a close must ask: the work it stops, Commander's edits, then Inspect's. An
+    /// edits question is its controller's, whose yes comes back here as `WM_APP_QUIT`.
+    fn quit_next(&self) {
+        let step = self.quit_step.get();
+        self.quit_step.set(step + 1);
+        match step {
+            0 => {
+                if let Some(job) = self.unfinished() {
+                    let buttons = ["Keep Running".to_string(), "Quit Anyway".to_string()];
+                    let message = quit_running_message(job);
+                    let title = "A job is still running";
+                    if self.host.ask(title, &message, &buttons) != Some(1) {
+                        return;
+                    }
+                }
+            }
+            1 => {
+                let commander = self.commander.borrow().as_ref().map(|(c, _)| c.clone());
+                if let Some(c) = commander.filter(|c| c.quit_needs_asking()) {
+                    c.hold_quit();
+                    return;
+                }
+            }
+            2 => {
+                if self.inspect.quit_needs_asking() {
+                    self.inspect.hold_quit();
+                    return;
+                }
+            }
+            _ => {
+                // SAFETY: closing our own window, which ends the message loop.
+                let _ = unsafe { DestroyWindow(self.window) };
                 return;
             }
         }
-        // SAFETY: closing our own window, which ends the message loop.
-        let _ = unsafe { DestroyWindow(self.window) };
+        self.quit_next();
     }
 
     fn after(&self, effects: Vec<Effect>) {
@@ -1214,7 +1244,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ACTIVATE if crate::panel::activated(hwnd, wp, false) => {}
         WM_CLOSE => app.close_asked(),
-        crate::effects::WM_APP_QUIT => app.quit(),
+        crate::effects::WM_APP_QUIT => app.quit_next(),
         WM_DROPFILES => {
             let drop = windows::Win32::UI::Shell::HDROP(wp.0 as _);
             let mut paths = Vec::new();

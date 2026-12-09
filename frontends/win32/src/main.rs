@@ -153,9 +153,7 @@ fn report_key(
     from: windows::Win32::Foundation::HWND,
     vk: u16,
 ) -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, SetFocus, VK_ESCAPE, VK_SHIFT, VK_TAB,
-    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_ESCAPE, VK_SHIFT, VK_TAB};
     use windows::Win32::UI::WindowsAndMessaging::GetNextDlgTabItem;
 
     if (vk != VK_TAB.0 && vk != VK_ESCAPE.0) || !ui::is_report(from) {
@@ -168,7 +166,7 @@ fn report_key(
     unsafe {
         let back = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
         if let Ok(next) = GetNextDlgTabItem(root, Some(from), back) {
-            let _ = SetFocus(Some(next));
+            ui::focus_field(root, next);
         }
     }
     true

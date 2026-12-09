@@ -252,6 +252,35 @@ pub fn enabled(h: HWND) -> bool {
     unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(h).as_bool() }
 }
 
+/// Give `h` the focus; for a radio button its group's chosen one, since Windows clicks an
+/// automatic radio button that gets the focus, which would change the choice.
+pub fn focus_field(root: HWND, h: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetNextDlgGroupItem, BM_GETCHECK, DLGC_RADIOBUTTON, WM_GETDLGCODE,
+    };
+    // SAFETY: plain queries and focus calls on our own controls.
+    unsafe {
+        let radio = |h: HWND| {
+            let code = SendMessageW(h, WM_GETDLGCODE, None, None).0 as u32;
+            code & DLGC_RADIOBUTTON != 0
+        };
+        let chosen = |h: HWND| SendMessageW(h, BM_GETCHECK, None, None).0 == 1;
+        let mut to = h;
+        // The group comes round to `h` again; the count only guards against one that does not.
+        for _ in 0..64 {
+            if !radio(to) || chosen(to) {
+                let _ = SetFocus(Some(to));
+                return;
+            }
+            match GetNextDlgGroupItem(root, Some(to), false) {
+                Ok(next) if next != h => to = next,
+                _ => return,
+            }
+        }
+    }
+}
+
 /// `h` is a read-only text box of several lines (the log, a report, a preview).
 pub fn is_report(h: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{

@@ -360,9 +360,10 @@ impl BrowseView {
         self.active.get() && self.ctrl.borrow().writing()
     }
 
-    /// Closing the window now would cut off a write or lose edits, so `hold_quit` asks.
+    /// Closing the window now would lose edits, so `hold_quit` asks. A write is the app's question.
     pub fn quit_needs_asking(&self) -> bool {
-        self.active.get() && self.ctrl.borrow().quit_needs_asking()
+        let c = self.ctrl.borrow();
+        self.active.get() && c.quit_needs_asking() && !c.writing()
     }
 
     pub fn hold_quit(&self) {

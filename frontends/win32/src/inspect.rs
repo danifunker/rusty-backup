@@ -782,7 +782,7 @@ impl InspectScreen {
         }
     }
 
-    /// Closing the window now would lose the browse view's edits or cut off its write.
+    /// Closing the window now would lose the browse view's edits.
     pub fn quit_needs_asking(&self) -> bool {
         self.browse.quit_needs_asking()
     }

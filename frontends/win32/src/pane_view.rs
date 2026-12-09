@@ -223,6 +223,11 @@ fn button_down() -> bool {
     unsafe { GetKeyState(i32::from(VK_LBUTTON.0)) < 0 }
 }
 
+fn space_down() -> bool {
+    // SAFETY: a plain query of the key state.
+    unsafe { GetKeyState(i32::from(VK_SPACE.0)) < 0 }
+}
+
 /// The first of `names` from `start`, wrapping round, that begins with `typed` (lower case).
 fn find_prefix(names: &[&str], typed: &str, start: usize) -> Option<usize> {
     let n = names.len();
@@ -877,6 +882,15 @@ impl PaneView {
                     // With the mouse NM_CLICK says it; the arrow keys have only this (W32-014).
                     let focus = LVIS_FOCUSED.0;
                     let moved = nm.uNewState & focus != 0 && nm.uOldState & focus == 0;
+                    // Ctrl+Space marks or unmarks the row the focus is on.
+                    if m.ctrl && !m.shift && !moved && now != was && space_down() {
+                        let event = row.map(|row| PaneEvent::Click {
+                            row,
+                            ctrl: true,
+                            shift: false,
+                        });
+                        return (done, event);
+                    }
                     let row = row.filter(|_| moved && !button_down());
                     let event = row.map(|row| match m.shift {
                         true => PaneEvent::Click {

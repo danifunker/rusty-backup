@@ -771,9 +771,15 @@ impl CommanderScreen {
         screen
     }
 
-    /// Closing the window now would cut off a write or lose edits, so `hold_quit` asks.
+    /// A copy, an apply or a tool is writing.
+    pub fn writing(&self) -> bool {
+        self.ctrl.borrow().writing()
+    }
+
+    /// Closing the window now would lose edits, so `hold_quit` asks. A write is the app's question.
     pub fn quit_needs_asking(&self) -> bool {
-        self.ctrl.borrow().quit_needs_asking()
+        let c = self.ctrl.borrow();
+        c.quit_needs_asking() && !c.writing()
     }
 
     /// Files dropped from Explorer at screen point `at`, for the pane under it; a drop between
@@ -846,7 +852,7 @@ impl CommanderScreen {
         })
     }
 
-    /// The window is closing over a write or edits: ask the controller, which may quit after.
+    /// The window is closing over edits: ask the controller, which may quit after.
     pub fn hold_quit(&self) {
         self.apply(A::RequestQuit);
     }

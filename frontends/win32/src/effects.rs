@@ -89,7 +89,7 @@ struct Inner {
 }
 
 /// Posted to the effects window: open the questions that waited for a message of their own.
-/// Quit was chosen in a question about edits; the main window still asks about a running job.
+/// Quit was chosen in a question about edits; the main window goes on with its own.
 pub const WM_APP_QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
 
 const WM_APP_QUESTION: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
@@ -272,7 +272,7 @@ impl EffectHost {
             }
             Effect::CopyToClipboard(text) => copy_text(owner, &ui::plain(&text)),
             Effect::CloseScreen => reply(Reply::CloseScreen),
-            // Posted: a job elsewhere still has its say before the window goes.
+            // Posted: the window may have more to ask before it goes.
             Effect::Quit => {
                 // SAFETY: posting to the main window, which owns this host.
                 let _ = unsafe { PostMessageW(Some(owner), WM_APP_QUIT, WPARAM(0), LPARAM(0)) };
@@ -372,9 +372,13 @@ fn pick(owner: HWND, spec: &PickSpec, folder: bool) -> Option<PathBuf> {
         let title = ui::wide(&spec.title);
         let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
         // Without one a name typed bare is saved bare, and the overwrite question asks about it.
+        let suggested = std::path::Path::new(&spec.file_name)
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned());
         let first = spec.filters.iter().flat_map(|(_, exts)| exts).next();
-        if let Some(ext) = first.filter(|e| spec.save && !e.contains('*')) {
-            let ext = ui::wide(ext);
+        let default = suggested.or_else(|| first.cloned());
+        if let Some(ext) = default.filter(|e| spec.save && !e.contains('*')) {
+            let ext = ui::wide(&ext);
             let _ = dialog.SetDefaultExtension(PCWSTR(ext.as_ptr()));
         }
         if !spec.file_name.is_empty() {
