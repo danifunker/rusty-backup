@@ -257,6 +257,8 @@ Each of these failed silently until it was handled; keep them in mind before
   the cell's centre lands on its neighbour.
 - A grouped GTK 4 check button is a radio, but AT-SPI 2.52 reports it as a
   check box; `choose` takes either (but `on` / `off` only switch).
+- xdotool sends an F-key by name with Alt held (it picks that keymap level), so
+  the app sees Alt+F9: F-keys go by keycode.
 - `RB_DRIVER_DEBUG=<file>` appends a trace of choices and activations there.
 
 ## Finding what to press
@@ -289,7 +291,7 @@ printf '%s\n' '{"op":"tab","arg":"Backup"}' '{"op":"text"}' |
 | `backup.toml` | a FAT image to zstd from the Backup screen; to one whole-disk VHD through the VHD options window (gtk, win32) | tui, gtk, win32, appkit | restore + byte-compare; the .vhd read back |
 | `restore.toml` | a backup folder to a new image file; the folder shared with Inspect and closed on both (gtk, win32, appkit) | tui, gtk, win32, appkit | byte-compare |
 | `disk-write.toml` | Write Image File through the disk writer window, with a synthesized MBR | gtk, win32, appkit | inspect + byte-compare; the TUI can join |
-| `commander.toml` | a file out of a zip in a host folder into an image; opening a zip directly (R-090, fixed) | tui, gtk, win32, appkit | byte-compare |
+| `commander.toml` | a file out of a zip in a host folder into an image; opening a zip directly (R-090, fixed); each pane's own View menu, by button and by F9 (gtk) | tui, gtk, win32, appkit | byte-compare |
 | `files.toml` | inject and extract on 18 filesystems through Commander | tui, gtk, win32, appkit | byte-compare + fsck |
 | `inspect-hfs.toml` | Expand HFS Volume growing 1.4 MB to 8 MiB and shrinking 32 MiB to 8 MiB | tui, gtk, win32, appkit | size, byte-compare, fsck |
 | `inspect-tools.toml` | Expand Image grows a built MBR image by 16 MiB, Resize Partitions previews it, and the table editor adds a partition in the free space; Export Disk Image writes a floppy as a VHD | appkit (the ids and labels are shared; the others can join) | the new partition's start LBA; the file read back from the VHD |

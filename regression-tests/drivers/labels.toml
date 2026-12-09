@@ -55,6 +55,8 @@
 "app.commander" = "Commander Mode"
 "commander.right.open_file" = { label = "Open File...", via = "Open image, backup, or folder...", nth = 1 }
 "commander.left.open_folder" = { label = "Open Local Folder...", via = "Open image, backup, or folder..." }
+"commander.right.open_folder" = { label = "Open Local Folder...", via = "Open image, backup, or folder...", nth = 1 }
+"commander.left.view_menu" = "View"
 "commander.copy_ltr" = "Copy"
 "commander.right.apply" = "Apply (1)"
 "commander.copy_rtl" = { label = "Copy", nth = 1 }

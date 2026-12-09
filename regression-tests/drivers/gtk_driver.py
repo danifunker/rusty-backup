@@ -287,6 +287,8 @@ def walk_to(row, what):
 
 XKEYS = {"Enter": "Return", "Esc": "Escape", "Backspace": "BackSpace", "Space": "space",
          "PageUp": "Prior", "PageDown": "Next", "BackTab": "shift+Tab"}
+# By keycode (evdev): xdotool finds F-keys on a keymap level that holds Alt, so "F9" arrives as Alt+F9.
+XKEYS.update({f"F{n}": str(66 + n) for n in range(1, 11)}, F11="95", F12="96")
 
 
 def xkey(name):
