@@ -3,6 +3,12 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.6
+
+### Fixed
+- `Capabilities::infer` knows that SGI EFS v1, Minix, BFS and SquashFS hold a Unix mode, owner
+  and symlinks; copies onto them dropped all three.
+
 ## 0.3.5
 
 ### Fixed

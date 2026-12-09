@@ -2166,7 +2166,7 @@ fn test_pfs3_staged_edits_round_trip() {
             source: None,
             parent: root.clone(),
             name: "Sub".to_string(),
-            qnx2_attrs: None,
+            dates: None,
         },
         StagedEdit::AddFile {
             source: None,
@@ -2762,7 +2762,7 @@ fn test_affs_staged_edits_round_trip() {
             source: None,
             parent: root.clone(),
             name: "Sub".to_string(),
-            qnx2_attrs: None,
+            dates: None,
         },
         StagedEdit::AddFile {
             source: None,
@@ -2864,7 +2864,7 @@ fn test_sfs_staged_edits_round_trip() {
             source: None,
             parent: root.clone(),
             name: "Sub".to_string(),
-            qnx2_attrs: None,
+            dates: None,
         },
         StagedEdit::AddFile {
             source: None,

@@ -1468,7 +1468,7 @@ pub(in crate::controller) mod tests {
             source: None,
             parent: root,
             name: "new".into(),
-            qnx2_attrs: None,
+            dates: None,
         });
         let fx = vm.apply(A::OpenHostFolder(second.path().to_path_buf()));
         let [Effect::Confirm(spec)] = fx.as_slice() else {

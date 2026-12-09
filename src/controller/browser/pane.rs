@@ -1027,7 +1027,7 @@ mod tests {
             source: None,
             parent: root,
             name: "new-dir".into(),
-            qnx2_attrs: None,
+            dates: None,
         });
         let rows = vm.display_rows();
         assert_eq!(row(&rows, "gone.txt").kind, RowKind::PendingDelete);
@@ -1371,7 +1371,7 @@ mod tests {
             source: None,
             parent: ro.listing.cwd().unwrap().clone(),
             name: "n".into(),
-            qnx2_attrs: None,
+            dates: None,
         }]);
         assert_eq!(out.staged, 0);
         assert!(ro.queue.is_empty());

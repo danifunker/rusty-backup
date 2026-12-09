@@ -148,7 +148,7 @@ mod tests {
             source: None,
             parent: FileEntry::new_directory(leaf(parent), parent.into(), 0),
             name: name.into(),
-            qnx2_attrs: None,
+            dates: None,
         }
     }
 

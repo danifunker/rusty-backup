@@ -299,7 +299,7 @@ fn family_f_write_stages_file_and_dir_into_remote_image() {
     {
         let mut session = RemoteSession::connect(&addr).unwrap();
         let sid = session.open_session("/dest.img", None).unwrap();
-        session.stage_mkdir(sid, "/", "SUBDIR").unwrap();
+        session.stage_mkdir(sid, "/", "SUBDIR", None).unwrap();
         session
             .stage_upload(
                 sid,
@@ -2903,6 +2903,7 @@ fn remote_upload_carries_the_resource_fork() {
                 Some("APPL".to_string()),
                 Some("MACS".to_string()),
                 Some(&rsrc_fork),
+                None,
             )
             .unwrap();
         assert_eq!(session.apply(sid).unwrap(), 1);
@@ -3466,4 +3467,263 @@ fn tree_lists_every_partition_of_a_remote_image() {
         "{text}"
     );
     assert!(text.contains("ONE") && text.contains("TWO"), "{text}");
+}
+
+/// What a copy must keep of an entry, dates apart.
+fn attributes_of(e: &disk_core::entry::FileEntry) -> String {
+    let qnx2 = e
+        .qnx2_attrs
+        .map(|a| (a.attr, a.group_perms, a.other_perms, a.member, a.group));
+    format!(
+        "mode {:?} {:?}:{:?} dos {:?} amiga {:?} {:?} type {:?} {:?} flags {:?} prodos {:?} {:?} qnx2 {qnx2:?}",
+        e.mode, e.uid, e.gid, e.dos_attributes, e.amiga_protection, e.amiga_comment, e.type_code,
+        e.creator_code, e.finder_flags, e.prodos_file_type, e.aux_type
+    )
+}
+
+fn dates_of(e: &disk_core::entry::FileEntry) -> String {
+    let qnx2 = e.qnx2_attrs.map(|a| a.date);
+    format!(
+        "unix {:?} mac {:?} amiga {:?} qnx2 {qnx2:?}",
+        e.modified_unix, e.mac_dates, e.amiga_date
+    )
+}
+
+/// `/SUB` and `/SUB/PROG` of a volume.
+fn folder_and_file(
+    fs: &mut dyn disk_core::filesystem::Filesystem,
+) -> [disk_core::entry::FileEntry; 2] {
+    let root = fs.root().unwrap();
+    let find = |list: Vec<disk_core::entry::FileEntry>, name: &str| {
+        list.into_iter().find(|e| e.name == name).expect(name)
+    };
+    let sub = find(fs.list_directory(&root).unwrap(), "SUB");
+    let prog = find(fs.list_directory(&sub).unwrap(), "PROG");
+    [sub, prog]
+}
+
+/// Copies into and out of a remote image keep what a local copy keeps, on every family: all the
+/// metadata, with "Keep original dates" deciding the dates alone.
+#[test]
+fn remote_copies_keep_metadata_both_ways() {
+    use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions};
+    use rusty_backup::model::browse_session::BrowseSession;
+    use rusty_backup::model::commander_ops::{
+        apply_edits, apply_edits_to_remote_image, stage_copy,
+    };
+    use rusty_backup::model::format::{format_to_file, FormatOptions, FsKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let serve_root = dir.path().canonicalize().unwrap();
+    std::thread::spawn(move || {
+        let _ = serve_on(listener, serve_root, None, true);
+    });
+
+    const OLD: u64 = 700_000_000; // March 1992, inside every family's range.
+    const OLD_MAC: (u32, u32, u32) = (2_600_000_000, 2_700_000_000, 2_650_000_000);
+    let times = Some(disk_core::times::UnixTimes::mtime_only(OLD));
+    let qnx2 = |attr| disk_core::entry::Qnx2Attrs {
+        attr,
+        group_perms: 0x09,
+        other_perms: 0x08,
+        member: 5,
+        group: 3,
+        date: [0x5242, 1000],
+    };
+    let kinds: [(FsKind, u64, u8, Option<&str>); 10] = [
+        (FsKind::Minix3, 4 << 20, 0, None),
+        (FsKind::Bfs, 80 << 20, 0, None),
+        (FsKind::Efs, 4 << 20, 0, None),
+        (FsKind::EfsV1, 4 << 20, 0, None),
+        (FsKind::Ext, 4 << 20, 0x83, None),
+        (FsKind::Fat, 1440 << 10, 0x01, None),
+        (FsKind::Affs, 880 << 10, 0, Some("DOS\\1")),
+        (FsKind::Hfs, 4 << 20, 0, Some("Apple_HFS")),
+        (FsKind::Prodos, 800 << 10, 0, None),
+        (FsKind::Qnx2, 640 << 10, 0, None),
+    ];
+    for (kind, size, ty, ty_str) in kinds {
+        let image = |name: &str| {
+            let file = format!("{}-{name}.img", kind.id());
+            let path = dir.path().join(&file);
+            let opts = FormatOptions {
+                label: "VOL".into(),
+                ..Default::default()
+            };
+            format_to_file(&path, size, kind, &opts).unwrap();
+            let session = BrowseSession {
+                source_path: Some(path),
+                partition_type: ty,
+                partition_type_string: ty_str.map(str::to_string),
+                ..Default::default()
+            };
+            (file, session)
+        };
+        let (src_file, src) = image("src");
+        {
+            let (mut efs, commit) = src.open_editable().unwrap();
+            let root = efs.root().unwrap();
+            let is = |k: FsKind| kind == k;
+            let folder = CreateDirectoryOptions {
+                mode: Some(0o40750),
+                uid: Some(12),
+                gid: Some(34),
+                amiga_protection: Some(0x05),
+                amiga_comment: Some("folder note".into()),
+                amiga_dates: Some((5000, 600, 70)),
+                unix_times: times,
+                qnx2_attrs: is(FsKind::Qnx2).then(|| qnx2(0x15)),
+            };
+            let sub = efs.create_directory(&root, "SUB", &folder).unwrap();
+            let file = CreateFileOptions {
+                mode: Some(0o100751),
+                uid: Some(12),
+                gid: Some(34),
+                dos_attributes: is(FsKind::Fat).then_some(0x23),
+                amiga_protection: Some(0xA5),
+                amiga_comment: Some("file note".into()),
+                amiga_dates: Some((5001, 601, 71)),
+                unix_times: times,
+                // A creator with a high-bit byte, as real Mac files have.
+                os_type: is(FsKind::Hfs).then_some(*b"APPL"),
+                os_creator: is(FsKind::Hfs).then_some([0x50, 0x6F, 0xC4, 0x50]),
+                type_code: is(FsKind::Prodos).then(|| "$B3".to_string()),
+                aux_type: is(FsKind::Prodos).then_some(0x0123),
+                qnx2_attrs: is(FsKind::Qnx2).then(|| qnx2(0x1F)),
+                ..Default::default()
+            };
+            let mut data = std::io::Cursor::new(b"run me".to_vec());
+            let prog = efs.create_file(&sub, "PROG", &mut data, 6, &file).unwrap();
+            if is(FsKind::Hfs) {
+                let mut finfo = [0u8; 16];
+                finfo[..4].copy_from_slice(b"APPL");
+                finfo[4..8].copy_from_slice(&[0x50, 0x6F, 0xC4, 0x50]);
+                finfo[8..10].copy_from_slice(&0x2000u16.to_be_bytes());
+                efs.set_finder_info(&prog, finfo, [0; 16]).unwrap();
+                for e in [&prog, &sub] {
+                    efs.set_dates(e, OLD_MAC.0, OLD_MAC.1, OLD_MAC.2).unwrap();
+                }
+            }
+            efs.sync_metadata().unwrap();
+            drop(efs);
+            commit.commit().unwrap();
+        }
+        let want = folder_and_file(&mut *src.open().unwrap());
+        assert!(want[1].modified_unix.is_some() || kind == FsKind::Prodos);
+        if matches!(kind, FsKind::Efs | FsKind::EfsV1) {
+            assert_eq!(want[0].modified_unix, Some(OLD), "{}", kind.id());
+        }
+        if kind == FsKind::Affs {
+            assert_eq!(want[0].amiga_comment.as_deref(), Some("folder note"));
+            assert_eq!(want[0].amiga_protection, Some(0x05));
+        }
+
+        for keep_dates in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let staged = |fs: &mut dyn disk_core::filesystem::Filesystem| {
+                let root = fs.root().unwrap();
+                let mut list = fs.list_directory(&root).unwrap();
+                list.retain(|e| e.name == "SUB");
+                let to = disk_core::entry::FileEntry::root();
+                stage_copy(fs, &list, &to, temp.path(), keep_dates).unwrap()
+            };
+            let local_edits = staged(&mut *src.open().unwrap());
+            let (_, local) = image(&format!("local-{keep_dates}"));
+            apply_edits(&local, &local_edits).unwrap();
+
+            let (up_file, uploaded) = image(&format!("up-{keep_dates}"));
+            apply_edits_to_remote_image(&addr, &up_file, None, &local_edits).unwrap();
+
+            let (mut remote, _, _) = RemoteFilesystem::open(&addr, &src_file, None).unwrap();
+            let remote_edits = staged(&mut remote);
+            let (_, downloaded) = image(&format!("down-{keep_dates}"));
+            apply_edits(&downloaded, &remote_edits).unwrap();
+
+            for (how, dst) in [("local", local), ("into", uploaded), ("out of", downloaded)] {
+                let got = folder_and_file(&mut *dst.open().unwrap());
+                for (g, w) in got.iter().zip(&want) {
+                    let at = format!("{} {how} remote, {} dates {keep_dates}", kind.id(), g.name);
+                    assert_eq!(attributes_of(g), attributes_of(w), "{at}");
+                    if dates_of(w).contains("Some") {
+                        assert_eq!(
+                            dates_of(g) == dates_of(w),
+                            keep_dates,
+                            "{at}\n got {}\nwant {}",
+                            dates_of(g),
+                            dates_of(w)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `cp rb://a rb://b` keeps permissions and owner as a local `cp` does; `-p` adds the date and
+/// `--attrs skip` drops the attributes.
+#[test]
+fn on_device_copy_follows_cp_flags() {
+    use rusty_backup::model::browse_session::BrowseSession;
+    use rusty_backup::model::format::{format_to_file, FormatOptions, FsKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let serve_root = dir.path().canonicalize().unwrap();
+    std::thread::spawn(move || {
+        let _ = serve_on(listener, serve_root, None, true);
+    });
+    let image = |name: &str| {
+        let path = dir.path().join(name);
+        format_to_file(&path, 4 << 20, FsKind::Ext, &FormatOptions::default()).unwrap();
+        BrowseSession {
+            source_path: Some(path),
+            partition_type: 0x83,
+            ..Default::default()
+        }
+    };
+    const OLD: u64 = 700_000_000;
+    {
+        let (mut efs, commit) = image("a.img").open_editable().unwrap();
+        let root = efs.root().unwrap();
+        let opts = CreateFileOptions {
+            mode: Some(0o100751),
+            uid: Some(12),
+            gid: Some(34),
+            unix_times: Some(disk_core::times::UnixTimes::mtime_only(OLD)),
+            ..Default::default()
+        };
+        let mut data = std::io::Cursor::new(b"x".to_vec());
+        efs.create_file(&root, "PROG", &mut data, 1, &opts).unwrap();
+        efs.sync_metadata().unwrap();
+        drop(efs);
+        commit.commit().unwrap();
+    }
+    let dst = image("b.img");
+    let mut session = rusty_backup::remote::RemoteSession::connect(&addr).unwrap();
+    let sid = session.open_session("b.img", None).unwrap();
+    for (name, keep_times, skip_attrs) in [
+        ("plain", false, false),
+        ("timed", true, false),
+        ("bare", true, true),
+    ] {
+        session
+            .stage_copy_local(
+                sid, "a.img", None, "/PROG", "/", name, false, keep_times, skip_attrs,
+            )
+            .unwrap();
+    }
+    session.apply(sid).unwrap();
+    let mut fs = dst.open().unwrap();
+    let root = fs.root().unwrap();
+    let list = fs.list_directory(&root).unwrap();
+    let got = |name: &str| {
+        let e = list.iter().find(|e| e.name == name).unwrap();
+        (e.mode.unwrap() & 0o777, e.uid, e.modified_unix == Some(OLD))
+    };
+    assert_eq!(got("plain"), (0o751, Some(12), false));
+    assert_eq!(got("timed"), (0o751, Some(12), true));
+    assert_eq!(got("bare"), (0o644, Some(0), true));
 }

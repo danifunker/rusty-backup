@@ -10,7 +10,7 @@ use std::net::TcpStream;
 use std::path::Path;
 
 use crate::remote::protocol::{
-    read_chunks, read_control, write_control, ChunkWriter, Request, Response, WireEntry,
+    read_chunks, read_control, write_control, ChunkWriter, Request, Response, WireEntry, WireMeta,
     WireOpticalDrive, WireResizeJob, WireResizeOp, WireRetryConfig, WireSectorMode, WireToc,
     CAP_FAMILY_F, PROTOCOL_VERSION, RB_HELLO_MAGIC,
 };
@@ -322,6 +322,7 @@ impl RemoteSession {
             type_code,
             creator_code,
             None,
+            None,
         )
     }
 
@@ -344,6 +345,7 @@ impl RemoteSession {
         type_code: Option<String>,
         creator_code: Option<String>,
         resource_fork: Option<&[u8]>,
+        meta: Option<Box<WireMeta>>,
     ) -> Result<()> {
         // Open BEFORE announcing the upload. `StageUpload` commits the daemon
         // to reading a chunk stream, so any failure after that frame is on the
@@ -354,7 +356,7 @@ impl RemoteSession {
         // whatever request comes next, usually Apply.
         let mut f = std::fs::File::open(host_file)
             .with_context(|| format!("open {}", host_file.display()))?;
-        let meta = f
+        let stat = f
             .metadata()
             .with_context(|| format!("stat {}", host_file.display()))?;
         // Unix opens a directory happily and only fails at the read, so an
@@ -362,10 +364,10 @@ impl RemoteSession {
         // it here, before the announcement, or the two platforms diverge:
         // Windows fails above, Unix would fail mid-copy having already
         // committed the daemon and staged a phantom empty edit.
-        if !meta.is_file() {
+        if !stat.is_file() {
             bail!("{} is not a regular file", host_file.display());
         }
-        let size = meta.len();
+        let size = stat.len();
         write_control(
             &mut self.writer,
             &Request::StageUpload {
@@ -377,6 +379,7 @@ impl RemoteSession {
                 type_code,
                 creator_code,
                 resource_fork_size: resource_fork.map(|r| r.len() as u64),
+                meta,
             },
         )?;
         // The body follows immediately as a chunk stream. Past this point the
@@ -414,14 +417,21 @@ impl RemoteSession {
         reply
     }
 
-    /// Stage a directory creation under the session.
-    pub fn stage_mkdir(&mut self, session: u64, parent: &str, name: &str) -> Result<()> {
+    /// Stage a directory creation under the session; `meta` is what a copied folder keeps.
+    pub fn stage_mkdir(
+        &mut self,
+        session: u64,
+        parent: &str,
+        name: &str,
+        meta: Option<Box<WireMeta>>,
+    ) -> Result<()> {
         write_control(
             &mut self.writer,
             &Request::StageMkdir {
                 session,
                 parent: parent.to_string(),
                 name: name.to_string(),
+                meta,
             },
         )?;
         self.expect_ok("StageMkdir")
@@ -441,6 +451,8 @@ impl RemoteSession {
         dest_parent: &str,
         name: &str,
         force: bool,
+        keep_times: bool,
+        skip_attrs: bool,
     ) -> Result<()> {
         write_control(
             &mut self.writer,
@@ -452,6 +464,8 @@ impl RemoteSession {
                 dest_parent: dest_parent.to_string(),
                 name: name.to_string(),
                 force,
+                keep_times,
+                skip_attrs,
             },
         )?;
         self.expect_ok("StageCopyLocal")

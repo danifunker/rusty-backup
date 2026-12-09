@@ -501,6 +501,9 @@ pub struct EfsV1Filesystem<R: Read + Seek> {
     label: String,
     /// Cached highest allocated block, for `last_data_byte`.
     highest_block: Option<u32>,
+    /// Directories created with their own mtime: every entry added since bumped it to now, so
+    /// `sync_metadata` puts it back.
+    dated_dirs: Vec<(u32, u32)>,
 }
 
 /// Probe for an EFS v1 superblock at `partition_offset`, returning the byte
@@ -576,6 +579,7 @@ impl<R: Read + Seek> EfsV1Filesystem<R> {
             sb,
             label,
             highest_block: None,
+            dated_dirs: Vec::new(),
         })
     }
 
@@ -1657,6 +1661,9 @@ impl<R: Read + Write + Seek + Send> disk_core::filesystem::EditableFilesystem
         self.sb.tinode = self.sb.tinode.saturating_sub(1);
         self.sync_superblock()?;
         self.highest_block = None;
+        if options.unix_times.is_some() {
+            self.dated_dirs.push((inum, ino.mtime));
+        }
         Ok(self.entry_from_inode(name, &parent.path, &ino))
     }
 
@@ -1670,6 +1677,7 @@ impl<R: Read + Write + Seek + Send> disk_core::filesystem::EditableFilesystem
         }
         let parent_inum = parent.location as u32;
         let inum = entry.location as u32;
+        self.dated_dirs.retain(|(dir, _)| *dir != inum);
         let ino = self.read_inode(inum)?;
         if ino.is_free() {
             return Err(FilesystemError::NotFound(entry.path.clone()));
@@ -1839,6 +1847,13 @@ impl<R: Read + Write + Seek + Send> disk_core::filesystem::EditableFilesystem
     }
 
     fn sync_metadata(&mut self) -> Result<(), FilesystemError> {
+        for (inum, mtime) in std::mem::take(&mut self.dated_dirs) {
+            let mut dir = self.read_inode(inum)?;
+            if dir.is_dir() {
+                dir.mtime = mtime;
+                self.write_inode(&dir)?;
+            }
+        }
         self.sync_superblock()
     }
 

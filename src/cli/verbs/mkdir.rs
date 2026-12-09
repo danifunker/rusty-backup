@@ -42,7 +42,7 @@ pub fn run(args: MkdirArgs) -> Result<()> {
         }
         let mut session = crate::remote::RemoteSession::connect(&rref.addr())?;
         let sid = session.open_session(&rref.path, args.image.partition)?;
-        session.stage_mkdir(sid, &parent_path, &name)?;
+        session.stage_mkdir(sid, &parent_path, &name, None)?;
         session.apply(sid)?;
         session.close_session(sid)?;
         return Ok(());

@@ -472,18 +472,7 @@ fn copy_file(
     // the type/creator create_file just wrote. See docs/bug_binhex_finder_flags.md.
     if opts.attrs == AttrPolicy::Preserve && dst_caps.type_creator {
         if let Some(flags) = src_entry.finder_flags.filter(|&f| f != 0) {
-            // Re-supply the raw OSType create_file just wrote (byte-exact),
-            // since set_finder_info rewrites the whole FInfo.
-            let type_code = options.os_type.or(created.type_code).unwrap_or([0; 4]);
-            let creator_code = options
-                .os_creator
-                .or(created.creator_code)
-                .unwrap_or([0; 4]);
-            let mut finfo = [0u8; 16];
-            finfo[0..4].copy_from_slice(&type_code);
-            finfo[4..8].copy_from_slice(&creator_code);
-            finfo[8..10].copy_from_slice(&flags.to_be_bytes());
-            if let Err(e) = dst.set_finder_info(&created, finfo, [0u8; 16]) {
+            if let Err(e) = set_finder_flags(dst, &created, &options, flags) {
                 log(&format!(
                     "Warning: could not set Finder flags on {name}: {e}"
                 ));
@@ -505,6 +494,23 @@ fn copy_file(
     }
     record_dropped(&dropped, &src_entry.path, stats, log);
     Ok(())
+}
+
+/// Stamp Finder `flags` on a file just created with `options`. `set_finder_info` rewrites the
+/// whole FInfo, so the raw type and creator go back in with them.
+pub(crate) fn set_finder_flags(
+    dst: &mut dyn EditableFilesystem,
+    created: &FileEntry,
+    options: &CreateFileOptions,
+    flags: u16,
+) -> Result<(), disk_core::filesystem::FilesystemError> {
+    let type_code = options.os_type.or(created.type_code).unwrap_or([0; 4]);
+    let creator = options.os_creator.or(created.creator_code);
+    let mut finfo = [0u8; 16];
+    finfo[0..4].copy_from_slice(&type_code);
+    finfo[4..8].copy_from_slice(&creator.unwrap_or([0; 4]));
+    finfo[8..10].copy_from_slice(&flags.to_be_bytes());
+    dst.set_finder_info(created, finfo, [0u8; 16])
 }
 
 /// Write the source's raw classic-Mac catalog dates `(create, modify, backup)`
@@ -542,6 +548,14 @@ fn source_times(e: &FileEntry) -> Option<disk_core::times::UnixTimes> {
     Some(disk_core::times::UnixTimes::mtime_only(secs))
 }
 
+/// `src`'s mode as a Unix inode takes it, with the type bits of what is being created: QNX 4 / 6
+/// list none. ProDOS keeps its storage type in `mode`, and HFS+ without BSD info has 0.
+fn unix_mode(src: &FileEntry, type_bits: u32) -> Option<u32> {
+    let mode = src.mode.filter(|&m| m != 0)?;
+    let prodos = src.prodos_file_type.is_some();
+    (!prodos).then_some(type_bits | (mode & 0o7777))
+}
+
 /// Build the [`CreateFileOptions`] carrying every metadata axis the
 /// destination supports, recording which axes had to be dropped.
 pub(crate) fn translate_metadata(
@@ -573,9 +587,8 @@ pub(crate) fn translate_metadata(
     // its auxiliary type.
     if src.prodos_file_type.is_some() {
         if dst_caps.type_creator {
-            o.type_code = src
-                .prodos_file_type
-                .map(fs_apple2::prodos_types::format_type_code);
+            // `$XX` alone: the writer cannot parse the display form, `$B3 S16`.
+            o.type_code = src.prodos_file_type.map(|t| format!("${t:02X}"));
             o.aux_type = src.aux_type;
         } else {
             d.type_creator = true;
@@ -583,9 +596,9 @@ pub(crate) fn translate_metadata(
     }
 
     // Unix mode/uid/gid.
-    if src.mode.is_some() {
+    if let Some(mode) = unix_mode(src, 0o100000) {
         if dst_caps.unix_permissions {
-            o.mode = src.mode;
+            o.mode = Some(mode);
             o.uid = src.uid;
             o.gid = src.gid;
         } else {
@@ -664,7 +677,7 @@ fn ensure_directory(
     };
     let dst_caps = Capabilities::infer(dst.fs_type());
     if src_caps.unix_permissions && dst_caps.unix_permissions {
-        opts.mode = src_dir.mode;
+        opts.mode = unix_mode(src_dir, 0o040000);
         opts.uid = src_dir.uid;
         opts.gid = src_dir.gid;
     }

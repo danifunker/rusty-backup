@@ -12,11 +12,9 @@ use std::fs::File;
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use super::copy_meta;
 use disk_core::entry::FileEntry;
-use disk_core::filesystem::{
-    CreateDirectoryOptions, CreateFileOptions, EditableFilesystem, Filesystem, FilesystemError,
-    ResourceForkSource,
-};
+use disk_core::filesystem::{EditableFilesystem, Filesystem, FilesystemError, ResourceForkSource};
 use fs_mac::resource_fork::{self, ImportedResourceFork};
 
 /// Original timestamps captured from a source file so a cross-image copy can
@@ -104,9 +102,10 @@ pub enum StagedEdit {
     CreateDirectory {
         parent: FileEntry,
         name: String,
-        /// A QNX 2 source folder's permissions, owner and date, copied exactly.
-        qnx2_attrs: Option<disk_core::entry::Qnx2Attrs>,
-        /// The folder this copies: its permissions, owner and Amiga attributes, not its date.
+        /// The source folder's dates, as for a file. Mac dates are stamped once the batch is
+        /// done ([`stamp_folder_dates`]): each child written into the folder would change them.
+        dates: Option<PreservedDates>,
+        /// The folder this copies: its permissions, owner and attributes, not its dates.
         source: Option<Box<FileEntry>>,
     },
     DeleteEntry {
@@ -256,6 +255,40 @@ fn fresh_pair(
     Ok((dir, fresh(efs, entry)?))
 }
 
+/// A staged folder that keeps its source's Mac dates and is not on the volume yet, as its path;
+/// one merged into keeps its own dates.
+pub(crate) fn dated_new_folder(
+    efs: &mut dyn EditableFilesystem,
+    edit: &StagedEdit,
+) -> Option<(String, PreservedDates)> {
+    let StagedEdit::CreateDirectory {
+        parent,
+        name,
+        dates: Some(dates),
+        ..
+    } = edit
+    else {
+        return None;
+    };
+    dates.mac?;
+    let path = EditQueue::pending_path(&parent.path, name);
+    resolve_dir_by_path(efs, &path)
+        .is_err()
+        .then(|| (path, dates.clone()))
+}
+
+/// Stamp the Mac dates of the folders a batch created, after everything inside them is written.
+pub(crate) fn stamp_folder_dates(
+    efs: &mut dyn EditableFilesystem,
+    folders: &[(String, PreservedDates)],
+) {
+    for (path, dates) in folders {
+        if let Ok(dir) = resolve_dir_by_path(efs, path) {
+            copy_meta::stamp_mac_dates(efs, &dir, Some(dates));
+        }
+    }
+}
+
 /// Apply a single staged edit to `efs`. Pure dispatch — does not call
 /// `sync_metadata`, which the caller is responsible for after the full batch.
 pub fn apply_edit(
@@ -277,34 +310,14 @@ pub fn apply_edit(
             on_conflict,
             source,
         } => {
-            let mut opts = CreateFileOptions {
-                type_code: prodos_type.map(|t| format!("${:02X}", t)),
-                aux_type: *prodos_aux,
-                // Amiga dates round-trip via create_file (AFFS honors this);
-                // HFS dates are applied with set_dates after creation below;
-                // Unix mtime rides through every Unix-family driver via
-                // create_file's `unix_times` (falls back to the source's
-                // native scheme when both are set, since the driver picks
-                // whichever it can honour).
-                amiga_dates: dates.as_ref().and_then(|d| d.amiga),
-                unix_times: dates
-                    .as_ref()
-                    .and_then(|d| d.unix_mtime)
-                    .map(disk_core::times::UnixTimes::mtime_only),
-                qnx2_attrs: dates.as_ref().and_then(|d| d.qnx2),
-                ..Default::default()
-            };
-            // A copy's permissions, owner and attributes, mapped as `cp` maps them; never dates.
-            if let Some(src) = source {
-                let caps = disk_core::caps::Capabilities::infer(efs.fs_type());
-                let policy = crate::fs::copy::AttrPolicy::Preserve;
-                let (meta, _) = crate::fs::copy::translate_metadata(src, &caps, &caps, policy);
-                opts.mode = meta.mode;
-                opts.uid = meta.uid;
-                opts.gid = meta.gid;
-                opts.dos_attributes = meta.dos_attributes;
-                opts.amiga_protection = meta.amiga_protection;
-                opts.amiga_comment = meta.amiga_comment;
+            let (source, dates) = (source.as_deref(), dates.as_ref());
+            let mut opts = copy_meta::file_options(efs.fs_type(), source, dates);
+            // A type the user staged wins over the source's own.
+            if let Some(t) = prodos_type {
+                opts.type_code = Some(format!("${t:02X}"));
+            }
+            if prodos_aux.is_some() {
+                opts.aux_type = *prodos_aux;
             }
 
             if let Some(imp) = rsrc_import {
@@ -351,10 +364,8 @@ pub fn apply_edit(
                         },
                     )?;
                     // The same dates the plain-file path below applies (MCM-016).
-                    if let (Some(created), Some((c, m, b))) =
-                        (outcome.created, dates.as_ref().and_then(|d| d.mac))
-                    {
-                        let _ = efs.set_dates(&created, c, m, b);
+                    if let Some(created) = outcome.created {
+                        copy_meta::finish_file(efs, &created, &opts, source, dates);
                     }
                     return Ok(());
                 }
@@ -382,18 +393,13 @@ pub fn apply_edit(
                 // Skipped by the user's conflict choice; nothing further to do.
                 return Ok(());
             };
-            // HFS/HFS+ dates aren't a create_file option, so apply them after
-            // the fact. Best-effort: filesystems without set_dates return
-            // Unsupported, which we ignore (the copy keeps its create-time stamp).
-            if let Some((c, m, b)) = dates.as_ref().and_then(|d| d.mac) {
-                let _ = efs.set_dates(&created, c, m, b);
-            }
+            copy_meta::finish_file(efs, &created, &opts, source, dates);
             Ok(())
         }
         StagedEdit::CreateDirectory {
             parent,
             name,
-            qnx2_attrs,
+            dates,
             source,
         } => {
             let resolved_parent = resolve_dir_by_path(efs, &parent.path)?;
@@ -409,22 +415,7 @@ pub fn apply_edit(
                 }
                 return Err(FilesystemError::AlreadyExists(name.clone()));
             }
-            let mut opts = CreateDirectoryOptions {
-                qnx2_attrs: *qnx2_attrs,
-                ..Default::default()
-            };
-            if let Some(src) = source {
-                let caps = disk_core::caps::Capabilities::infer(efs.fs_type());
-                if caps.unix_permissions && src.mode.is_some() {
-                    opts.mode = src.mode;
-                    opts.uid = src.uid;
-                    opts.gid = src.gid;
-                }
-                if caps.amiga_metadata {
-                    opts.amiga_protection = src.amiga_protection;
-                    opts.amiga_comment = src.amiga_comment.clone();
-                }
-            }
+            let opts = copy_meta::folder_options(efs.fs_type(), source.as_deref(), dates.as_ref());
             efs.create_directory(&resolved_parent, name, &opts)?;
             Ok(())
         }
@@ -1633,7 +1624,7 @@ mod tests {
             source: None,
             parent: root,
             name: "NEW".into(),
-            qnx2_attrs: None,
+            dates: None,
         });
         assert_eq!(q.bytes_needed(512), 512);
         assert_eq!(q.bytes_needed_on(&mut fs, 512), 0);
@@ -1660,7 +1651,7 @@ mod tests {
             source: None,
             parent: root.clone(),
             name: "DOCS".to_string(),
-            qnx2_attrs: None,
+            dates: None,
         };
         apply_edit(&mut fs, &again).expect("existing folder is a no-op");
         let dirs = fs
@@ -1675,7 +1666,7 @@ mod tests {
             source: None,
             parent: root.clone(),
             name: "NOTE".to_string(),
-            qnx2_attrs: None,
+            dates: None,
         };
         assert!(matches!(
             apply_edit(&mut fs, &over_file),
@@ -1999,7 +1990,7 @@ mod tests {
             source: None,
             parent: FileEntry::new_directory(pname, parent.into(), 0),
             name: name.into(),
-            qnx2_attrs: None,
+            dates: None,
         }
     }
 

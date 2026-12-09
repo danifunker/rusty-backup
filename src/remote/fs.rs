@@ -341,6 +341,7 @@ fn wire_to_entry(w: WireEntry) -> FileEntry {
         prodos_file_type,
         symlink_target,
         resource_fork_size,
+        meta,
     } = w;
     let mut e = match kind {
         WireKind::Dir => FileEntry::new_directory(name, path, 0),
@@ -354,6 +355,9 @@ fn wire_to_entry(w: WireEntry) -> FileEntry {
     e.creator_code = creator_code;
     e.prodos_file_type = prodos_file_type;
     e.resource_fork_size = resource_fork_size;
+    if let Some(meta) = meta {
+        meta.onto(&mut e);
+    }
     e
 }
 
@@ -396,6 +400,7 @@ mod tests {
             prodos_file_type: None,
             symlink_target: None,
             resource_fork_size: None,
+            meta: None,
         });
         assert!(dir.is_directory());
         assert_eq!(dir.path, "/SUB");
@@ -410,6 +415,7 @@ mod tests {
             prodos_file_type: None,
             symlink_target: None,
             resource_fork_size: Some(567),
+            meta: None,
         });
         assert!(!file.is_directory());
         assert_eq!(file.size, 1234);
@@ -427,6 +433,7 @@ mod tests {
             prodos_file_type: None,
             symlink_target: Some("/target".into()),
             resource_fork_size: None,
+            meta: None,
         });
         assert_eq!(link.symlink_target.as_deref(), Some("/target"));
     }

@@ -299,7 +299,7 @@ mod tests {
             source: None,
             parent: root,
             name: "new".into(),
-            qnx2_attrs: None,
+            dates: None,
         });
         let kept = row(&mut vm, "kept.txt");
         let label = vm.row_label(&kept, true);
