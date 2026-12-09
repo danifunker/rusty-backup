@@ -10,7 +10,9 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use rusty_backup::controller::app::picker_start_folder;
 use rusty_backup::controller::remote_pick::asks_for_a_daemon;
-use rusty_backup::controller::{ChoiceSpec, ConfirmSpec, Effect, PasswordSpec, PickSpec, TextSpec};
+use rusty_backup::controller::{
+    picks, ChoiceSpec, ConfirmSpec, Effect, PasswordSpec, PickSpec, TextSpec,
+};
 
 use crate::widgets::plain;
 
@@ -36,18 +38,6 @@ pub enum Reply {
 }
 
 pub type ReplyFn = Rc<dyn Fn(Reply)>;
-
-/// The GUI suite's answer to a picker, from `RUSTY_BACKUP_TEST_PICKS` (`purpose<TAB>path` lines).
-/// Read on every pick so the suite can change it between steps; `*` answers any purpose, an unlisted one cancels.
-fn scripted_pick(purpose: &str) -> Option<Option<PathBuf>> {
-    let file = std::env::var_os("RUSTY_BACKUP_TEST_PICKS")?;
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let found = text.lines().find_map(|l| {
-        let (p, path) = l.split_once('\t')?;
-        (p == purpose || p == "*").then(|| PathBuf::from(path))
-    });
-    Some(found)
-}
 
 #[derive(Clone)]
 pub struct EffectHost {
@@ -100,8 +90,12 @@ impl EffectHost {
         dialog.present(Some(&self.window));
     }
 
-    /// Pick several host files; `done` gets none when cancelled.
+    /// Pick several host files; `done` gets none when cancelled. A script answers `add_files`.
     pub fn pick_files(&self, title: &str, done: impl FnOnce(Vec<PathBuf>) + 'static) {
+        if let Some(answer) = picks::scripted("add_files") {
+            glib::idle_add_local_once(move || done(answer.into_iter().collect()));
+            return;
+        }
         let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
         if let Some(home) = picker_start_folder() {
             dialog.set_initial_folder(Some(&gio::File::for_path(home)));
@@ -117,7 +111,7 @@ impl EffectHost {
     }
 
     fn pick(&self, spec: PickSpec, folder: bool, reply: ReplyFn) {
-        if let Some(answer) = scripted_pick(spec.purpose) {
+        if let Some(answer) = picks::scripted(spec.purpose) {
             let purpose = spec.purpose;
             glib::idle_add_local_once(move || {
                 reply(Reply::Picked {

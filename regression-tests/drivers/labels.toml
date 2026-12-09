@@ -40,19 +40,10 @@
 "inspect.row.expand_hfs" = { key = "H" }
 
 [gtk]
-"backup.open_image" = { label = "Open File...", via = "Select a device or image..." }
-"backup.destination" = { label = "Folder", pick = "Browse..." }
-"backup.name" = "Backup Name"
-"backup.format" = "Output Format"
-"backup.start" = "Start Backup"
-"backup.done" = "Backup finished."
+"backup.open_image" = { via = "Select a device or image..." }
+"backup.destination" = { pick = "Browse..." }
 "restore.backup_folder" = { label = "Open Backup Folder...", via = "No folder selected" }
-"restore.target_kind" = "Target"
-"restore.target_image" = { label = "Image File", pick = "Save As..." }
-"restore.start" = "Restore"
-"restore.confirm" = "I understand, proceed"
-"restore.done" = "Restore finished."
-"app.commander" = "Commander Mode"
+"restore.target_image" = { pick = "Save As..." }
 "commander.right.open_file" = { label = "Open File...", via = "Open image, backup, or folder...", nth = 1 }
 "commander.left.open_folder" = { label = "Open Local Folder...", via = "Open image, backup, or folder..." }
 "commander.right.open_folder" = { label = "Open Local Folder...", via = "Open image, backup, or folder...", nth = 1 }
@@ -63,73 +54,31 @@
 "commander.left.open_file" = { label = "Open File...", via = "Open image, backup, or folder..." }
 "commander.left.apply" = { skip = true }
 "commander.staged" = "Apply (1)"
-"inspect.source.open_file" = { label = "Open File...", via = "Select a device or image..." }
-"inspect.source.connect_remote" = { label = "Connect to Remote...", via = "Select a device or image..." }
-"remote_pick.backup" = "Back Up Image..."
-"optical.browse_image" = { label = "Open File...", via = "No file selected" }
-"optical.browse_contents" = "Browse Contents"
+"inspect.source.open_file" = { via = "Select a device or image..." }
+"inspect.source.connect_remote" = { via = "Select a device or image..." }
+"optical.browse_image" = { via = "No file selected" }
 "browse.extract" = "Extract File..."
 "build_disk.kind" = { skip = true }
-"build_disk.next" = "Next"
-"build_disk.pick_image" = "Save As..."
-"build_disk.cd_layout" = "Layout"
-"build_disk.cd_auto_size" = "Size to the folder"
-"build_disk.cd_folder" = "Choose Folder..."
-"build_disk.create" = "Create Disk"
-"build_disk.build_another" = "Build Another"
-"inspect.row.expand_hfs" = "Expand/Export..."
-"expand_hfs.target_size" = "Target size (MiB):"
-"expand_hfs.save_as" = "Save As..."
-"expand_hfs.expand" = "Expand"
 
-"app.close_backup" = "Close Backup"
-"app.settings" = { label = "Settings...", via = "Menu" }
-"settings.repo_url" = "GitHub repository URL"
-"settings.save" = "Save"
-"settings.cancel" = "Cancel"
-"archives.browse" = { label = "Open File...", via = "(none selected)" }
+"app.settings" = { via = "Menu" }
+"archives.browse" = { via = "(none selected)" }
 # A bare GTK drop-down is named by its value, so these two go by their defaults.
 "archives.format" = "BinHex (.hqx)"
-"archives.extract_all" = "Extract All..."
-"backup.remote_open" = { label = "Connect to Remote...", via = "Select a device or image..." }
+"backup.remote_open" = { via = "Select a device or image..." }
 "backup.remote_address" = "Host"
-"backup.remote_connect" = "Connect"
-"backup.remote_close" = "Close"
-"backup.vhd_start" = "Start VHD Backup"
-"inspect.row.browse" = "Browse"
-"browse.extract_all" = "Extract All..."
-"browse.close" = "Close Browser"
 # Named by its value: partition 1 of browse.toml's two-partition image.
 "inspect.browse_partition" = "1: FAT16 (<32MB) (16.0 MiB)"
-"browse.edit_mode" = "Edit Mode"
-"browse.new_folder" = "New Folder..."
-"browse.edit_text" = "Edit as text..."
-"browse.apply" = "Apply Edits"
 "prompt.text" = "Name"
 "window.field.editortext" = "Text"
 "window.save" = "Save"
-"build_disk.size" = "Size"
 "build_disk.row_content" = "Empty"
 "build_disk.label" = "Label"
-"convert.source_file" = "Choose Image..."
-"convert.disc.format" = "Format"
-"convert.output" = "Choose..."
-"convert.start" = "Convert"
-"restore.mode" = "Mode"
-"restore.write_image" = "Choose..."
-"restore.write_target" = "Choose target and write..."
-"disk_write.synthesize" = "Synthesize partition table"
-"disk_write.target_image" = "Image file..."
-"disk_write.write" = "Write to disk..."
-"restore.remote_target" = "Restore to a remote machine"
+# One button, which the Review step relabels; each row's drop-down goes by its default value.
+"resize_image.next" = "Next || Resize"
+"resize_image.row_mode" = "Keep"
 "restore.remote_address" = "Host"
-"restore.remote_connect" = "Connect"
 "restore.remote_image_name" = "or image file"
-"restore.remote_use_image" = "Use file"
-"optical.source_drive" = "Physical drive"
-"optical.add_remote" = "Add remote daemon..."
 "optical.remote_address" = "Daemon address (host:port):"
-"optical.remote_connect" = "Connect"
 
 [win32]
 "commander.left.apply" = { skip = true }

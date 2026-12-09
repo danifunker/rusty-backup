@@ -207,7 +207,10 @@ fn remote_window(recent: &[String], send: &ActionFn) -> (RemoteParts, adw::Dialo
         .build();
     entry.set_widget_name(ids::REMOTE_ADDRESS);
     body.append(&entry);
-    let connect = button("Connect", ids::REMOTE_CONNECT);
+    let connect = button(
+        rusty_backup::controller::optical::labels::REMOTE_CONNECT,
+        ids::REMOTE_CONNECT,
+    );
     connect.add_css_class("suggested-action");
     let (s, typed) = (send.clone(), entry.clone());
     connect.connect_clicked(move |_| s(OpticalAction::ConnectRemote(typed.text().to_string())));

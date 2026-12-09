@@ -7,6 +7,20 @@
 use super::app::{ConfigStore, UserConfig};
 use super::{Controller, Effect};
 
+/// What every shell calls each control (D8).
+pub mod labels {
+    use super::ids;
+    pub const REPO_URL: &str = "GitHub repository URL";
+    pub const SAVE: &str = "Save";
+    pub const CANCEL: &str = "Cancel";
+
+    pub const TABLE: &[(&str, &str)] = &[
+        (ids::REPO_URL, REPO_URL),
+        (ids::SAVE, SAVE),
+        (ids::CANCEL, CANCEL),
+    ];
+}
+
 /// Stable widget ids.
 pub mod ids {
     pub const UPDATE_CHECK: &str = "settings.update_check";

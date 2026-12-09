@@ -131,7 +131,13 @@ impl ExpandHfsDialog {
             form.append(&row("Output format:", &format_row));
             form.append(&note);
             form.append(&row("Allocation block size:", &block));
-            form.append(&row("Target size (MiB):", &size));
+            form.append(&row(
+                &format!(
+                    "{}:",
+                    rusty_backup::controller::expand_hfs::labels::TARGET_SIZE
+                ),
+                &size,
+            ));
             form.append(&out_row);
 
             let spinner = gtk::Spinner::new();

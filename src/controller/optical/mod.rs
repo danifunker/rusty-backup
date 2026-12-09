@@ -93,8 +93,20 @@ pub mod ids {
 pub mod labels {
     use super::ids;
     pub const CONVERT: &str = "Convert...";
+    pub const BROWSE_IMAGE: &str = "Open File...";
+    pub const BROWSE_CONTENTS: &str = "Browse Contents";
+    pub const SOURCE_DRIVE: &str = "Physical drive";
+    pub const ADD_REMOTE: &str = "Add remote daemon...";
+    pub const REMOTE_CONNECT: &str = "Connect";
     /// Id to label, for drivers that find by label.
-    pub const TABLE: &[(&str, &str)] = &[(ids::CONVERT, CONVERT)];
+    pub const TABLE: &[(&str, &str)] = &[
+        (ids::CONVERT, CONVERT),
+        (ids::BROWSE_IMAGE, BROWSE_IMAGE),
+        (ids::BROWSE_CONTENTS, BROWSE_CONTENTS),
+        (ids::SOURCE_DRIVE, SOURCE_DRIVE),
+        (ids::ADD_REMOTE, ADD_REMOTE),
+        (ids::REMOTE_CONNECT, REMOTE_CONNECT),
+    ];
 }
 
 /// Tooltips every shell shows on the same controls.

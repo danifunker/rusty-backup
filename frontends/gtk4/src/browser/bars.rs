@@ -103,7 +103,7 @@ impl Header {
         );
         usage.set_tooltip_text(Some("Volume space: used / total (free)"));
         let edit = button(
-            "Edit Mode",
+            rusty_backup::controller::browser::labels::EDIT_MODE,
             ids::EDIT_MODE,
             send,
             A::Mode(ModeAction::ToggleEditMode),
@@ -127,7 +127,8 @@ impl Header {
             }
         });
         export.connect_clicked(move |_| export_bar());
-        let extract = gtk::Button::with_label("Extract All...");
+        let extract =
+            gtk::Button::with_label(rusty_backup::controller::browser::labels::EXTRACT_ALL);
         extract.set_widget_name(ids::EXTRACT_ALL);
         extract.connect_clicked(move |_| extract_all());
         let check = button("Check", ids::CHECK, send, pane(P::Fsck));
@@ -643,7 +644,7 @@ impl EditBar {
             pane(P::ImportTar),
         );
         let new_folder = button(
-            "New Folder...",
+            rusty_backup::controller::browser::labels::NEW_FOLDER,
             ids::NEW_FOLDER,
             send,
             pane(P::RequestNewFolder),
@@ -678,7 +679,12 @@ impl EditBar {
         unlock.set_tooltip_text(Some(
             "Set the ProDOS access byte to $C3 (read/write/destroy/rename).",
         ));
-        let apply = button("Apply Edits", ids::APPLY, send, A::Mode(ModeAction::Apply));
+        let apply = button(
+            rusty_backup::controller::browser::labels::APPLY,
+            ids::APPLY,
+            send,
+            A::Mode(ModeAction::Apply),
+        );
         apply.add_css_class("suggested-action");
         let discard = button("Discard", ids::DISCARD, send, pane(P::Discard));
         let edits = gtk::Button::with_label("Edits");

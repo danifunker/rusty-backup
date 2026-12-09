@@ -111,10 +111,16 @@ impl BackupScreen {
                 source: ids::SOURCE,
                 recent: ids::SOURCE_RECENT,
                 device: ids::SOURCE_DEVICE,
-                open_file: Some(ids::OPEN_IMAGE),
+                open_file: Some((
+                    ids::OPEN_IMAGE,
+                    rusty_backup::controller::backup::labels::OPEN_IMAGE,
+                )),
                 open_folder: None,
                 open_backup: None,
-                connect: Some(ids::REMOTE_OPEN),
+                connect: Some((
+                    ids::REMOTE_OPEN,
+                    rusty_backup::controller::backup::labels::REMOTE_OPEN,
+                )),
                 connect_live: BackupController::remote_available(),
                 no_devices: Some(no_devices_hint()),
                 width_chars: 44,
@@ -210,6 +216,13 @@ impl BackupScreen {
             root.append(&scroll);
             root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             root.append(&footer);
+            // Off screen it skips its refresh, so it catches up when it shows.
+            let target = me.clone();
+            root.connect_map(move |_| {
+                if let Some(screen) = target.upgrade() {
+                    screen.refresh();
+                }
+            });
 
             let recent_files = recent.list(RecentMode::Backup);
             let windows = Windows::new(host.clone(), send);
@@ -471,7 +484,10 @@ impl BackupScreen {
         set_text(&self.why, s.why.as_deref().unwrap_or(""));
         self.why.set_visible(!s.running && !s.can_start);
         self.outcome.show(match &s.outcome {
-            Some(Ok(())) => vec![(Tone::Info, "Backup finished.".to_string())],
+            Some(Ok(())) => vec![(
+                Tone::Info,
+                rusty_backup::controller::backup::labels::DONE.to_string(),
+            )],
             Some(Err(e)) => vec![(Tone::Danger, e.clone())],
             None => Vec::new(),
         });

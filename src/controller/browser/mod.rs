@@ -10,6 +10,26 @@
 /// The browse view's Close: it closes the browser, not the image or disc it came from.
 pub const CLOSE_LABEL: &str = "Close Browser";
 
+/// What every shell calls each control (D8).
+pub mod labels {
+    use super::ids;
+    pub const EXTRACT_ALL: &str = "Extract All...";
+    pub const EDIT_MODE: &str = "Edit Mode";
+    pub const NEW_FOLDER: &str = "New Folder...";
+    pub const EDIT_TEXT: &str = "Edit as text...";
+    pub const APPLY: &str = "Apply Edits";
+    pub const CLOSE: &str = super::CLOSE_LABEL;
+
+    pub const TABLE: &[(&str, &str)] = &[
+        (ids::EXTRACT_ALL, EXTRACT_ALL),
+        (ids::EDIT_MODE, EDIT_MODE),
+        (ids::NEW_FOLDER, NEW_FOLDER),
+        (ids::EDIT_TEXT, EDIT_TEXT),
+        (ids::APPLY, APPLY),
+        (ids::CLOSE, CLOSE),
+    ];
+}
+
 pub mod ids;
 pub mod metadata;
 pub mod pane;

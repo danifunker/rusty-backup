@@ -153,7 +153,10 @@ impl RemotePanel {
             disconnect.set_tooltip_text(Some(hints::DISCONNECT));
             let pick = button("Pick Another Image", ids::PICK_ANOTHER);
             pick.set_tooltip_text(Some(hints::PICK_ANOTHER));
-            let backup_button = button("Back Up Image...", ids::BACKUP);
+            let backup_button = button(
+                rusty_backup::controller::remote_pick::labels::BACKUP,
+                ids::BACKUP,
+            );
             backup_button.set_tooltip_text(Some(hints::BACKUP));
             let backing = gtk::Spinner::new();
             let backing_label = gtk::Label::new(Some(hints::BACKING_UP));

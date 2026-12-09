@@ -147,7 +147,7 @@ fn actions_column(send: &ActionFn, alto: &Rc<dyn Fn()>) -> gtk::ColumnViewColumn
         let cell = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let browse = row_button(
             item,
-            "Browse",
+            rusty_backup::controller::inspect::labels::ROW_BROWSE,
             ids::ROW_BROWSE,
             &send,
             InspectAction::Browse,
@@ -162,7 +162,7 @@ fn actions_column(send: &ActionFn, alto: &Rc<dyn Fn()>) -> gtk::ColumnViewColumn
         ));
         cell.append(&row_button(
             item,
-            "Expand/Export...",
+            rusty_backup::controller::inspect::labels::ROW_EXPAND_HFS,
             ids::ROW_EXPAND_HFS,
             &send,
             InspectAction::ExpandHfs,

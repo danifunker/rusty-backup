@@ -26,6 +26,15 @@ pub mod purpose {
     pub const EXTRACT_SELECTED: &str = "archives.extract_selected";
 }
 
+/// What every shell calls each control (D8).
+pub mod labels {
+    use super::ids;
+    pub const BROWSE: &str = "Open File...";
+    pub const EXTRACT_ALL: &str = "Extract All...";
+
+    pub const TABLE: &[(&str, &str)] = &[(ids::BROWSE, BROWSE), (ids::EXTRACT_ALL, EXTRACT_ALL)];
+}
+
 /// Stable widget ids, shared by every shell's accessibility identifiers.
 pub mod ids {
     pub const SOURCE: &str = "archives.source";

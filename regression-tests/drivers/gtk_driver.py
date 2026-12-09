@@ -134,13 +134,24 @@ ROW_ROLES = ("table row", "table cell", "tree item", "list item")
 
 def named(n, want):
     nm = name_of(n).rstrip(":").strip()
-    if nm == want:
+    if any(nm == w.rstrip(":").strip() for w in want.split(" || ")):
         return True
     return role_of(n) in ROW_ROLES and nm.startswith(want + " ")
 
 
+def is_screen(n):
+    """A page tab, or a button of the screens' toolbar (D9), which is named "Screens"."""
+    if role_of(n) == "page tab":
+        return True
+    p = n.get_parent()
+    return role_of(n) == "toggle button" and p is not None and name_of(p) == "Screens"
+
+
 def rank(n):
     role = role_of(n)
+    # A screen's tab or toolbar button can share a button's name (Convert); the `tab` op asks for it.
+    if is_screen(n):
+        return 1
     if role in CONTROL_ROLES:
         return 0
     if has_action(n) and role not in ("label", "static"):
@@ -237,13 +248,39 @@ def click(n):
     time.sleep(0.4)
 
 
+def open_menu(n, entry):
+    """Open a menu button until `entry` shows: by its toggle's action, else by a real click.
+
+    GTK 4.22 reports every position 13 to 17 px off, so a click misses a small button; older
+    versions ignore the action on some menu buttons.
+    """
+    for c in nodes(n, limit=8):
+        if role_of(c) == "toggle button" and has_action(c):
+            c.get_action_iface().do_action(0)
+            if wait_until(lambda: shows(entry), 2):
+                return
+            break
+    click(n)
+    time.sleep(0.4)
+
+
+def inner_control(n):
+    """The field in a FlowBox cell of the same name (GTK 4.22 calls the cell a table cell), else `n`."""
+    if role_of(n) in ("table cell", "list item"):
+        for c in nodes(n, limit=40):
+            if role_of(c) in COMBO_ROLES + ENTRY_ROLES and name_of(c) == name_of(n):
+                return c
+    return n
+
+
 def label_of(n):
     return f"{role_of(n)} {name_of(n)!r}"
 
 
 def activate(n, want=None):
     """A button's action; a list row (a popover entry) by focus and Return; else a real click."""
-    if role_of(n) in BUTTON_ROLES and has_action(n):
+    # A screen's toolbar button too: GTK 4.22's positions are off by up to 17 px.
+    if (role_of(n) in BUTTON_ROLES or is_screen(n)) and has_action(n):
         n.get_action_iface().do_action(0)
         time.sleep(0.4)
         return
@@ -513,9 +550,10 @@ def run(op):
     kind, arg = op["op"], op.get("arg", "")
     limit = op.get("timeout_ms", 30000) / 1000.0
     if kind == "tab":
-        activate(find(arg))
+        # The screens' toolbar is toggle buttons (D9); a page tab before it.
+        activate(find(arg, pred=is_screen))
     elif kind == "focus":
-        CURRENT = find(arg, nth=op.get("nth", 0))
+        CURRENT = inner_control(find(arg, nth=op.get("nth", 0)))
         if role_of(CURRENT) == "label":
             CURRENT = field_beside(CURRENT) or CURRENT
         if role_of(CURRENT) in ROW_ROLES and row_of(CURRENT) is None:
@@ -525,9 +563,7 @@ def run(op):
     elif kind == "activate":
         nth = op.get("nth", 0)
         if op.get("via"):
-            # Some menu buttons ignore the AT-SPI action; a dropdown is in the main window, so click it.
-            click(find(op["via"], nth=nth))
-            time.sleep(0.4)
+            open_menu(find(op["via"], nth=nth), arg)
             nth = 0
         activate(find(arg, nth=nth), arg)
     elif kind == "pick":

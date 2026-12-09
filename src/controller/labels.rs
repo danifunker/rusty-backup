@@ -11,7 +11,17 @@ pub fn table() -> Vec<(&'static str, &'static str)> {
         super::expand_hfs::labels::TABLE,
         super::build_disk::labels::TABLE,
         super::disk_write::labels::TABLE,
+        super::resize_image::labels::TABLE,
+        super::convert::labels::TABLE,
+        super::inspect::labels::TABLE,
+        super::app::labels::TABLE,
+        super::archives::labels::TABLE,
+        super::browser::labels::TABLE,
     ];
+    #[cfg(feature = "remote")]
+    parts.push(super::remote_pick::labels::TABLE);
+    #[cfg(any(feature = "gui", feature = "tui-update", feature = "tui"))]
+    parts.push(super::settings::labels::TABLE);
     #[cfg(feature = "optical")]
     parts.push(super::optical::labels::TABLE);
     parts.iter().flat_map(|t| t.iter().copied()).collect()
