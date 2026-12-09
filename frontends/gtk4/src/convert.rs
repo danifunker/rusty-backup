@@ -15,7 +15,7 @@ use gtk::{gio, glib};
 use rusty_backup::controller::app::chd::{ChdOptionsControl, ChdProfile};
 use rusty_backup::controller::app::{busy_elsewhere_notice, Notify, Snapshot};
 use rusty_backup::controller::convert::{
-    floppy_size_choices, formats_for, hints, ids, kind_ids, ChdChoices, ConvertAction,
+    floppy_size_choices, formats_for, hints, ids, kind_ids, labels, ChdChoices, ConvertAction,
     ConvertController, ExtraUnit, FloppySize, Format, ImageKind, Row as FileRow, SizeChoice,
     ONLY_FILES,
 };
@@ -155,7 +155,7 @@ impl ConvertScreen {
                 let labels: Vec<String> =
                     formats_for(kind).iter().map(|f| format_label(*f)).collect();
                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                let format = combo("Format", format_id, &refs);
+                let format = combo(labels::FORMAT, format_id, &refs);
                 let extension = adw::EntryRow::builder().title("Extension").build();
                 extension.set_widget_name(ext_id);
                 extension.set_tooltip_text(Some(hints::EXTENSION));

@@ -93,6 +93,14 @@ pub mod purpose {
     pub const REMOTE_LOST: &str = "inspect.remote_lost";
 }
 
+/// What every shell calls each control (D8).
+pub mod labels {
+    use super::ids;
+    pub const EXPAND_IMAGE: &str = "Expand Image...";
+
+    pub const TABLE: &[(&str, &str)] = &[(ids::EXPAND_IMAGE, EXPAND_IMAGE)];
+}
+
 /// Stable widget ids, shared by every shell's accessibility identifiers.
 pub mod ids {
     pub const REINSPECT: &str = "inspect.reinspect";

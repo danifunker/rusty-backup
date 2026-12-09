@@ -126,6 +126,7 @@ pub mod labels {
         (ids::PICK_RESIZE_IMAGE, PICK_RESIZE_IMAGE),
         (ids::ADJUST_WRITE_IMAGE, ADJUST_WRITE_IMAGE),
         (ids::DROP_SWAP, DROP_SWAP),
+        (ids::REMOTE_TARGET, super::hints::REMOTE),
         (super::purpose::RESTORE, CONFIRM),
         ("restore.done", DONE),
     ];

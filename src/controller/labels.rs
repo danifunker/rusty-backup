@@ -11,6 +11,9 @@ pub fn table() -> Vec<(&'static str, &'static str)> {
         super::expand_hfs::labels::TABLE,
         super::build_disk::labels::TABLE,
         super::disk_write::labels::TABLE,
+        super::resize_image::labels::TABLE,
+        super::convert::labels::TABLE,
+        super::inspect::labels::TABLE,
     ];
     #[cfg(feature = "optical")]
     parts.push(super::optical::labels::TABLE);

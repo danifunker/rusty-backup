@@ -112,7 +112,9 @@
 "build_disk.row_content" = "Empty"
 "build_disk.label" = "Label"
 "convert.source_file" = "Choose Image..."
-"convert.disc.format" = "Format"
+# One button, which the Review step relabels; each row's drop-down goes by its default value.
+"resize_image.next" = "Next || Resize"
+"resize_image.row_mode" = "Keep"
 "convert.output" = "Choose..."
 "convert.start" = "Convert"
 "restore.mode" = "Mode"
@@ -121,7 +123,6 @@
 "disk_write.synthesize" = "Synthesize partition table"
 "disk_write.target_image" = "Image file..."
 "disk_write.write" = "Write to disk..."
-"restore.remote_target" = "Restore to a remote machine"
 "restore.remote_address" = "Host"
 "restore.remote_connect" = "Connect"
 "restore.remote_image_name" = "or image file"
