@@ -27,7 +27,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetWindowLongPtrW, SendMessageW, GWL_STYLE, WM_CTLCOLORBTN,
-    WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_SYSCOLORCHANGE,
 };
 
 thread_local! {
@@ -129,12 +129,7 @@ pub fn adopt() -> bool {
     let dark = wanted();
     let changed = DARK.with(|d| d.replace(dark)) != dark;
     if changed {
-        BRUSHES.with(|b| {
-            for h in b.borrow_mut().take().into_iter().flatten() {
-                // SAFETY: our own brushes, no longer handed out.
-                let _ = unsafe { DeleteObject(HGDIOBJ(h as _)) };
-            }
-        });
+        drop_brushes();
     }
     // SAFETY: the ordinals' known signatures; 135 SetPreferredAppMode, 104 Refresh..., 136 FlushMenuThemes.
     unsafe {
@@ -150,6 +145,16 @@ pub fn adopt() -> bool {
         }
     }
     changed
+}
+
+/// Free the mode's brushes; the next paint makes them again from the colours as they are now.
+pub fn drop_brushes() {
+    BRUSHES.with(|b| {
+        for h in b.borrow_mut().take().into_iter().flatten() {
+            // SAFETY: our own brushes, no longer handed out.
+            let _ = unsafe { DeleteObject(HGDIOBJ(h as _)) };
+        }
+    });
 }
 
 fn brush(i: usize) -> HBRUSH {
@@ -344,6 +349,9 @@ unsafe extern "system" fn list_proc(
 /// Re-style `top` and every control in it, and repaint: the mode changed.
 pub fn restyle(top: HWND) {
     unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
+        // Common controls cache system colours until their parent passes the change on.
+        // SAFETY: a notification to our own control.
+        unsafe { SendMessageW(h, WM_SYSCOLORCHANGE, None, None) };
         control(h);
         BOOL::from(true)
     }

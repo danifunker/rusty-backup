@@ -27,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
     WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_NOTIFY, WM_SETTINGCHANGE, WM_SIZE,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
-    WS_TABSTOP, WS_VSCROLL,
+    WM_SYSCOLORCHANGE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
 };
 
 use crate::archives::ArchivesScreen;
@@ -36,7 +36,7 @@ use crate::backup::BackupScreen;
 use crate::build_disk::BuildScreen;
 use crate::commander::CommanderScreen;
 use crate::convert::ConvertScreen;
-use crate::effects::{note, EffectHost, Reply, ReplyFn};
+use crate::effects::{EffectHost, Reply, ReplyFn};
 use crate::inspect::InspectScreen;
 use crate::layout::{self, Node, Rect, Size};
 use crate::optical::OpticalScreen;
@@ -1086,8 +1086,7 @@ impl App {
             }
             Part::Refresh => self.apply(AppAction::RefreshDevices),
             Part::Elevate => self.apply(AppAction::RequestElevation),
-            Part::About => note(
-                self.window,
+            Part::About => self.host.note(
                 "About Rusty Backup",
                 &format!(
                     "{} {}\r\n\r\n{}\r\n\r\n{}\r\n{}",
@@ -1127,6 +1126,12 @@ impl App {
         if name.as_deref() != Some("ImmersiveColorSet") || !crate::theme::adopt() {
             return false;
         }
+        self.restyle_all();
+        true
+    }
+
+    /// Paint every window of this thread again in the current colours, and reload the icons.
+    fn restyle_all(&self) {
         unsafe extern "system" fn each(h: HWND, _: LPARAM) -> windows::core::BOOL {
             crate::theme::restyle(h);
             true.into()
@@ -1148,7 +1153,6 @@ impl App {
         if let Some((c, _)) = &*self.commander.borrow() {
             c.set_icons();
         }
-        true
     }
 
     fn dpi_changed(&self, dpi: u32, suggested: &RECT) {
@@ -1224,6 +1228,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 );
             }
             return LRESULT(1);
+        }
+        // A contrast theme or a system colour changed: light mode's brushes come from them (W32-037).
+        WM_SYSCOLORCHANGE => {
+            crate::theme::drop_brushes();
+            app.restyle_all();
+            return LRESULT(0);
         }
         WM_SETTINGCHANGE => {
             if app.theme_changed(lp) {

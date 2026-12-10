@@ -394,6 +394,61 @@ fn scroll(hwnd: HWND, code: Option<u32>, wheel: i32) -> bool {
     }
 }
 
+/// Scroll each scrolling panel that holds `ctl` until the control shows: the dialog loop moved
+/// the focus to it (W32-036).
+pub fn reveal(ctl: HWND) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Controls::SetScrollInfo;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetScrollInfo, GetWindowRect, GA_PARENT, GWL_STYLE, SB_VERT, SCROLLINFO,
+        SIF_ALL, SIF_POS, WS_CHILD, WS_VSCROLL,
+    };
+    let mut child = ctl;
+    // SAFETY: plain queries and scroll bar calls on our own windows.
+    unsafe {
+        while GetWindowLongPtrW(child, GWL_STYLE) as u32 & WS_CHILD.0 != 0 {
+            let parent = GetAncestor(child, GA_PARENT);
+            if parent.is_invalid() {
+                return;
+            }
+            let scrolls = GetWindowLongPtrW(parent, GWL_STYLE) as u32 & WS_VSCROLL.0 != 0;
+            if let (true, Some(h)) = (scrolls, handler(parent)) {
+                let mut si = SCROLLINFO {
+                    cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                    fMask: SIF_ALL,
+                    ..Default::default()
+                };
+                let mut rc = RECT::default();
+                if GetScrollInfo(parent, SB_VERT, &mut si).is_ok()
+                    && GetWindowRect(child, &mut rc).is_ok()
+                {
+                    let mut top = POINT { x: 0, y: rc.top };
+                    let _ = ScreenToClient(parent, &mut top);
+                    let height = rc.bottom - rc.top;
+                    let (view, _) = client(parent);
+                    let margin = layout::scale(layout::GAP, GetDpiForWindow(parent).max(96));
+                    let to = if top.y < 0 || height > view.h {
+                        si.nPos + top.y - margin
+                    } else if top.y + height > view.h {
+                        si.nPos + top.y + height - view.h + margin
+                    } else {
+                        si.nPos
+                    };
+                    let to = to.clamp(0, (si.nMax + 1 - si.nPage as i32).max(0));
+                    if to != si.nPos {
+                        si.fMask = SIF_POS;
+                        si.nPos = to;
+                        SetScrollInfo(parent, SB_VERT, &si, true);
+                        h.resized();
+                    }
+                }
+            }
+            child = parent;
+        }
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let h = handler(hwnd);
     match (msg, h) {

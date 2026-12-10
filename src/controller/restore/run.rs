@@ -53,6 +53,7 @@ impl RestoreController {
         if self.run.running() {
             return Vec::new();
         }
+        self.into_source.forget();
         if let Err(e) = self.validate() {
             self.warn(e.as_str());
             self.run.last = Some(Err(e));
@@ -229,6 +230,7 @@ impl RestoreController {
         if self.run.running() {
             return;
         }
+        self.into_source.forget();
         if let Err(e) = self.validate() {
             self.warn(e.as_str());
             self.run.last = Some(Err(e));

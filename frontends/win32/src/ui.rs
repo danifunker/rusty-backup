@@ -241,6 +241,18 @@ pub fn set_caption(hwnd: HWND, value: &str) {
     set_text(hwnd, &value.replace('&', "&&"));
 }
 
+/// A typed number as the controller should judge it: too many digits read as the largest value,
+/// anything else not a number as 0, so `validate` refuses it rather than the shell dropping it.
+pub fn typed_number(text: &str) -> u32 {
+    let t = text.trim();
+    t.parse()
+        .unwrap_or(if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+            u32::MAX
+        } else {
+            0
+        })
+}
+
 /// `h` has the keyboard focus: a field being typed in keeps the user's text.
 pub fn focused(h: HWND) -> bool {
     // SAFETY: a plain focus query.

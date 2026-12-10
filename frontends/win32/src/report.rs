@@ -60,6 +60,8 @@ impl ReportWindow {
         let window = panel::dialog(owner, title, 560, 440);
         let headline = ui::label(window, "");
         let stats = ui::label(window, "");
+        ui::set_automation_id(headline, "report.headline");
+        ui::set_automation_id(stats, "report.stats");
         let style = ES_MULTILINE as u32
             | ES_READONLY as u32
             | ES_AUTOVSCROLL as u32
@@ -71,11 +73,11 @@ impl ReportWindow {
             "",
             WINDOW_STYLE(style),
             WS_EX_CLIENTEDGE,
-            "",
+            "report.text",
         );
         let toggle = toggle.map(|(label, id)| ui::checkbox(window, label, id));
         let button = button.map(|(label, id)| ui::button(window, label, id));
-        let close = ui::button(window, "Close", "");
+        let close = ui::button(window, "Close", "report.close");
         let me = Rc::new_cyclic(|me: &Weak<ReportWindow>| ReportWindow {
             window,
             headline,

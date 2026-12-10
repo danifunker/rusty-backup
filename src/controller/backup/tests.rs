@@ -68,6 +68,12 @@ fn start_is_refused_until_the_form_is_complete() {
     );
     ctl.apply(BackupAction::SelectAll);
     assert!(ctl.can_start());
+    // A split size typed out of range is refused, not replaced by the last good one (W32-040).
+    ctl.apply(BackupAction::SetSplit(true));
+    ctl.apply(BackupAction::SetSplitMib(50));
+    assert!(ctl.validate().unwrap_err().contains("Split size"));
+    ctl.apply(BackupAction::SetSplitMib(SPLIT_MIB_MIN));
+    assert!(ctl.can_start());
 }
 
 #[test]

@@ -961,6 +961,9 @@ impl Target for RestoreTarget {
                     custom_mib: mib as u32,
                 }
             }
+            "CustomAlignment" => RestoreAction::SetAlignment(
+                rusty_backup::controller::restore::AlignmentChoice::Custom,
+            ),
             "SetCustomAlignment" => RestoreAction::SetCustomAlignment(
                 arg.and_then(Value::as_integer)
                     .ok_or_else(|| "SetCustomAlignment needs an integer `arg`".to_string())?
@@ -1046,6 +1049,7 @@ impl Target for RestoreTarget {
                     .map_or(-1, |r| r.custom_mib_effective() as i64),
             ),
             "alignment" => Value::Integer(self.ctl.alignment().1 as i64),
+            "why" => Value::String(self.ctl.validate().err().unwrap_or_default()),
             "expand_mib" => Value::Integer(self.ctl.expand().free_mib as i64),
             "expand_cap" => Value::Integer(self.ctl.expand_cap_mib() as i64),
             "caveats" => Value::String(

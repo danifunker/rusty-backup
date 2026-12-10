@@ -337,14 +337,12 @@ impl SideView {
         *self.crumbs.borrow_mut() = built;
     }
 
-    /// The side's rows: bars, path, job, then the listing, the unlock row or the quick view.
-    fn nodes(&self) -> Vec<Node<HWND>> {
-        let shown = |h: HWND, w: i32| ui::shown(h).then(|| Node::button(h, w));
-        let mut first = vec![Node::leaf(
-            self.source,
-            Size::Stretch(1),
-            Size::Fixed(layout::ROW),
-        )];
+    /// The side's rows, `width` DIPs wide: bars, path, job, then the listing, the unlock row or
+    /// the quick view. A bar too wide for the side wraps onto more rows (W32-047).
+    fn nodes(&self, width: i32) -> Vec<Node<HWND>> {
+        let button = |h: HWND, w: i32| ui::shown(h).then(|| (Node::button(h, w), w));
+        let stretch = |h: HWND| Node::leaf(h, Size::Stretch(1), Size::Fixed(layout::ROW));
+        let mut first = vec![(stretch(self.source), 100)];
         first.extend(
             [
                 (self.open_file, 60),
@@ -355,34 +353,32 @@ impl SideView {
                 (self.close, 55),
             ]
             .iter()
-            .filter_map(|(h, w)| shown(*h, *w)),
+            .filter_map(|(h, w)| button(*h, *w)),
         );
         let mut second = Vec::new();
-        if ui::shown(self.partition) {
-            second.push(Node::leaf(
-                self.partition,
-                Size::Fixed(140),
-                Size::Fixed(layout::ROW),
-            ));
-        }
         // The title takes what the buttons leave, so a narrow pane cuts the title, not Discard.
-        for (h, w) in [
-            (self.no_parts, Size::Fixed(110)),
-            (self.title, Size::Stretch(1)),
-            (self.free, Size::Fixed(90)),
-            (self.read_only, Size::Fixed(70)),
-        ] {
+        for (h, w) in [(self.partition, 140), (self.no_parts, 110)] {
             if ui::shown(h) {
-                second.push(Node::leaf(h, w, Size::Fixed(layout::ROW)));
+                let leaf = Node::leaf(h, Size::Fixed(w), Size::Fixed(layout::ROW));
+                second.push((leaf, w));
+            }
+        }
+        if ui::shown(self.title) {
+            second.push((stretch(self.title), 80));
+        }
+        for (h, w) in [(self.free, 90), (self.read_only, 70)] {
+            if ui::shown(h) {
+                let leaf = Node::leaf(h, Size::Fixed(w), Size::Fixed(layout::ROW));
+                second.push((leaf, w));
             }
         }
         if !ui::shown(self.title) {
-            second.push(Node::Space(Size::Stretch(1)));
+            second.push((Node::Space(Size::Stretch(1)), 0));
         }
         second.extend(
             [(self.apply, 80), (self.discard, 65), (self.edits, 75)]
                 .iter()
-                .filter_map(|(h, w)| shown(*h, *w)),
+                .filter_map(|(h, w)| button(*h, *w)),
         );
         // The path reads as one line: each piece as wide as its text, the prefix set off a little.
         let fit = |h: HWND| {
@@ -400,16 +396,19 @@ impl SideView {
         path.extend(self.crumbs.borrow().iter().map(|(h, _)| fit(*h)));
         path.push(Node::Space(Size::Stretch(1)));
         // A long path is cut at its buttons, which stay whole.
-        let mut third = vec![Node::even(Node::Row {
+        let path = Node::even(Node::Row {
             children: path,
             gap: 0,
-        })];
+        });
+        let mut third = vec![(path, 100)];
         third.extend(
             [(self.new_folder, 95), (self.view, 60)]
                 .iter()
-                .filter_map(|(h, w)| shown(*h, *w)),
+                .filter_map(|(h, w)| button(*h, *w)),
         );
-        let mut rows = vec![Node::row(first), Node::row(second), Node::row(third)];
+        let mut rows = layout::wrap(first, width);
+        rows.extend(layout::wrap(second, width));
+        rows.extend(layout::wrap(third, width));
         if ui::shown(self.job) {
             let mut r = vec![
                 Node::leaf(self.job, Size::Stretch(1), Size::Fixed(layout::ROW)),
@@ -803,7 +802,7 @@ impl CommanderScreen {
                 };
                 let message = format!("Which pane should take {what}?");
                 let buttons = ["Left pane".to_string(), "Right pane".to_string()];
-                match crate::effects::ask(self.owner(), "Dropped files", &message, &buttons) {
+                match self.host.ask("Dropped files", &message, &buttons) {
                     Some(0) => Side::Left,
                     Some(1) => Side::Right,
                     _ => return,
@@ -820,7 +819,7 @@ impl CommanderScreen {
                 choices,
             }) => {
                 let labels: Vec<String> = choices.iter().map(|(l, _)| l.clone()).collect();
-                let Some(i) = crate::effects::ask(self.owner(), &title, &question, &labels) else {
+                let Some(i) = self.host.ask(&title, &question, &labels) else {
                     return;
                 };
                 choices
@@ -1228,6 +1227,9 @@ impl CommanderScreen {
     pub fn layout(&self) {
         *self.shape.borrow_mut() = self.shape_now();
         let (area, dpi) = panel::client(self.page);
+        // Each side's share of the page in DIPs, which its bars wrap to.
+        let dips = (i64::from(area.w) * 96 / i64::from(dpi)) as i32;
+        let side = (dips - 2 * layout::MARGIN - COLUMN_W - 2 * layout::GAP) / 2;
         let mut col = vec![Node::row(vec![
             Node::leaf(self.title, Size::Fixed(150), Size::Fixed(layout::ROW)),
             Node::Space(Size::Stretch(1)),
@@ -1246,9 +1248,9 @@ impl CommanderScreen {
             ]));
         }
         col.push(Node::row(vec![
-            Node::even(Node::column(self.sides[0].nodes())),
+            Node::even(Node::column(self.sides[0].nodes(side))),
             self.column.nodes(),
-            Node::even(Node::column(self.sides[1].nodes())),
+            Node::even(Node::column(self.sides[1].nodes(side))),
         ]));
         col.push(Node::leaf(
             self.status,

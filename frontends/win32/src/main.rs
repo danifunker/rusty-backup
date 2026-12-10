@@ -97,6 +97,7 @@ fn main() {
         InitCommonControlsEx, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES,
         INITCOMMONCONTROLSEX,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetAncestor, GetMessageW, IsDialogMessageW, TranslateMessage, GA_ROOT,
         MSG, WM_KEYDOWN,
@@ -127,13 +128,16 @@ fn main() {
             if msg.message == WM_KEYDOWN && (0x70..=0x87).contains(&vk) && panel::key(root, vk) {
                 continue;
             }
-            if msg.message == WM_KEYDOWN && report_key(root, msg.hwnd, vk) {
-                continue;
-            }
-            if app::window().is_some()
-                && !root.is_invalid()
-                && IsDialogMessageW(root, &msg).as_bool()
-            {
+            let before = GetFocus();
+            let handled = (msg.message == WM_KEYDOWN && report_key(root, msg.hwnd, vk))
+                || (app::window().is_some()
+                    && !root.is_invalid()
+                    && IsDialogMessageW(root, &msg).as_bool());
+            if handled {
+                // Tab or an arrow moved the focus: bring it into view on a scrolling page.
+                if msg.message == WM_KEYDOWN && GetFocus() != before {
+                    panel::reveal(GetFocus());
+                }
                 continue;
             }
             let _ = TranslateMessage(&msg);
