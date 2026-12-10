@@ -160,14 +160,19 @@ fn text_height(text: &str, width: i32) -> i32 {
     (layout::ROW - 8) * lines as i32
 }
 
-/// A window button's id for the flow drivers: `window.` and its label, e.g. `window.apply_anyway`.
-fn button_id(label: &str) -> String {
+/// A label as an id's last part: its ASCII words, lowercase, joined by `_`.
+fn words(label: &str) -> String {
     let words: Vec<String> = label
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_ascii_lowercase)
         .collect();
-    format!("window.{}", words.join("_"))
+    words.join("_")
+}
+
+/// A window button's id for the flow drivers: `window.` and its label, e.g. `window.apply_anyway`.
+fn button_id(label: &str) -> String {
+    format!("window.{}", words(label))
 }
 
 /// A field's id for the flow drivers, e.g. `window.field.password`.
@@ -298,12 +303,14 @@ impl ModelWindow {
                 }
                 Part::List(lines) => {
                     let h = edit_box(window, false);
+                    ui::set_automation_id(h, "window.list");
                     ui::set_text(h, &lines.join("\r\n"));
                     let rows = lines.len().clamp(2, 8) as i32;
                     (Built::List(h), rows * 16 + 10)
                 }
                 Part::Block(text) => {
                     let h = edit_box(window, true);
+                    ui::set_automation_id(h, "window.block");
                     ui::set_text(h, &text.replace('\n', "\r\n"));
                     (Built::Block(h), -1)
                 }
@@ -321,7 +328,8 @@ impl ModelWindow {
                             let group = if i == 0 { WS_GROUP.0 } else { 0 };
                             let style =
                                 WINDOW_STYLE(BS_AUTORADIOBUTTON as u32 | WS_TABSTOP.0 | group);
-                            ui::child(window, w!("BUTTON"), label, style, WINDOW_EX_STYLE(0), "")
+                            let id = format!("window.choice.{}", words(label));
+                            ui::child(window, w!("BUTTON"), label, style, WINDOW_EX_STYLE(0), &id)
                         })
                         .collect();
                     if let Some(r) = radios.get(*p) {
@@ -349,8 +357,9 @@ impl ModelWindow {
                     let caption = ui::cell_label(window, label);
                     let style =
                         WINDOW_STYLE((CBS_DROPDOWNLIST as u32) | WS_TABSTOP.0 | WS_VSCROLL.0);
+                    let id = format!("window.select.{}", words(label));
                     let combo =
-                        ui::child(window, w!("COMBOBOX"), "", style, WINDOW_EX_STYLE(0), "");
+                        ui::child(window, w!("COMBOBOX"), "", style, WINDOW_EX_STYLE(0), &id);
                     for o in options {
                         let t = ui::wide(o);
                         // SAFETY: the combo copies the string.
@@ -438,6 +447,7 @@ impl ModelWindow {
                     send,
                 } => {
                     let list = checklist(window, lines);
+                    ui::set_automation_id(list, "window.checklist");
                     ticks.push((list, ticked.clone()));
                     let built = Built::Checklist {
                         list,
@@ -448,6 +458,8 @@ impl ModelWindow {
                 Part::Browse { lines, details } => {
                     let list = list_box(window, lines);
                     let detail = edit_box(window, true);
+                    ui::set_automation_id(list, "window.browse");
+                    ui::set_automation_id(detail, "window.detail");
                     let built = Built::Browse {
                         list,
                         detail,
@@ -456,7 +468,7 @@ impl ModelWindow {
                     (built, -1)
                 }
                 Part::Toggle { label, on, send } => {
-                    let h = ui::checkbox(window, label, "");
+                    let h = ui::checkbox(window, label, &format!("window.toggle.{}", words(label)));
                     set_check(h, *on);
                     (Built::Toggle(h, send.clone()), layout::ROW)
                 }
@@ -467,7 +479,8 @@ impl ModelWindow {
                     enabled,
                 } => {
                     let list = list_box(window, lines);
-                    let b = ui::button(window, button, "");
+                    ui::set_automation_id(list, "window.items");
+                    let b = ui::button(window, button, &button_id(button));
                     ui::set_enabled(b, false);
                     let built = Built::Items {
                         list,

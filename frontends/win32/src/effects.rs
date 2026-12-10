@@ -287,44 +287,17 @@ impl EffectHost {
         if let Some(answer) = picks::scripted("add_files") {
             return answer.into_iter().collect();
         }
-        // SAFETY: COM is initialised on this thread; every string outlives the call that takes it.
-        unsafe {
-            let Ok(dialog) =
-                CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-            else {
-                return Vec::new();
-            };
-            let opts = dialog.GetOptions().unwrap_or_default()
-                | FOS_FORCEFILESYSTEM
-                | FOS_ALLOWMULTISELECT;
-            let _ = dialog.SetOptions(opts);
-            let t = ui::wide(title);
-            let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
-            if dialog.Show(Some(self.inner.owner)).is_err() {
-                return Vec::new();
-            }
-            let Ok(items) = dialog.GetResults() else {
-                return Vec::new();
-            };
-            let mut out = Vec::new();
-            for i in 0..items.GetCount().unwrap_or(0) {
-                let Ok(item) = items.GetItemAt(i) else {
-                    continue;
-                };
-                if let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
-                    if let Ok(path) = name.to_string() {
-                        out.push(PathBuf::from(path));
-                    }
-                    CoTaskMemFree(Some(name.0 as *const _));
-                }
-            }
-            out
-        }
+        self.modal(|owner| pick_many(owner, title))
     }
 
     /// Ask with `buttons`, as the queue's own dialogs do: an effect raised meanwhile waits for it.
     pub fn ask(&self, title: &str, message: &str, buttons: &[String]) -> Option<usize> {
         self.modal(|owner| task_dialog(owner, title, message, buttons, false, true))
+    }
+
+    /// An information box with OK, for the About window and other plain notes; it waits its turn too.
+    pub fn note(&self, title: &str, message: &str) {
+        self.modal(|owner| task_dialog(owner, title, message, &["OK".to_string()], false, false));
     }
 
     /// Run a dialog outside the queue, then carry out what queued up behind it.
@@ -490,14 +463,40 @@ fn choose(owner: HWND, spec: &ChoiceSpec) -> usize {
     task_dialog(owner, &spec.title, &spec.message, &labels, false, false).unwrap_or(spec.dismiss)
 }
 
-/// A question the shell asks itself (not the controller): the button picked, `None` for Cancel.
-pub fn ask(owner: HWND, title: &str, message: &str, buttons: &[String]) -> Option<usize> {
-    task_dialog(owner, title, message, buttons, false, true)
-}
-
-/// An information box with OK, for the About window and other plain notes.
-pub fn note(owner: HWND, title: &str, message: &str) {
-    task_dialog(owner, title, message, &["OK".to_string()], false, false);
+/// The multi-select file dialog behind `EffectHost::pick_files`.
+fn pick_many(owner: HWND, title: &str) -> Vec<PathBuf> {
+    // SAFETY: COM is initialised on this thread; every string outlives the call that takes it.
+    unsafe {
+        let Ok(dialog) =
+            CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+        else {
+            return Vec::new();
+        };
+        let opts =
+            dialog.GetOptions().unwrap_or_default() | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT;
+        let _ = dialog.SetOptions(opts);
+        let t = ui::wide(title);
+        let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
+        if dialog.Show(Some(owner)).is_err() {
+            return Vec::new();
+        }
+        let Ok(items) = dialog.GetResults() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for i in 0..items.GetCount().unwrap_or(0) {
+            let Ok(item) = items.GetItemAt(i) else {
+                continue;
+            };
+            if let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                if let Ok(path) = name.to_string() {
+                    out.push(PathBuf::from(path));
+                }
+                CoTaskMemFree(Some(name.0 as *const _));
+            }
+        }
+        out
+    }
 }
 
 fn copy_text(owner: HWND, text: &str) {

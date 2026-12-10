@@ -1,6 +1,7 @@
 # The Restore controller's form rules every shell (egui, TUI) relies on: the size modes a row
-# offers, a Custom size starting at the original and clamped, the alignment and free-space caps,
-# and Write Image File finding a superfloppy the disk writer may wrap.
+# offers, a Custom size starting at the original and clamped, a typed alignment out of range
+# refused (W32-040), the free-space cap, and Write Image File finding a superfloppy the disk
+# writer may wrap.
 name = "Restore: size modes, clamps, Write Image superfloppy"
 vm = "restore"
 
@@ -24,9 +25,17 @@ arg = 0
 expect = { custom_mib = 1 }
 
 [[step]]
+action = "CustomAlignment"
+
+[[step]]
 action = "SetCustomAlignment"
 arg = 1000000
-expect = { alignment = 65535 }
+expect = { alignment = 1000000, why = "~Custom alignment must be 1 to 65535" }
+
+[[step]]
+action = "SetCustomAlignment"
+arg = 4096
+expect = { alignment = 4096 }
 
 [[step]]
 action = "SetExpandMib"

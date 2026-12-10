@@ -35,6 +35,7 @@ pub mod log;
 #[cfg(feature = "optical")]
 pub mod optical;
 pub mod partition_edit;
+pub mod path_check;
 pub mod picks;
 #[cfg(feature = "remote")]
 pub mod remote_pick;

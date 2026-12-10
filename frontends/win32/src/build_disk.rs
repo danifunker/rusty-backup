@@ -967,12 +967,12 @@ impl BuildScreen {
         if from == d.align {
             return Some(BuildDiskAction::Table(BuildAction::SetAlign(text)));
         }
+        // Past u16 still reads as out of range, which the plan refuses (W32-040).
+        let n = u16::try_from(ui::typed_number(&text)).unwrap_or(u16::MAX);
         if from == d.heads {
-            let n = text.trim().parse().ok()?;
             return Some(BuildDiskAction::Table(BuildAction::SetHeads(n)));
         }
         if from == d.sectors {
-            let n = text.trim().parse().ok()?;
             return Some(BuildDiskAction::Table(BuildAction::SetSectorsPerTrack(n)));
         }
         if from == d.x68k_parts {

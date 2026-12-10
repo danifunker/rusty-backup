@@ -22,7 +22,7 @@ use rusty_backup::controller::restore::{
     device_label, format_size, hints, ids, labels, AlignmentChoice, CaveatLevel, ExpandPreview,
     HostRequest, JobRegistry, NewDiskChoice, NewTableType, PlanSegment, RestoreAction,
     RestoreController, RestoreMode, RestoreServices, SizeMode, SizeRow, SourcePartition,
-    TargetPartition, TargetSlot, ALIGN_SECTORS_MAX, MODES,
+    TargetPartition, TargetSlot, MODES,
 };
 use rusty_backup::controller::{Controller, Effect};
 use windows::core::w;
@@ -756,14 +756,19 @@ impl RestoreScreen {
         set_check(self.mac_driver, s.mac_driver.unwrap_or(false));
         self.set_line(self.swap_line, s.swap_line.as_deref(), None);
         ui::set_visible(self.drop_swap, s.swap_line.is_some());
-        ui::set_enabled(self.drop_swap, !s.dropping_swap);
+        ui::set_enabled(self.drop_swap, self.unlocked(&s) && !s.dropping_swap);
         let (tone, text) = s.caveats.clone().unzip();
         self.set_line(self.caveats, text.as_deref(), tone.flatten());
         self.show_footer(&s);
-        let free = !s.running && self.busy.get().is_none();
+        let free = self.unlocked(&s);
         for h in self.form_controls() {
             ui::set_enabled(h, free);
         }
+    }
+
+    /// The form takes edits: no restore runs here and no other tab holds the disk.
+    fn unlocked(&self, s: &Shown) -> bool {
+        !s.running && self.busy.get().is_none()
     }
 
     fn show_source(&self, s: &Shown) {
@@ -823,8 +828,11 @@ impl RestoreScreen {
     fn show_target(&self, s: &Shown) {
         let slot = slot_of(s.mode);
         let single = slot == Some(TargetSlot::SinglePartition);
-        self.remote
-            .show(&self.ctrl.borrow(), s.mode == RestoreMode::FullDisk);
+        self.remote.show(
+            &self.ctrl.borrow(),
+            s.mode == RestoreMode::FullDisk,
+            self.unlocked(s),
+        );
         // A daemon target replaces the local device and image rows.
         let on = slot.is_some() && !self.remote.active();
         ui::set_visible(self.kind_caption, on);
@@ -967,13 +975,13 @@ impl RestoreScreen {
         self.set_field(self.custom, &sectors.to_string());
 
         let rows: &[(SizeRow, Vec<SizeMode>)] = if full { &s.rows } else { &[] };
-        self.show_rows(rows);
+        self.show_rows(rows, self.unlocked(s));
         let (tone, text) = s.notes.clone().filter(|_| full).unzip();
         self.set_line(self.notes, text.as_deref(), tone.flatten());
     }
 
     /// Build the size rows again when the partitions or their choices change, then show each.
-    fn show_rows(&self, rows: &[(SizeRow, Vec<SizeMode>)]) {
+    fn show_rows(&self, rows: &[(SizeRow, Vec<SizeMode>)], free: bool) {
         let same = {
             let held = self.cells.borrow();
             held.len() == rows.len()
@@ -1008,7 +1016,7 @@ impl RestoreScreen {
                 _ => (row.effective_size() / MIB).to_string(),
             };
             self.set_field(c.size, &text);
-            ui::set_enabled(c.size, custom);
+            ui::set_enabled(c.size, custom && free);
         }
         for h in self.heads {
             ui::set_visible(h, !rows.is_empty());
@@ -1080,7 +1088,6 @@ impl RestoreScreen {
             self.align.h,
             self.custom,
             self.mac_driver,
-            self.drop_swap,
         ]);
         for c in self.cells.borrow().iter() {
             v.push(c.mode.h);
@@ -1372,12 +1379,10 @@ impl RestoreScreen {
             return n.map(RestoreAction::SetExpandMib);
         }
         if from == self.custom {
-            return n
-                .filter(|n| (1..=ALIGN_SECTORS_MAX).contains(n))
-                .map(RestoreAction::SetCustomAlignment);
+            return Some(RestoreAction::SetCustomAlignment(ui::typed_number(&text)));
         }
         if from == self.new_custom {
-            let n = n.filter(|n| (1..=ALIGN_SECTORS_MAX).contains(n))?;
+            let n = ui::typed_number(&text);
             return Some(self.new_disk(|c| c.custom_alignment = n));
         }
         let cells = self.cells.borrow();

@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::controller::log::LogLevel;
+use crate::controller::path_check::PathCheck;
 use crate::controller::{Controller, Effect, PickSpec};
 use crate::device::DiskDevice;
 use crate::model::backup_plan::{BackupOptions, MinSizes};
@@ -398,6 +399,8 @@ pub struct BackupController {
     src: source::SourceState,
     remote: remote::RemoteState,
     run: run::RunState,
+    /// Whether the image source still exists, asked once per path (W32-041).
+    source_found: PathCheck,
 }
 
 impl BackupController {
@@ -416,6 +419,7 @@ impl BackupController {
             src: source::SourceState::default(),
             remote: remote::RemoteState::default(),
             run: run::RunState::default(),
+            source_found: PathCheck::default(),
         }
     }
 
@@ -715,7 +719,10 @@ impl BackupController {
             return Err("Select a source first.".into());
         }
         if let Some(path) = self.image_path() {
-            if !path.exists() {
+            if !self
+                .source_found
+                .answer(vec![path.to_path_buf()], || path.exists())
+            {
                 return Err("Source not found.".into());
             }
         }
@@ -727,6 +734,12 @@ impl BackupController {
         }
         if self.has_partitions() && self.found.selected.is_empty() {
             return Err("Select at least one partition.".into());
+        }
+        let split = self.opts.split_size().is_some();
+        if split && !(SPLIT_MIB_MIN..=SPLIT_MIB_MAX).contains(&self.opts.split_mib) {
+            return Err(format!(
+                "Split size must be {SPLIT_MIB_MIN} to {SPLIT_MIB_MAX} MiB."
+            ));
         }
         Ok(())
     }

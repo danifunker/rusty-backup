@@ -366,7 +366,7 @@ impl ConvertScreen {
         self.ctrl.borrow().can_start() && self.chd_ok() && self.busy.get().is_none()
     }
 
-    /// A new list replaces the rows; a changed row replaces only its text and tick.
+    /// A new list replaces the rows; a changed row replaces only its text, and every tick is set.
     fn show_rows(&self, rows: &[Row]) {
         let mut listed = self.listed.borrow_mut();
         let same =
@@ -377,10 +377,8 @@ impl ConvertScreen {
                 SendMessageW(self.list, LVM_DELETEALLITEMS, None, None);
             }
             for (n, row) in rows.iter().enumerate() {
-                if same && listed[n] == *row {
-                    continue;
-                }
-                for (col, text) in cells(row).iter().enumerate() {
+                let text_changed = !same || listed[n] != *row;
+                for (col, text) in cells(row).iter().enumerate().filter(|_| text_changed) {
                     let mut t = ui::wide(&ui::plain(text));
                     let item = LVITEMW {
                         mask: LVIF_TEXT,
@@ -400,18 +398,30 @@ impl ConvertScreen {
                         Some(LPARAM(&item as *const _ as isize)),
                     );
                 }
+                // Always: a tick the controller refused (a Skipped file) is taken back (W32-046).
                 let on = row.selected && !row.skipped;
-                let item = LVITEMW {
-                    stateMask: LVIS_STATEIMAGEMASK,
-                    state: LIST_VIEW_ITEM_STATE_FLAGS(if on { 2 << 12 } else { 1 << 12 }),
-                    ..Default::default()
-                };
-                SendMessageW(
+                let want = if on { 2u32 << 12 } else { 1 << 12 };
+                let mask = LVIS_STATEIMAGEMASK.0;
+                let has = SendMessageW(
                     self.list,
-                    LVM_SETITEMSTATE,
+                    LVM_GETITEMSTATE,
                     Some(WPARAM(n)),
-                    Some(LPARAM(&item as *const _ as isize)),
-                );
+                    Some(LPARAM(mask as isize)),
+                )
+                .0 as u32;
+                if has & mask != want {
+                    let item = LVITEMW {
+                        stateMask: LVIS_STATEIMAGEMASK,
+                        state: LIST_VIEW_ITEM_STATE_FLAGS(want),
+                        ..Default::default()
+                    };
+                    SendMessageW(
+                        self.list,
+                        LVM_SETITEMSTATE,
+                        Some(WPARAM(n)),
+                        Some(LPARAM(&item as *const _ as isize)),
+                    );
+                }
             }
         }
         *listed = rows.to_vec();

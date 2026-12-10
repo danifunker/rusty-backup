@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::{allocated, place_segments, LayoutBar, Placed, TableKind};
 use crate::model::disk_builder::DiskBuilder;
-use crate::partition::provision;
+use crate::partition::provision::{self, Geometry};
 use disk_core::display::format_size;
 
 /// User intents in the Build Disk window; `row` is the position in [`BuildView::rows`].
@@ -163,8 +163,14 @@ pub fn apply_build(builder: &mut DiskBuilder, action: BuildAction) {
             }
             _ => builder.align_custom = true,
         },
-        BuildAction::SetHeads(h) => builder.geometry.heads = h.clamp(1, 255),
-        BuildAction::SetSectorsPerTrack(s) => builder.geometry.sectors_per_track = s.clamp(1, 1024),
+        BuildAction::SetHeads(h) => builder.set_geometry(Geometry {
+            heads: h,
+            ..builder.shown_geometry()
+        }),
+        BuildAction::SetSectorsPerTrack(s) => builder.set_geometry(Geometry {
+            sectors_per_track: s,
+            ..builder.shown_geometry()
+        }),
         BuildAction::SetRowSize { row, text } => {
             if let Some(r) = builder.rows.get_mut(row) {
                 r.size_text = text;
@@ -285,8 +291,10 @@ pub(crate) fn build_view(builder: &DiskBuilder) -> BuildView {
         align_choices: align_choices(builder),
         align_pick: align_pick(builder),
         align_custom: align_pick(builder) == ALIGN_PRESETS.len() + 1,
-        geometry: provision::records_geometry(builder.kind)
-            .then_some((builder.geometry.heads, builder.geometry.sectors_per_track)),
+        geometry: provision::records_geometry(builder.kind).then_some({
+            let g = builder.shown_geometry();
+            (g.heads, g.sectors_per_track)
+        }),
         names: provision::carries_entry_name(builder.kind),
         boot: provision::bootable_rule(builder.kind),
         rows,

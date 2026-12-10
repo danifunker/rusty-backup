@@ -147,6 +147,7 @@ impl BackupController {
                 self.chd_custom = false;
             }
         }
+        self.source_found.forget();
         if let Err(e) = self.validate() {
             self.warn(e.as_str());
             self.run.last = Some(Err(e));
@@ -230,6 +231,7 @@ impl BackupController {
     /// The form may have changed since Start, while minimums were walked or the VHD window was
     /// up: an existing name would be written over (W32-006).
     fn still_startable(&mut self) -> bool {
+        self.source_found.forget();
         match self.validate().err().or_else(|| self.name_taken()) {
             Some(why) => {
                 self.warn(why.as_str());

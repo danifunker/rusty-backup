@@ -235,19 +235,26 @@ fn size_rows_offer_their_modes_and_clamp_a_custom_size() {
 }
 
 #[test]
-fn alignment_and_free_space_fields_are_clamped() {
+fn typed_alignment_out_of_range_is_refused_and_free_space_clamped() {
     let dir = tempfile::tempdir().unwrap();
     let (_, folder) = backup_of(dir.path());
     let mut ctl = controller();
     open(&mut ctl, folder.clone());
+    ctl.apply(RestoreAction::SetAlignment(AlignmentChoice::Custom));
     ctl.apply(RestoreAction::SetCustomAlignment(1_000_000));
-    assert_eq!(ctl.alignment().1, ALIGN_SECTORS_MAX);
+    assert_eq!(ctl.alignment().1, 1_000_000);
+    assert!(ctl.validate().unwrap_err().contains("Custom alignment"));
+    ctl.apply(RestoreAction::SetCustomAlignment(0));
+    assert!(ctl.validate().unwrap_err().contains("Custom alignment"));
+    ctl.apply(RestoreAction::SetCustomAlignment(ALIGN_SECTORS_MAX));
+    assert!(!ctl.validate().unwrap_err().contains("Custom alignment"));
     ctl.apply(RestoreAction::SetExpandMib(u32::MAX));
     assert_eq!(ctl.expand().free_mib, ctl.expand_cap_mib());
     let mut nd = ctl.new_disk();
+    nd.alignment = AlignmentChoice::Custom;
     nd.custom_alignment = 99_999;
     ctl.apply(RestoreAction::SetNewDisk(nd));
-    assert_eq!(ctl.new_disk().custom_alignment, ALIGN_SECTORS_MAX);
+    assert_eq!(ctl.new_disk().custom_alignment, 99_999);
     // The default image target sits beside the backup.
     let name = folder.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(
