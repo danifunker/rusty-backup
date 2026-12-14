@@ -122,7 +122,14 @@ for f in "$EXE" "$LIBDIR"/*.dylib; do
 done
 [ "$fail" -eq 0 ] || { echo "bundle carries unguarded AltiVec for this CPU floor" >&2; exit 1; }
 
-[ -n "${RB_APP:-}" ] || (cd "$D" && ./rb-cli --version >/dev/null) || { echo "packaged rb-cli does not run" >&2; exit 1; }
+# A G5 bundle cannot run on a G3/G4 packager (Ptolemy's emulated G4 is one): check only where it can run.
+if [ -z "${RB_APP:-}" ]; then
+  if [ "${RB_CPU_LABEL:-}" = g5 ] && [ "$(sysctl -n hw.cpusubtype)" != 100 ]; then
+    echo "not running the G5 rb-cli: this Mac is not a G5 (cpusubtype $(sysctl -n hw.cpusubtype)); smoke-test it on one"
+  else
+    (cd "$D" && ./rb-cli --version >/dev/null) || { echo "packaged rb-cli does not run" >&2; exit 1; }
+  fi
+fi
 # Tiger's libSystem has no $INODE64 symbols, so any left here means 10.4 refuses the bundle at load.
 i64=0
 for f in "$EXE" "$LIBDIR"/*.dylib; do
