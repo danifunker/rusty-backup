@@ -13,8 +13,8 @@
 #   Rusty-Backup-Cocoa-macos-ppc-<g3|g4>-<version>.dmg
 # The run is long (the engine is re-transpiled whenever the version changes);
 # logs land in $LOGDIR. The vmnet helper must already run (guest.sh says how).
-# --no-build packages what an earlier run built (each family's tree must carry
-# this release's version stamp) and goes on from there.
+# --no-build packages what an earlier run built (each family's binaries must have
+# this release's version compiled in) and goes on from there.
 set -euo pipefail
 
 RB_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
         --no-smoke) SMOKE=0 ;;
         --no-upload) UPLOAD=0 ;;
         --keep-guest) KEEP=1 ;;
-        -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
     shift
@@ -40,6 +40,9 @@ done
 note() { printf '\033[33m== %s\033[0m\n' "$*"; }
 die() { printf '\033[31mrelease-ppc: %s\033[0m\n' "$*" >&2; exit 1; }
 label_of() { case "$1" in 750) echo g3 ;; 7400) echo g4 ;; 970) echo g5 ;; *) die "unknown family $1" ;; esac; }
+# build-ppc.sh writes .release-version before compiling, so only the binary itself proves its version.
+built_for_release() { [ -f "$1" ] && LC_ALL=C grep -a -q -F "$VERSION" "$1"; }
+PPC_TREES="${MRUSTC_DIR:-$HOME/repos/mrustc}/output-rb-ppc"
 
 cd "$RB_DIR"
 [ -n "$TAG" ] || TAG=$(gh release view --json tagName --jq .tagName) || die "no latest release found"
@@ -101,8 +104,8 @@ for cpu in $FAMILIES; do
     label=$(label_of "$cpu")
     src="dist/rb-cli-ppc-$label.tar.gz"
     if [ "$BUILD" = 0 ]; then
-        stamp=$(cat "${MRUSTC_DIR:-$HOME/repos/mrustc}/output-rb-ppc-$label/.release-version" 2>/dev/null || true)
-        [ "$stamp" = "$VERSION" ] || die "$label was built as '$stamp', not $VERSION; run without --no-build"
+        built_for_release "$PPC_TREES-$label/rb-cli" ||
+            die "$PPC_TREES-$label/rb-cli is missing or not built as $VERSION; run without --no-build"
         note "packaging the $label build"
         "$HERE/guest.sh" up
         PPC_CPU=$cpu scripts/build-ppc.sh dist > "$LOGDIR/$label-dist.log" 2>&1 ||
@@ -134,6 +137,8 @@ if [ "$COCOA" = 1 ]; then
         [ "$cpu" = 970 ] && continue  # the app ships for G3 and G4 (docs/platform_matrix.md)
         label=$(label_of "$cpu")
         note "the Cocoa app for $label"
+        built_for_release "$PPC_TREES-$label/rusty-backup-cocoa" ||
+            die "$PPC_TREES-$label/rusty-backup-cocoa is missing or not built as $VERSION"
         # build-all-ppc.sh already linked rusty-backup-cocoa; this packs the .app and DMG.
         PPC_CPU=$cpu scripts/build-ppc-cocoa.sh bundle > "$LOGDIR/cocoa-$label.log" 2>&1 ||
             die "the $label app failed; see $LOGDIR/cocoa-$label.log"

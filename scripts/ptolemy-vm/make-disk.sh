@@ -10,7 +10,8 @@
 # that a compacted backup leaves out. The stream's SHA-256 is checked on the way.
 #
 # Usage: make-disk.sh BACKUP_DIR PARTITION_INDEX OUT.img
-set -eu
+# pipefail: a failed zstd must stop the script, not leave a zero-filled image whose stream hash still matches.
+set -euo pipefail
 
 if [ $# -ne 3 ]; then
     echo "usage: $0 BACKUP_DIR PARTITION_INDEX OUT.img" >&2

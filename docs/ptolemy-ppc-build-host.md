@@ -34,6 +34,7 @@ At commit 458b27f (v1.0-beta6 plus README changes), in `~/repos/ptolemy`:
 ```sh
 git clone https://github.com/dadanobel/ptolemy.git ~/repos/ptolemy
 cd ~/repos/ptolemy
+git checkout 458b27f                 # the commit this page was tested at; its helper runs as root
 OPTICS_NO_TESTS=1 sh build.sh        # -> build/ptolemy-engine (ad hoc signed, hypervisor entitlement)
 sh tools/build-network.sh            # -> build/network/ptolemy-network-helper
 ```
@@ -53,13 +54,12 @@ cp obj-ppc/openbios-qemu.elf ../../build/openbios-ppc
 
 ### 2. Make the guest disk from the G5 backup
 
-The Leopard volume is partition 4 of the G5's rusty-backup on the NAS
-(`VintageSystemBackups/G5-Leopard-Gcc10/256GB-disk4-2026-08-03-1520`):
-Leopard 10.5.8, gcc 10.5.0 at `/opt/local/libexec/gcc10-bootstrap`,
-MacPorts, the 10.3.9 / 10.4u / 10.5 SDKs.
+The Leopard volume is partition 4 of the G5's rusty-backup (a per-partition
+zstd backup folder): Leopard 10.5.8, gcc 10.5.0 at
+`/opt/local/libexec/gcc10-bootstrap`, MacPorts, the 10.3.9 / 10.4u / 10.5 SDKs.
 
 ```sh
-scripts/ptolemy-vm/make-disk.sh /Volumes/Software/VintageSystemBackups/G5-Leopard-Gcc10/256GB-disk4-2026-08-03-1520 4 \
+scripts/ptolemy-vm/make-disk.sh /Volumes/<backup-share>/<g5-backup-folder> 4 \
     /Volumes/ExtSSD/ptolemy-vms/leopard/leopard.img
 cp -c leopard.img leopard-golden.img      # an APFS clone: the rollback point, free until the copy diverges
 ```
@@ -108,13 +108,19 @@ Networking first. Ptolemy's default network (`--network-user`) is NAT with
 no inbound connections, so ssh needs vmnet shared mode, which needs root.
 Ptolemy splits that into a small helper (`tools/network-helper.m`). It
 serves exactly one engine, waits at most 120 s for it and exits when that
-engine stops, so keep a root loop restarting it, in a terminal left open:
+engine stops, so keep a root loop restarting it, in a terminal left open.
+The loop runs a root-owned copy of the helper, never the one in your home
+folder: anything running as you could replace that file, and the loop would
+then run it as root, with no password asked, at its next turn.
 
 ```sh
-sudo sh -c 'while :; do ~/repos/ptolemy/build/network/ptolemy-network-helper --uid 501; sleep 1; done'
+sudo install -d -o root -g wheel -m 755 /usr/local/libexec
+sudo install -o root -g wheel -m 755 ~/repos/ptolemy/build/network/ptolemy-network-helper /usr/local/libexec/
+sudo sh -c 'while :; do /usr/local/libexec/ptolemy-network-helper --uid 501; sleep 1; done'
 ```
 
-(Use your own uid, from `id -u`.) Each helper makes a new
+(Use your own uid, from `id -u`.) Install the helper again only after
+reviewing a Ptolemy update and rebuilding it. Each helper makes a new
 `/private/var/run/ptolemy-net.XXXXXX/control`; the scripts use the newest one.
 
 Then, as yourself:
@@ -129,7 +135,10 @@ scripts/ptolemy-vm/guest.sh down      # shut Leopard down cleanly (a few seconds
 guest's DHCP lease to `~/.ssh/ptolemy-leopard-host.conf`, which the ssh entry
 includes: vmnet gives the guest a new MAC, and so a new address, on most
 boots. `down` asks the logged-in session to shut down through `osascript`,
-since Leopard's `sudo` has no `-n`.
+since Leopard's `sudo` has no `-n`, waits for the engine to exit, and kills it
+(`-9` if need be) if it does not. It finds the engine by the disk image it has
+open, so it also stops one started by hand. `up` refuses to boot while any
+engine still has `leopard.img` open: two VMs on one HFS+ image corrupt it.
 
 **One CPU.** `run.sh` boots a single 7447A. With two (`CPUS=2`, Ptolemy's
 dual G4) the RTL8139 stops answering for seconds at a time under load: in a
@@ -166,7 +175,8 @@ scripts/ptolemy-vm/release-ppc.sh         # the latest release; --tag vX for ano
 It refuses a checkout whose code differs from the tag, or has uncommitted
 changes, anywhere outside `scripts/`, `docs/`, `.github/` and `*.md`: the
 build scripts may be newer than the release, the compiled code may not. It
-starts the guest if ssh does not answer (and shuts it down after), and:
+restarts the guest, even one already running, so each step gets a fresh VM,
+shuts it down at the end unless `--keep-guest` is given, and:
 
 1. builds rb-cli for G3, G4 and G5 (`scripts/build-all-ppc.sh`), stamped
    with the release's version;
@@ -180,8 +190,11 @@ starts the guest if ssh does not answer (and shuts it down after), and:
 `--no-upload` stops before step 4; `--families "750"`, `--no-cocoa`,
 `--no-smoke` and `--keep-guest` narrow it. `--no-build` skips step 1 and
 packages what an earlier run built, once it has checked that each family's
-tree carries this release's version stamp: the way to finish a run that
-failed after compiling, without another 9 hours.
+`rb-cli` (and, for G3 and G4, `rusty-backup-cocoa`) has this release's
+version compiled in. The tree's `.release-version` stamp alone proves
+nothing: `build-ppc.sh` writes it before compiling, so a run that died
+mid-build leaves the new stamp beside the old release's binaries. This is
+the way to finish a run that failed after compiling, without another 9 hours.
 
 The G5 bundle is packaged but never run here: `scripts/ppc-package.sh` runs
 the packaged `rb-cli` as a check only when the packaging Mac can run it, and
