@@ -12,7 +12,7 @@ keywords = ["filesystem", "ext4", "ufs", "retro", "disk-image"]
 categories = ["filesystem"]
 
 [features]
-default = ["bfs", "btrfs", "efs", "ext", "jfs", "minix", "reiserfs", "ufs", "vxfs"]
+default = ["bfs", "btrfs", "efs", "ext", "jfs", "minix", "reiserfs", "sysv", "ufs", "vxfs"]
 # One feature per filesystem (or family) so users only build what they need.
 bfs = []
 btrfs = []
@@ -21,6 +21,7 @@ ext = []
 jfs = []
 minix = []
 reiserfs = []
+sysv = []
 ufs = []
 vxfs = []
 # Old BeOS fs (pre-DR9). Not in `default`: it needs fs-mac (no features) for the Mac

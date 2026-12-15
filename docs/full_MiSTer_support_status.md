@@ -94,7 +94,8 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   whole-disk backup / restore; VAX / Alpha system disks such as the AlphaStation
   200 core's), Apollo Domain/OS SR10 logical volumes (read-only; the PV label's
   logical volumes and badspot area back up and restore byte-exact), Apple Lisa
-  File System on floppies and ProFile hard disks
+  File System on floppies and ProFile hard disks (and the Xenix, UniPlus,
+  MacWorks and GEMDOS volumes other ProFiles hold), System V / Xenix (read-only)
   (read-only; raw 532-byte-block ProFile dumps and DiskCopy 4.2 with tags),
   and the optical-disc filesystems (ISO 9660
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,

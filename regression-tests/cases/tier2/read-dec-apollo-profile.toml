@@ -94,3 +94,39 @@ fixture = "fs.lisa.lisaem-profile.hd"
 args = ["ls", "{fixture}", "/"]
 expect_exit = 0
 stdout_contains = ["SYSTEM.BT_PROFILE"]
+
+[[case]]
+id = "read.profile.xenix30"
+description = "Xenix 3.0 on a raw ProFile: a Xenix filesystem in drive order"
+fixture = "fs.xenix.lisa-xenix30-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["xenix", "boot", "usr"]
+
+[[case]]
+id = "read.profile.uniplus"
+description = "UniPlus System V on a raw ProFile: the filesystem starts at block 2501"
+fixture = "fs.sysv.lisa-uniplus-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["unix", "READ.THIS"]
+
+[[case]]
+id = "read.profile.macworks-plus"
+description = "MacWorks Plus: an HFS volume behind the Lisa 5:1 interleave"
+fixture = "fs.hfs.lisa-macworks-plus-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["System Folder"]
+
+[[case]]
+id = "read.profile.gemdos"
+description = "GEM on the Lisa: FAT12 without a boot sector, opened through a synthesized one"
+fixture = "fs.fat.lisa-gemdos-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["GEMAPPS", "DESKTOP.APP", "COMMAND.PRG"]

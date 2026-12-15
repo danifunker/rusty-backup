@@ -1088,6 +1088,8 @@ impl PartitionTable {
                 // Apple Lisa: the tag-bearing DC42/DART container is opened as a
                 // whole by the Lisa driver, so route the hint through the string.
                 let is_lisa = fs_hint == "lisafs";
+                // Any other raw ProFile image: opened whole, its volume located inside.
+                let is_profile = fs_hint == "profile";
                 let display_name = if is_amiga_dos || is_amiga_sfs || is_amiga_pfs3 {
                     let b = fs_hint.as_bytes();
                     let raw = u32::from_be_bytes([b[0], b[1], b[2], b[4] - b'0']);
@@ -1098,6 +1100,8 @@ impl PartitionTable {
                     "Amiga NDOS (no filesystem)".to_string()
                 } else if is_lisa {
                     "Apple Lisa File System".to_string()
+                } else if is_profile {
+                    "Lisa ProFile".to_string()
                 } else {
                     fs_hint.clone()
                 };
@@ -1117,6 +1121,7 @@ impl PartitionTable {
                         || is_human68k
                         || is_amiga_ndos
                         || is_lisa
+                        || is_profile
                     {
                         Some(fs_hint.clone())
                     } else {

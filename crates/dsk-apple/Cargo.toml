@@ -1,6 +1,6 @@
 [package]
 name = "dsk-apple"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
@@ -12,13 +12,14 @@ keywords = ["apple", "macintosh", "apple2", "disk-image", "emulator"]
 categories = ["emulators", "parser-implementations"]
 
 [features]
-default = ["dart", "dc42", "twomg", "woz"]
+default = ["dart", "dc42", "profile", "twomg", "woz"]
 # One feature per container family.
 dc42 = []
 twomg = []
 # WOZ and MOOF (the Macintosh flavour of WOZ) share the bitstream code.
 woz = []
 dart = ["dc42"]
+profile = []
 # Only for a Rust 1.73 toolchain; see disk-core.
 rust173-polyfill = ["disk-core/rust173-polyfill"]
 

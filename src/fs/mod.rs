@@ -33,6 +33,7 @@ use fs_unix::ext;
 pub mod hfs_boot;
 pub mod hfs_clone;
 pub mod hfs_rebuild;
+pub mod profile_volume;
 use fs_8bit::lif;
 use fs_apollo::domain;
 use fs_dec::ods;
@@ -423,6 +424,8 @@ fn fs_display_name(detected: &str) -> &'static str {
         "sun2tape" => "Sun QIC tape",
         "hpfs" => "HPFS",
         "ods" => "Files-11 ODS",
+        "sysv" => "System V / Xenix",
+        "profile" => "Lisa ProFile",
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "mfs" => "MFS",
@@ -496,6 +499,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // OpenVMS Files-11: a checksummed home block at LBN 1 (`DECFILE11B`).
     if ods::looks_like_ods(reader, partition_offset) {
         return "ods";
+    }
+    // System V / Xenix: a superblock at byte 512 whose magic sits at 504 or 496.
+    if fs_unix::sysv::looks_like_sysv(reader, partition_offset) {
+        return "sysv";
     }
     // Oric Jasmin: exact 178432/356864-byte flat 256-byte-sector image with the
     // free-map format markers at block 340. Very specific, so probe early.
@@ -2028,6 +2035,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "sysv" => Ok(Box::new(fs_unix::sysv::SysvFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "hpfs" => Ok(Box::new(hpfs::HpfsFilesystem::open(
                     reader,
                     partition_offset,
@@ -3254,6 +3265,8 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
         // container is opened whole (the driver reads the tags itself), so
         // `partition_offset` is ignored. Read-only.
         "lisafs" => Ok(Box::new(lisa::LisaFilesystem::open(reader)?)),
+        // A raw ProFile image holding Xenix, UniPlus or MacWorks: opened whole, volume found inside.
+        "profile" => profile_volume::open(reader),
         // Apollo Domain/OS logical volume, from the PV label's LV list. Read-only.
         crate::partition::APOLLO_LV_TYPE => Ok(Box::new(domain::DomainFilesystem::open(
             reader,
@@ -3597,6 +3610,8 @@ pub fn is_browsable_type_string(type_str: Option<&str>) -> bool {
             | "lisafs"
             // Apollo Domain/OS logical volume.
             | "apollo-lv"
+            // Raw Lisa ProFile image with Xenix, UniPlus or MacWorks inside.
+            | "profile"
     )
 }
 
@@ -3652,6 +3667,8 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             | "HPFS"
             // OpenVMS Files-11 ODS-2 / ODS-5, a whole disk with no partition table.
             | "ODS"
+            // A bare System V / Xenix volume.
+            | "SysV"
             // Minix (raw floppy / hard-disk superfloppy); auto-detected at
             // byte 1024 by both detect_superfloppy and detect_filesystem_type.
             | "minix"
@@ -3669,6 +3686,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             | "Alto BFS"
             | "Pilot/Cedar"
             | "lisafs"
+            | "profile"
             // 8-bit / retro floppy filesystems the engine auto-detects at
             // byte 0. These were previously omitted, so the inspect grid and
             // Commander silently refused to browse them.
@@ -4517,6 +4535,8 @@ mod tests {
             "ODS",
             "Pilot/Cedar",
             "lisafs",
+            "profile",
+            "SysV",
             "Acorn DFS",
             "Atari DOS",
             "CBM DOS",
