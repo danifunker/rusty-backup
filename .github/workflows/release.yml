@@ -1288,10 +1288,10 @@ jobs:
       - name: Upload the exe
         uses: actions/upload-artifact@v7
         with:
-          name: Rusty-Backup-Win32-preview-x64-${{ needs.generate-version.outputs.version }}
+          name: Rusty-Backup-Win32-ci-x64-${{ needs.generate-version.outputs.version }}
           path: frontends/win32/target/release/rusty-backup-win32.exe
 
-  # The AppKit shell (docs/appkit_shell_plan.md), a preview: its own signed DMG per arch, published
+  # The AppKit shell (docs/appkit_shell_plan.md), the Mac app: its own signed DMG per arch, published
   # beside egui's. Its tier 8 flows run over AX where the runner grants it (Gate 0, probed below).
   build-appkit:
     name: Build AppKit shell (${{ matrix.arch }})
@@ -2386,8 +2386,8 @@ jobs:
           # Downloader assets (no extension / *.sh) are named explicitly so they
           # ship as standalone, un-versioned release assets the database can hit
           # via `releases/latest/download/`.
-          # The Win32 preview is CI's bare test exe; the release ships the Win32 zips and installers.
-          find artifacts -type f -not -path "*Win32-preview*" \( -name "*.zip" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.AppImage.zsync" -o -name "*.deb" -o -name "*.rpm" -o -name "*.pkg.tar.zst" -o -name "*.exe" -o -name "*.tar.gz" -o -name "*.iso" -o -name "*.img" -o -name "rb-cli-mini-armv7" -o -name "rb-daemon.sh" \) -exec cp {} release-files/ \;
+          # The Win32-ci artifact is CI's bare test exe; the release ships the Win32 zips and installers.
+          find artifacts -type f -not -path "*Win32-ci*" \( -name "*.zip" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.AppImage.zsync" -o -name "*.deb" -o -name "*.rpm" -o -name "*.pkg.tar.zst" -o -name "*.exe" -o -name "*.tar.gz" -o -name "*.iso" -o -name "*.img" -o -name "rb-cli-mini-armv7" -o -name "rb-daemon.sh" \) -exec cp {} release-files/ \;
           ls -lh release-files/
       
       # Build a download-picker table from the (fixed) build matrix. Links

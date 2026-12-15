@@ -60,14 +60,14 @@ EOF
 table
 row "Mac app (AppKit) — .dmg" "Apple Silicon (arm64)" "macOS 10.13 High Sierra and later" "Rusty-Backup-AppKit-macos-arm64-${VER}.dmg"
 row "Mac app (AppKit) — .dmg" "Intel (x64)" "macOS 10.13 High Sierra and later" "Rusty-Backup-AppKit-macos-x64-${VER}.dmg"
-row "Mac app (Cocoa, preview) — .dmg" "Intel (x64)" "Mac OS X 10.7 Lion and later (made for 10.7 – 10.11)" "Rusty-Backup-Cocoa-macos-vintage-x64-${VER}.dmg"
+row "Mac app (Cocoa) — .dmg" "Intel (x64)" "Mac OS X 10.7 Lion and later (made for 10.7 – 10.11)" "Rusty-Backup-Cocoa-macos-vintage-x64-${VER}.dmg"
 row "rb-cli" "Apple Silicon (arm64)" "macOS 10.13 and later" "rb-cli-macos-arm64-${VER}.zip"
 row "rb-cli" "Intel (x64)" "macOS 10.13 and later" "rb-cli-macos-x64-${VER}.zip"
 row "rb-cli (vintage)" "Intel (x64)" "Mac OS X 10.7 and later" "rb-cli-macos-vintage-x64-${VER}.zip"
 cat <<EOF
 | [Mac OS X on PowerPC — wiki page](${WIKI}) | PowerPC (G3 / G4 / G5) | Mac OS X 10.4 Tiger – 10.5 Leopard |
 
-<sub>The AppKit app is the native Mac app. The Cocoa app is its preview for Macs too old for it (10.7 – 10.11). The vintage \`rb-cli\` and the Cocoa app are built with Rust 1.73 and read CHD and optical images, but not CD audio. They are ad-hoc signed and not notarized: clear the quarantine flag first with \`xattr -dr com.apple.quarantine ./rb-cli\` or \`xattr -dr com.apple.quarantine "/Applications/Rusty Backup.app"\`. The PowerPC Mac OS X builds come from separate hardware and update less often, so they live on the wiki.</sub>
+<sub>The AppKit app is the native Mac app. The Cocoa app is the Mac app for Macs too old for it (10.7 – 10.11). The vintage \`rb-cli\` and the Cocoa app are built with Rust 1.73 and read CHD and optical images, but not CD audio. They are ad-hoc signed and not notarized: clear the quarantine flag first with \`xattr -dr com.apple.quarantine ./rb-cli\` or \`xattr -dr com.apple.quarantine "/Applications/Rusty Backup.app"\`. The PowerPC Mac OS X builds come from separate hardware and update less often, so they live on the wiki.</sub>
 
 ### Linux
 
