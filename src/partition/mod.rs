@@ -3,6 +3,9 @@ mod free;
 mod rows;
 mod superfloppy;
 use part_tables::apm;
+use part_tables::apollo::ApolloDiskLabel;
+/// `partition_type_string` of a Domain/OS logical volume.
+pub const APOLLO_LV_TYPE: &str = "apollo-lv";
 use part_tables::atari;
 use part_tables::bsd;
 pub mod editor;
@@ -50,12 +53,12 @@ pub use free::{
     free_regions, free_regions_from_ranges, largest_free_region, parse_size, FreeRegion,
 };
 use rows::{
-    bsd_partitions, hpux_lvm_partitions, lvm_rows, mbr_partitions, solaris_slice_partitions,
-    ts_map_partitions,
+    apollo_partitions, bsd_partitions, hpux_lvm_partitions, lvm_rows, mbr_partitions,
+    solaris_slice_partitions, ts_map_partitions,
 };
 pub use rows::{
-    is_volume_view, partitions_with_volumes, volume_rows, BSD_LIF_ROW_INDEX, LVM2_INDEX_BASE,
-    LVM2_ROW, LVM_UNAVAILABLE, SOLARIS_MBR_INDEX_BASE,
+    is_volume_view, partitions_with_volumes, volume_rows, APOLLO_RESERVED_ROW_INDEX,
+    BSD_LIF_ROW_INDEX, LVM2_INDEX_BASE, LVM2_ROW, LVM_UNAVAILABLE, SOLARIS_MBR_INDEX_BASE,
 };
 use superfloppy::{
     detect_superfloppy, is_floppy_size, probe_apm_without_ddr, qnx2_one_based_starts,
@@ -113,6 +116,9 @@ pub enum PartitionTable {
     /// BSD `struct disklabel` on a dedicated disk (NetBSD/hp300 behind a LIF boot
     /// volume, others at sector 1); read-only, see `src/partition/bsd.rs`.
     Bsd(BsdDiskLabel),
+    /// Apollo Domain/OS physical-volume label listing the disk's logical volumes; read-only,
+    /// see `part_tables::apollo`.
+    Apollo(ApolloDiskLabel),
     /// HP-UX LVM physical volume (HP-UX 10.x / 11.x), single-disk groups only;
     /// see `src/partition/lvm/hpux.rs`.
     HpuxLvm(HpuxLvm),
@@ -418,6 +424,9 @@ impl PartitionTable {
         if let Some(label) = BsdDiskLabel::detect(reader) {
             return Ok(PartitionTable::Bsd(label));
         }
+        if let Some(label) = ApolloDiskLabel::detect(reader) {
+            return Ok(PartitionTable::Apollo(label));
+        }
         reader
             .seek(SeekFrom::Start(0))
             .map_err(RustyBackupError::Io)?;
@@ -685,6 +694,7 @@ impl PartitionTable {
             // NeXTSTEP names slots by letter; the number behind `a` is 0.
             PartitionTable::Next(_)
             | PartitionTable::Bsd(_)
+            | PartitionTable::Apollo(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_) => Some(raw),
             // Solaris `format(1M)` numbers slices from 0 and `index` keeps the
@@ -709,6 +719,7 @@ impl PartitionTable {
                 | PartitionTable::Sun(_)
                 | PartitionTable::Next(_)
                 | PartitionTable::Bsd(_)
+                | PartitionTable::Apollo(_)
                 | PartitionTable::HpuxLvm(_)
                 | PartitionTable::AixLvm(_)
                 | PartitionTable::SolarisX86 { .. }
@@ -899,6 +910,7 @@ impl PartitionTable {
                 })
                 .collect(),
             PartitionTable::Bsd(label) => bsd_partitions(label),
+            PartitionTable::Apollo(label) => apollo_partitions(label),
             PartitionTable::HpuxLvm(lvm) => hpux_lvm_partitions(lvm),
             PartitionTable::AixLvm(lvm) => {
                 lvm_rows("AIX LVM", &lvm.volumes, lvm.pp_start, Vec::new())
@@ -1212,6 +1224,7 @@ impl PartitionTable {
             PartitionTable::Sun(_) => "Sun",
             PartitionTable::Next(_) => "NeXT",
             PartitionTable::Bsd(_) => "BSD",
+            PartitionTable::Apollo(_) => "Apollo",
             PartitionTable::HpuxLvm(_) => "HP-UX LVM",
             PartitionTable::AixLvm(_) => "AIX LVM",
             PartitionTable::SolarisX86 { .. } => "Solaris-x86",
@@ -1245,6 +1258,7 @@ impl PartitionTable {
             | PartitionTable::Sun(_)
             | PartitionTable::Next(_)
             | PartitionTable::Bsd(_)
+            | PartitionTable::Apollo(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::SolarisX86 { .. }
@@ -1316,6 +1330,7 @@ mod type_name_parity {
             PartitionTable::HpuxLvm(_) => 14,
             PartitionTable::AixLvm(_) => 15,
             PartitionTable::ApmTs(_) => 16,
+            PartitionTable::Apollo(_) => 17,
         }
     }
 

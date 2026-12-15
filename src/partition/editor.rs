@@ -233,6 +233,9 @@ pub fn apply_edits(
         PartitionTable::Bsd(_) => {
             bail!("BSD disk-label editing is not yet implemented (read / browse / back up only)")
         }
+        PartitionTable::Apollo(_) => {
+            bail!("Apollo Domain/OS volume-label editing is not implemented (read / browse / back up only)")
+        }
         PartitionTable::HpuxLvm(_) => {
             bail!("HP-UX LVM editing is not yet implemented (read / browse / back up only)")
         }

@@ -29,6 +29,7 @@ the label to put the disk back.
 | Amiga RDB | refused | RDSK + PART blocks overlaid, driver chain untouched (raw / VHD export has its own older path) | cylinder, per partition |
 | Atari AHDI | refused | root-sector entries rewritten, 0x1234 word-sum restamped | 512-byte sector |
 | Apple `TS` map | refused | DDR block count and the `TS` entries rewritten; the driver blocks stay put | 512-byte block |
+| Apollo Domain/OS | refused | none: the label and every LV are restored where they were; no resize | 1024 / 4096-byte block |
 | Sharp X68k | allowed (`zstd` etc.) | table entries rewritten, sector-size aware | logical sector (256 / 512 / 1024) |
 
 The per-partition layouts are refused for the label schemes because their

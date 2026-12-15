@@ -27,6 +27,8 @@ mod size_override;
 
 #[cfg(feature = "apm")]
 pub mod apm;
+#[cfg(feature = "apollo")]
+pub mod apollo;
 #[cfg(feature = "atari")]
 pub mod atari;
 #[cfg(feature = "bsd")]

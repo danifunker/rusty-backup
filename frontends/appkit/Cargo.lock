@@ -1367,6 +1367,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-apollo"
+version = "0.1.0"
+dependencies = [
+ "disk-core",
+]
+
+[[package]]
 name = "fs-apple2"
 version = "0.2.2"
 dependencies = [
@@ -3595,6 +3602,7 @@ dependencies = [
  "fs-adfs",
  "fs-amiga",
  "fs-apfs",
+ "fs-apollo",
  "fs-apple2",
  "fs-cpm",
  "fs-dec",

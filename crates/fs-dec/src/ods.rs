@@ -582,9 +582,7 @@ impl<R: Read + Seek> OdsFilesystem<R> {
         let info = match self.file_info(fid) {
             Ok(i) => i,
             Err(_) => {
-                let mut fe = FileEntry::new_file(name, path, 0, fid as u64);
-                fe.special_type = Some("unreadable header".into());
-                return fe;
+                return FileEntry::new_special(name, path, fid as u64, "unreadable header".into());
             }
         };
         let mut fe = if info.is_dir {

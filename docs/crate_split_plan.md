@@ -41,6 +41,7 @@ All names were checked against crates.io on 2026-10-30 and are free. `fs-core` w
 | `fs-qnx` | QNX 2 (wraps `qnx2fs`), QNX 4, QNX 6 | |
 | `fs-xerox` | Alto (Pilot/Cedar later). **Co-copyright: Alan Steremberg** | |
 | `fs-dec` | OpenVMS Files-11 ODS-2 / ODS-5 (`ods`), read-only; added 2026-12-14 | |
+| `fs-apollo` | Apollo Domain/OS SR10 logical volume (`domain`), read-only; the PV label is `part-tables::apollo`; added 2026-12-14 | |
 
 ### Filesystem tools (2)
 

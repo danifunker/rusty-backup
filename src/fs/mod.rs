@@ -34,6 +34,7 @@ pub mod hfs_boot;
 pub mod hfs_clone;
 pub mod hfs_rebuild;
 use fs_8bit::lif;
+use fs_apollo::domain;
 use fs_dec::ods;
 use fs_hpfs::hpfs;
 use fs_mac::hfsplus;
@@ -1508,6 +1509,7 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
             // Container-identified, so content probing cannot name them and
             // the write path called both "unknown" (R-034).
             "lisafs" => "Apple Lisa File System",
+            crate::partition::APOLLO_LV_TYPE => "Domain/OS",
             "Alto BFS" => "Alto BFS",
             "Be_BFS" => "BFS (BeOS)",
             "human68k" => "Human68k",
@@ -3252,6 +3254,11 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
         // container is opened whole (the driver reads the tags itself), so
         // `partition_offset` is ignored. Read-only.
         "lisafs" => Ok(Box::new(lisa::LisaFilesystem::open(reader)?)),
+        // Apollo Domain/OS logical volume, from the PV label's LV list. Read-only.
+        crate::partition::APOLLO_LV_TYPE => Ok(Box::new(domain::DomainFilesystem::open(
+            reader,
+            partition_offset,
+        )?)),
         // An unrecognized partition *type* is not a reason to refuse. On GPT the
         // type GUID says what a partition is **for**, not what is inside it: the
         // EFI System Partition is plain FAT32, "Microsoft Basic Data" is
@@ -3588,6 +3595,8 @@ pub fn is_browsable_type_string(type_str: Option<&str>) -> bool {
             | "Amiga-NDOS"
             // Apple Lisa File System (tag-bearing DiskCopy 4.2 / DART container).
             | "lisafs"
+            // Apollo Domain/OS logical volume.
+            | "apollo-lv"
     )
 }
 

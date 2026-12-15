@@ -92,7 +92,9 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   metadata is its parent directory entry — with Mac-style type/creator codes),
   OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (read-only browse + extract and
   whole-disk backup / restore; VAX / Alpha system disks such as the AlphaStation
-  200 core's), Apple Lisa File System on floppies and ProFile hard disks
+  200 core's), Apollo Domain/OS SR10 logical volumes (read-only; the PV label's
+  logical volumes and badspot area back up and restore byte-exact), Apple Lisa
+  File System on floppies and ProFile hard disks
   (read-only; raw 532-byte-block ProFile dumps and DiskCopy 4.2 with tags),
   and the optical-disc filesystems (ISO 9660
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,
@@ -100,7 +102,8 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   Philips CD-i, and 3DO Opera — browse/extract, see **Optical / CD-ROM**
   below).
 - **Partition tables:** MBR, GPT, APM, Amiga RDB, Atari AHDI, Sun SMI VTOC,
-  SGI volume header, Sharp X68000, BSD disklabel (read), HP-UX LVM, AIX LVM
+  SGI volume header, Sharp X68000, BSD disklabel (read; incl. Tru64 / Digital
+  UNIX disks), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
   and Linux LVM2 (read, single-disk; LVM2 LVs also edit), the NeXT disk label (NeXTSTEP / OPENSTEP on
   both m68k and Intel) and the Solaris x86 VTOC nested inside an MBR partition
   — every one of them can now be **written** from scratch as well as parsed

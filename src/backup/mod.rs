@@ -62,7 +62,7 @@ use metadata::{
 /// Disk-label schemes back up only through the single-file-CHD layout, which
 /// copies the head region verbatim. See `docs/backup_partition_schemes.md`.
 const LABEL_BACKUP_NEEDS_CHD: &str =
-    "disk-label sources (Sun / NeXT / SGI / Amiga RDB / Atari AHDI / Apple TS map) back up as a \
+    "disk-label sources (Sun / NeXT / SGI / Amiga RDB / Atari AHDI / Apple TS map / BSD / Apollo) back up as a \
      single-file CHD only: re-run with CHD output. The per-partition layout \
      would have to rewrite the table on restore, which is not implemented.";
 
@@ -1170,6 +1170,17 @@ fn export_table_sidecars(
                 backup_folder,
                 "bsd.json",
                 "BSD disk label",
+                label,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Apollo(label) => {
+            export_label_sidecar(
+                backup_folder,
+                "apollo.json",
+                "Apollo Domain/OS volume label",
                 label,
                 true,
                 single_file_chd_planned,
