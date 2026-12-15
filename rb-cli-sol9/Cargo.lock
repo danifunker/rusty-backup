@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "byteorder",
  "crc32fast",

@@ -64,3 +64,16 @@ The reader probes a BSD label at bytes 1024, 512, 64 and 128 before any other ta
 valid label (both magics and the checksum) wins over the UFS at sector 0 and every slice
 browses. Editing an existing BSD label is not implemented; the partition editor treats one as
 read-only.
+
+## Tru64 UNIX / Digital UNIX disks
+
+Tru64 (and Digital UNIX before it) labels a disk the same way: the little-endian
+`struct disklabel` at byte 64 of sector 0, `d_typename` the DEC drive model (`RZ28`), slot *a*
+the root UFS from sector 0, *b* swap, *g* `/usr`, *c* the whole disk. Its UFS is the 4.3BSD-Reno
+layout `fs-unix` already reads, so slices browse, extract and fsck. Checked on two AlphaStation
+200 system disks: Digital UNIX 4.0G (2 GB, RZ28 default layout) and Tru64 5.1B-4 (4 GB, UFS
+layout).
+
+OSF/1's `sys/disklabel.h` numbers `p_fstype` 16 as `FS_ADVFS`, where NetBSD has `FS_FILECORE`; on
+an Alpha label the row reads *AdvFS* (`BsdDiskLabel::slot_fstype_name`). An AdvFS domain doesn't
+open yet: no driver, and no AdvFS fixture.

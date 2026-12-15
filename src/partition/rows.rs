@@ -174,7 +174,7 @@ pub(super) fn bsd_partitions(label: &BsdDiskLabel) -> Vec<PartitionInfo> {
         .browsable_partitions()
         .map(|(i, p)| {
             // Type byte 0: the UFS superblock is found by content, so swap simply won't open.
-            let name = format!("BSD {} ({})", p.letter, p.fstype_name());
+            let name = format!("BSD {} ({})", p.letter, label.slot_fstype_name(p));
             row(i, name, label.start_byte(p), label.size_bytes(p), None)
         })
         .collect();
