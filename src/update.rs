@@ -863,7 +863,7 @@ impl std::error::Error for ManualInstall {}
 /// Relaunch the updated bundle and exit; a bare binary (a dev run) just exits.
 #[cfg(all(target_os = "macos", any(feature = "gui", feature = "tui-update")))]
 pub fn restart_app() -> ! {
-    if let Some(bundle) = mac::running_bundle() {
+    if let Some(bundle) = mac::INSTALLED.get().cloned().or_else(mac::running_bundle) {
         let _ = std::process::Command::new("/usr/bin/open")
             .arg("-n")
             .arg(&bundle)
@@ -1019,22 +1019,39 @@ pub(crate) mod mac {
             return Err("the downloaded app is not signed by this app's developer".into());
         }
 
-        let fresh = bundle.with_file_name(format!(".{}.new", name.to_string_lossy()));
+        let target = install_target(&bundle, found.file_name());
+        let target_name = target.file_name().ok_or("the app has no name")?.to_owned();
+        let fresh = target.with_file_name(format!(".{}.new", target_name.to_string_lossy()));
         let old = old_path(&bundle).ok_or("the app has no name")?;
         let _ = std::fs::remove_dir_all(&fresh);
         let _ = std::fs::remove_dir_all(&old);
         run(Command::new("/usr/bin/ditto").arg(&found).arg(&fresh))?;
         drop(mount);
         std::fs::rename(&bundle, &old)?;
-        if let Err(e) = std::fs::rename(&fresh, &bundle) {
+        if let Err(e) = std::fs::rename(&fresh, &target) {
             let _ = std::fs::rename(&old, &bundle);
             let _ = std::fs::remove_dir_all(&fresh);
             return Err(e.into());
         }
-        // The running process keeps its open files; the bundle's path now names the new one.
+        // The running process keeps its open files; the relaunch goes to the new bundle.
         let _ = std::fs::remove_dir_all(&old);
+        let _ = INSTALLED.set(target);
         Ok(())
     }
+
+    /// Where an update's bundle goes: under the DMG's name when the app was renamed (Rusty Backup
+    /// AppKit.app became Rusty Backup.app in 2026-12) and nothing else holds that name, else in place.
+    pub(super) fn install_target(bundle: &Path, new_name: Option<&std::ffi::OsStr>) -> PathBuf {
+        match new_name {
+            Some(n) if Some(n) != bundle.file_name() && !bundle.with_file_name(n).exists() => {
+                bundle.with_file_name(n)
+            }
+            _ => bundle.to_path_buf(),
+        }
+    }
+
+    /// The bundle an update just installed, for the relaunch (it may have a new name).
+    pub static INSTALLED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 }
 
 /// Tests for the Unix CLI self-replace extraction (the `--apply` core). Gated
@@ -1053,6 +1070,28 @@ mod mac_update_tests {
             name: name.to_string(),
             browser_download_url: format!("https://example.invalid/{name}"),
         }
+    }
+
+    #[test]
+    fn a_renamed_app_moves_to_its_new_name_unless_taken() {
+        use super::mac::install_target;
+        use std::ffi::OsStr;
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("Rusty Backup AppKit.app");
+        std::fs::create_dir(&old).unwrap();
+        let new = OsStr::new("Rusty Backup.app");
+        assert_eq!(
+            install_target(&old, Some(new)),
+            dir.path().join("Rusty Backup.app")
+        );
+        // Same name: in place.
+        assert_eq!(
+            install_target(&old, Some(OsStr::new("Rusty Backup AppKit.app"))),
+            old
+        );
+        // Something else already holds the new name: keep the old one rather than clobber it.
+        std::fs::create_dir(dir.path().join("Rusty Backup.app")).unwrap();
+        assert_eq!(install_target(&old, Some(new)), old);
     }
 
     #[test]

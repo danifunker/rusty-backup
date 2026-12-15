@@ -5,8 +5,9 @@
 #   scripts/package-appkit.sh <binary> <version> <arch> [out-dir]
 #
 # The DMG is Rusty-Backup-AppKit-macos-<arch>-<version>.dmg, the name the in-app updater looks for
-# (src/update.rs, mac::dmg_prefix). The bundle id is io.github.danifunker.rusty-backup, so it
-# installs beside the egui app. Its document types come from DISK_IMAGE_EXTS at the Alternate
+# (src/update.rs, mac::dmg_prefix). The app is "Rusty Backup.app" (it was "Rusty Backup AppKit.app"
+# before 2026-12; the in-app update moves an old install to the new name). The bundle id is
+# io.github.danifunker.rusty-backup. Its document types come from DISK_IMAGE_EXTS at the Alternate
 # rank: Finder's Open With lists it, and it never takes over a file type by itself.
 #
 # Signing: set SIGN_IDENTITY to a Developer ID Application identity to sign with it (hardened
@@ -20,7 +21,7 @@ ARCH=${3:?arm64 or x64}
 OUT=${4:-.}
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-APP_NAME="Rusty Backup AppKit"
+APP_NAME="Rusty Backup"
 BUNDLE="$OUT/$APP_NAME.app"
 DMG="$OUT/Rusty-Backup-AppKit-macos-$ARCH-$VERSION.dmg"
 

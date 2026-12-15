@@ -19,14 +19,20 @@ self-updater (`self_replace`) can overwrite the running exe later. A
 
 ## The Win32 shell's installer
 
-`rusty-backup-win32.iss` packages the native Win32 shell on its own, as
-`Rusty-Backup-Win32-Setup-windows-<arch>-<version>.exe`, until it replaces egui. It is the
-same script with its own `AppId`, install folder (`{localappdata}\Programs\Rusty Backup Win32`),
-Start-menu name "Rusty Backup (Win32)" and exe, so the two install, update and uninstall
-without touching each other. Its file associations register under their own ProgId
-(`RustyBackup.Win32.DiskImage`), so both apps can sit in Explorer's "Open with" list; the
-running exe picks its ProgId, ARP key and update ZIP through `src/os/windows_gui.rs`. Both
-installers put their own `rb-cli.exe` on PATH when that task is ticked.
+`rusty-backup-win32.iss` packages the Windows app as
+`Rusty-Backup-Win32-Setup-windows-<arch>-<version>.exe`. The app is called just **Rusty Backup**
+(Start menu, Add/Remove Programs, "Open with"); its own `AppId`, exe (`rusty-backup-win32.exe`) and
+ProgId (`RustyBackup.Win32.DiskImage`) keep it apart from the retired egui installer, and the running
+exe picks its ProgId, ARP key and update ZIP through `src/os/windows_gui.rs`. Fresh installs go to
+`{localappdata}\Programs\Rusty Backup`.
+
+Until 2026-12 it was named "Rusty Backup (Win32)". An upgrade through the installer keeps its old
+folder (`Rusty Backup Win32`), moves to the new Start-menu group and deletes the old one
+(`UsePreviousGroup=no`, `[InstallDelete]`). An in-app update never reruns the installer, so the app
+does the same on its next launch: `win_install::refresh_arp_display_name` and
+`rename_legacy_shortcuts` (from `file_assoc::launch_hooks`), and the file associations re-register
+under the new description because the version changed. The installer puts its `rb-cli.exe` on PATH
+when that task is ticked.
 
 ## Tasks (user-facing checkboxes)
 

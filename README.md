@@ -25,9 +25,8 @@ Rusty Backup ships as a single self-contained binary per platform.
      can self-update in place from within the **About / Update** UI;
      existing portable-ZIP users can run `Setup.exe` once to gain the
      Start-Menu / ARP integration without re-downloading later updates.
-   - **macOS** — open `Rusty-Backup-AppKit-macos-*.dmg` and drag
-     `Rusty Backup AppKit.app` into `/Applications` (Macs on 10.7 – 10.12 take the
-     Cocoa `.dmg` instead). Later updates install from the update banner
+   - **macOS** — open the `.dmg` and drag `Rusty Backup.app` into
+     `/Applications` (Macs on 10.7 – 10.12 take the older-Macs `.dmg`). Later updates install from the update banner
      (**Download & Install Update**): the app checks the new DMG's signature
      before it replaces itself, and opens the DMG for you instead when it cannot
      write to its own folder.

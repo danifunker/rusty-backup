@@ -1493,7 +1493,7 @@ jobs:
           [ "$(rpm -qp --qf '%{VERSION}' "../../${OUT}.rpm")" = "$PKG_VERSION" ] || { echo "::error::rpm version"; exit 1; }
           case "${{ matrix.arch }}" in x64) A=x86_64 ;; arm64) A=aarch64 ;; esac
           ../../scripts/ci/build-arch-package.sh "../../${OUT}.deb" "../../${OUT}.pkg.tar.zst" \
-            rusty-backup-gtk "$A" "$PKG_VERSION" "Rusty Backup's GTK4 / libadwaita front end" \
+            rusty-backup-gtk "$A" "$PKG_VERSION" "Rusty Backup: back up, restore and inspect vintage disk images" \
             gtk4 libadwaita alsa-lib cairo glib2 graphene pango glibc gcc-libs
           ls -l ../../"${OUT}".*
       - name: Upload packages
