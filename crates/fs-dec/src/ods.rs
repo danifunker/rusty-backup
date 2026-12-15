@@ -385,6 +385,11 @@ impl<R: Read + Seek> OdsFilesystem<R> {
             lbn: fs.home.ibmaplbn as u64 + fs.home.ibmapsize as u64 - (first_vbn - 1),
             count: first_vbn - 1 + 16,
         }];
+        // Map INDEXF.SYS from its primary header first: an extension header may sit past header 16.
+        let primary = fs.read_header_block(FID_INDEXF)?;
+        if !primary.extents.is_empty() {
+            fs.indexf = primary.extents;
+        }
         let indexf = fs.file_info(FID_INDEXF)?;
         if indexf.extents.is_empty() {
             return Err(FilesystemError::InvalidData(

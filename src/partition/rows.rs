@@ -151,7 +151,6 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
 /// Slot index given to the LIF boot-area row, past any real BSD slot letter.
 pub const BSD_LIF_ROW_INDEX: usize = 26;
 
-/// BSD label slots, then the LIF boot volume ahead of them when the disk has one.
 /// Row index of the area after the last Domain/OS logical volume (LVs use 0..9).
 pub const APOLLO_RESERVED_ROW_INDEX: usize = 10;
 
@@ -202,6 +201,7 @@ pub(super) fn apollo_partitions(label: &ApolloDiskLabel) -> Vec<PartitionInfo> {
         .collect()
 }
 
+/// BSD label slots, then the LIF boot volume ahead of them when the disk has one.
 pub(super) fn bsd_partitions(label: &BsdDiskLabel) -> Vec<PartitionInfo> {
     let row = |index: usize, type_name: String, start: u64, size: u64, ts: Option<String>| {
         PartitionInfo {

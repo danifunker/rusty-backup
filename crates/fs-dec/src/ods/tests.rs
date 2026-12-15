@@ -295,3 +295,34 @@ fn extent_past_the_media_reads_as_zeros() {
     assert_eq!(data.len(), 1024);
     assert!(data.iter().all(|&c| c == 0));
 }
+
+#[test]
+fn indexf_extension_header_past_the_first_sixteen_is_reachable() {
+    // INDEXF.SYS's primary maps VBN 16-30 at LBN 42 too; its extension header 20 (VBN 23) sits there.
+    let mut img = sample_volume();
+    let put = |img: &mut Vec<u8>, lbn: u64, data: &[u8]| {
+        let o = lbn as usize * BLOCK;
+        img[o..o + BLOCK].fill(0);
+        img[o..o + data.len()].copy_from_slice(data);
+    };
+    put(
+        &mut img,
+        HDR_LBN,
+        &header(
+            1,
+            20,
+            &[(0, 2), (IBMAP_LBN as u32, 13), (42, 15)],
+            30 * 512,
+            false,
+        ),
+    );
+    put(&mut img, 49, &header(20, 0, &[(57, 1)], 0, false));
+    let mut fs =
+        OdsFilesystem::open(Cursor::new(img), 0).expect("open with a far extension header");
+    let root = fs.root().unwrap();
+    assert!(fs
+        .list_directory(&root)
+        .unwrap()
+        .iter()
+        .any(|e| e.name == "USER"));
+}

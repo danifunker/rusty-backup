@@ -47,6 +47,8 @@ const XTNT_TERM: u32 = 0xFFFF_FFFF;
 const PERM_HOLE: u32 = 0xFFFF_FFFE;
 const MAX_CHAIN: usize = 100_000;
 const DIR_BLOCK: usize = 512;
+/// No real directory comes near this; a larger size is corruption.
+const MAX_DIR: u64 = 64 << 20;
 
 const BSR_XTNTS: u8 = 1;
 const BSR_VD_ATTR: u8 = 3;
@@ -510,20 +512,29 @@ impl<R: Read + Seek> AdvfsFilesystem<R> {
     }
 
     fn load_filesets(&mut self, root_tagdir: &ExtentMap) -> Result<(), FilesystemError> {
-        let pages = root_tagdir.last().map_or(0, |e| e.0);
+        // A corrupt map can claim 2^32 pages; no tag directory outgrows the volume.
+        let pages = root_tagdir
+            .last()
+            .map_or(0, |e| e.0)
+            .min((self.total_bytes / PAGE64) as u32);
         for pg in 0..pages {
             let Some(b) = map_page(root_tagdir, pg as u64) else {
                 continue;
             };
             let page = self.page_at(b)?;
             for slot in 0..TAG_ENTRIES {
-                let tag = pg * TAG_ENTRIES as u32 + slot as u32;
+                let Some(tag) = pg
+                    .checked_mul(TAG_ENTRIES as u32)
+                    .and_then(|t| t.checked_add(slot as u32))
+                else {
+                    continue;
+                };
                 if tag == 0 {
                     continue;
                 }
                 let o = 16 + slot * 8;
                 let seq = u16le(&page, o);
-                if seq & 0x8000 == 0 || seq == 0x7FFF {
+                if seq & 0x8000 == 0 {
                     continue;
                 }
                 let vd = u16le(&page, o + 2);
@@ -726,11 +737,16 @@ impl<R: Read + Seek + Send> Filesystem for AdvfsFilesystem<R> {
                 entry.path
             )));
         }
-        let data = self.read_all(set, &dir, u64::MAX)?;
+        if dir.size > MAX_DIR {
+            return Err(FilesystemError::InvalidData(format!(
+                "{}: directory claims {} bytes",
+                entry.path, dir.size
+            )));
+        }
+        let data = self.read_all(set, &dir, MAX_DIR)?;
         let mut names = Vec::new();
-        for (i, page) in data.chunks(PAGE).enumerate() {
-            let _ = i;
-            // The last 12 bytes of each page are its trailer; entries stop before it.
+        // The page trailer shares its last block with a free entry, whose tag 0 skips it.
+        for page in data.chunks(PAGE) {
             for blk in page.chunks(DIR_BLOCK) {
                 parse_dir_block(blk, &mut names);
             }

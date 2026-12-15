@@ -13,8 +13,11 @@ fn volume(flavor: SysvFlavor, be: bool) -> Vec<u8> {
     };
     let sb = 512;
     p16(&mut d, sb, 4);
-    p32(&mut d, sb + 2, 64);
+    // x86 aligns s_fsize to 4 bytes; 68k packs it at 2.
+    let x86 = !be && flavor == SysvFlavor::SystemV;
+    p32(&mut d, sb + if x86 { 4 } else { 2 }, 64);
     let (magic_at, magic, tfree) = match flavor {
+        SysvFlavor::SystemV if !be => (504, SYSV_MAGIC, 432),
         SysvFlavor::SystemV => (504, SYSV_MAGIC, 426),
         SysvFlavor::Xenix => (496, XENIX_MAGIC, 418),
     };
@@ -72,8 +75,12 @@ fn volume(flavor: SysvFlavor, be: bool) -> Vec<u8> {
 
 #[test]
 fn both_flavours_both_byte_orders() {
-    for flavor in [SysvFlavor::SystemV, SysvFlavor::Xenix] {
-        for be in [true, false] {
+    for (flavor, be) in [
+        (SysvFlavor::SystemV, true),
+        (SysvFlavor::SystemV, false),
+        (SysvFlavor::Xenix, true),
+    ] {
+        {
             let img = volume(flavor, be);
             assert!(looks_like_sysv(&mut Cursor::new(&img), 0));
             let mut fs = SysvFilesystem::open(Cursor::new(img), 0).expect("open");
@@ -107,4 +114,30 @@ fn rejects_without_magic() {
     let mut img = volume(SysvFlavor::SystemV, true);
     img[512 + 504] = 0;
     assert!(!looks_like_sysv(&mut Cursor::new(img), 0));
+}
+
+#[test]
+fn little_endian_xenix_is_not_claimed() {
+    // Only the 68k Xenix layout is known; an x86 one must not be misread.
+    let img = volume(SysvFlavor::Xenix, false);
+    assert!(!looks_like_sysv(&mut Cursor::new(img), 0));
+}
+
+#[test]
+fn a_size_past_the_triple_indirect_range_is_an_error_not_a_panic() {
+    let mut img = volume(SysvFlavor::SystemV, true);
+    // Inode 3: size 4 GiB - 1 and a triple-indirect pointer to block 20.
+    let o = 1024 + 2 * 64;
+    img[o + 8..o + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+    img[o + 12 + 3 * 12..o + 12 + 3 * 13].copy_from_slice(&[0, 0, 20]);
+    let mut fs = SysvFilesystem::open(Cursor::new(img), 0).unwrap();
+    let root = fs.root().unwrap();
+    let hello = fs
+        .list_directory(&root)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.name == "hello")
+        .unwrap();
+    let mut sink = std::io::sink();
+    assert!(fs.write_file_to(&hello, &mut sink).is_err());
 }

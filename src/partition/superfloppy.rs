@@ -202,11 +202,8 @@ pub(super) fn detect_superfloppy(
     if first_sector[0] == 0x78 && fs_xerox::alto::zdisk::is_zdisk(first_sector) {
         return Some("Pilot/Cedar".to_string());
     }
-    // Apple Lisa disk: a DiskCopy 4.2 image that still carries its sector tags (or a
-    // DART image re-wrapped as one), or a raw ProFile dump. The tags are a sideband a
-    // flat sector stream can't carry, so the Lisa filesystem parses the whole
-    // DC42 container itself — route it through the "lisafs" hint. `looks_like_lisa`
-    // returns quickly for anything that isn't a tag-bearing DC42.
+    // Lisa disk (tagged DiskCopy 4.2, DART, raw ProFile): the tags are a sideband a flat sector
+    // stream can't carry, so the Lisa driver parses the whole container through the "lisafs" hint.
     if fs_mac::lisa::looks_like_lisa(reader) {
         return Some("lisafs".to_string());
     }

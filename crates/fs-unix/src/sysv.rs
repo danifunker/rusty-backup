@@ -8,15 +8,17 @@
 //! - **Xenix** (Microsoft Xenix 2 / 3, including Xenix on the Lisa): `s_magic` `0x002B5544` at
 //!   496, `s_type` at 500 (1 = 512 bytes, 2 = 1 KB).
 //!
-//! The magic's byte order gives the volume's (68000 disks are big-endian, x86 ones little-endian),
-//! and `s_tfree` sits at 426 on System V and at 418 on Xenix.
+//! The magic's byte order gives the volume's. 68000 disks are big-endian and pack the superblock on
+//! 2-byte boundaries (`s_fsize` at 2, `s_tfree` at 426 on System V and 418 on Xenix); x86 System V
+//! is little-endian and aligns each `daddr_t` / `time_t` to 4 bytes (`s_fsize` at 4, `s_tfree` at 432).
 //!
 //! Inodes are 64 bytes from block 2: mode, link count, uid, gid, size, thirteen 3-byte block
 //! addresses (ten direct, then single, double and triple indirect), and the access / modify /
 //! change times. A directory is a file of 16-byte entries: a 16-bit inode number and a 14-byte
 //! name. Inode 2 is the root.
 //!
-//! **Limits.** Read-only. PDP-11 middle-endian volumes are not handled.
+//! **Limits.** Read-only. x86 Xenix (whose superblock differs) and PDP-11 middle-endian volumes are
+//! not recognised.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -37,6 +39,8 @@ const S_IFREG: u16 = 0o100000;
 const S_IFLNK: u16 = 0o120000;
 /// Guard against a corrupt size: no V7-family volume held a file this large.
 const MAX_FILE: u64 = 1 << 32;
+/// A directory of 16-byte entries this large would hold a million names; anything bigger is corrupt.
+const MAX_DIR: u64 = 16 << 20;
 
 /// Which member of the family a volume is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,28 +81,27 @@ fn rd32(b: &[u8], o: usize, be: bool) -> u32 {
     }
 }
 
-/// `s_fsize` is a `daddr_t` at offset 2: big-endian it is contiguous; on x86 it is too.
-fn rd32_at2(b: &[u8], be: bool) -> u32 {
-    rd32(b, 2, be)
-}
-
 impl SysvSuperblock {
     /// Parse the 512-byte superblock, trying each flavour in both byte orders.
     pub fn parse(b: &[u8]) -> Option<Self> {
         if b.len() < 512 {
             return None;
         }
-        for (flavor, magic_at, magic, tfree_at, fname_at) in [
+        // 68k packs the superblock on 2-byte boundaries; x86 aligns each daddr_t / time_t to 4.
+        for (flavor, be, magic_at, magic, fsize_at, tfree_at, fname_at) in [
             (
                 SysvFlavor::SystemV,
+                true,
                 504usize,
                 SYSV_MAGIC,
+                2usize,
                 426usize,
                 432usize,
             ),
-            (SysvFlavor::Xenix, 496, XENIX_MAGIC, 418, 428),
+            (SysvFlavor::SystemV, false, 504, SYSV_MAGIC, 4, 432, 438),
+            (SysvFlavor::Xenix, true, 496, XENIX_MAGIC, 2, 418, 428),
         ] {
-            for be in [true, false] {
+            {
                 if rd32(b, magic_at, be) != magic {
                     continue;
                 }
@@ -109,7 +112,7 @@ impl SysvSuperblock {
                     _ => continue,
                 };
                 let isize = rd16(b, 0, be) as u32;
-                let fsize = rd32_at2(b, be);
+                let fsize = rd32(b, fsize_at, be);
                 if isize < 3 || fsize <= isize {
                     continue;
                 }
@@ -249,6 +252,12 @@ impl<R: Read + Seek> SysvFilesystem<R> {
         } else {
             (3, n - 10 - per - per * per)
         };
+        // A corrupt size can claim more blocks than even the triple-indirect tree holds.
+        if idx >= per.pow(level) {
+            return Err(FilesystemError::InvalidData(format!(
+                "block {n} is past the triple-indirect range"
+            )));
+        }
         let mut ptr = ino.addr[9 + level as usize];
         let mut buf = vec![0u8; self.sb.block_size as usize];
         while level > 0 {
@@ -308,7 +317,13 @@ impl<R: Read + Seek + Send> Filesystem for SysvFilesystem<R> {
                 entry.path
             )));
         }
-        let data = self.read_all(&dir, MAX_FILE)?;
+        if dir.size > MAX_DIR {
+            return Err(FilesystemError::InvalidData(format!(
+                "{}: directory claims {} bytes",
+                entry.path, dir.size
+            )));
+        }
+        let data = self.read_all(&dir, MAX_DIR)?;
         let base = entry.path.trim_end_matches('/').to_string();
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();

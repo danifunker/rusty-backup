@@ -3270,9 +3270,8 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
         "7C3457EF-0000-11AA-AA11-00306543ECAC" => Ok(Box::new(
             apfs::ApfsFilesystem::open_with_passphrase(reader, partition_offset, passphrase)?,
         )),
-        // Apple Lisa File System: the tag-bearing DiskCopy 4.2 / DART / raw ProFile
-        // container is opened whole (the driver reads the tags itself), so
-        // `partition_offset` is ignored. Read-only.
+        // Lisa File System: the DiskCopy 4.2 / DART / raw ProFile container opens whole (the
+        // driver reads the tags itself), so `partition_offset` is ignored. Read-only.
         "lisafs" => Ok(Box::new(lisa::LisaFilesystem::open(reader)?)),
         // A raw ProFile image holding Xenix, UniPlus or MacWorks: opened whole, volume found inside.
         "profile" => profile_volume::open(reader),
@@ -3618,7 +3617,7 @@ pub fn is_browsable_type_string(type_str: Option<&str>) -> bool {
             // Apple Lisa File System (tag-bearing DiskCopy 4.2 / DART container).
             | "lisafs"
             // Apollo Domain/OS logical volume.
-            | "apollo-lv"
+            | crate::partition::APOLLO_LV_TYPE
             // Raw Lisa ProFile image with Xenix, UniPlus or MacWorks inside.
             | "profile"
     )

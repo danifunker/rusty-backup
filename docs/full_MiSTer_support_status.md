@@ -95,8 +95,9 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   200 core's), Apollo Domain/OS SR10 logical volumes (read-only; the PV label's
   logical volumes and badspot area back up and restore byte-exact), Apple Lisa
   File System on floppies and ProFile hard disks (and the Xenix, UniPlus,
-  MacWorks and GEMDOS volumes other ProFiles hold), System V / Xenix (read-only)
-  (read-only; raw 532-byte-block ProFile dumps and DiskCopy 4.2 with tags),
+  MacWorks and GEMDOS volumes other ProFiles hold; read-only, from raw
+  532-byte-block ProFile dumps and DiskCopy 4.2 with tags), System V / Xenix
+  (read-only),
   and the optical-disc filesystems (ISO 9660
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,
   VMS ODS-2, plus the video-game console filesystems Nintendo GameCube / Wii,

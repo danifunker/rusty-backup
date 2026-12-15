@@ -8,6 +8,12 @@
 //! `T` = [`LISA_INTERLEAVE`]; Xenix and UniPlus drive it directly. The Lisa File System itself
 //! needs the tags, so it reads the container whole (`fs_mac::lisa`); this view serves everything
 //! else.
+//!
+//! **GEMDOS** (GEM on the Lisa) leaves out its FAT12 boot sector: block 0 holds Lisa boot code, the
+//! first FAT starts at block 1 with its copy right after, then the root directory.
+//! [`gemdos_boot_sector`] rebuilds the BPB for [`Sector0Overlay`] to serve as block 0: the FAT size is
+//! where the copy matches, and the cluster size and root-directory length are the ones that land a
+//! `.PRG` / `.APP` file's start cluster on its `0x601A` program header.
 
 #[cfg(feature = "rust173-polyfill")]
 use disk_core::rust173::IntIsMultipleOf as _;
@@ -136,11 +142,8 @@ impl<R: Read + Seek> Seek for ProfileDataReader<R> {
     }
 }
 
-/// The boot sector GEMDOS on the Lisa leaves out: its FAT12 volume starts at block 0 (Lisa boot
-/// code), with the first FAT at block 1, a second copy right after it, then the root directory.
-/// Returns a synthesized MS-DOS / Atari boot sector carrying the BPB, so a FAT reader can open
-/// the volume through an overlay of block 0. Cluster size and root-directory length are the ones
-/// that put a `.PRG` / `.APP` file's start cluster on its `0x601A` program header.
+/// A synthesized boot sector (BPB) for GEMDOS's FAT12 volume, which starts at block 0 without one;
+/// geometry as in the module docs.
 pub fn gemdos_boot_sector<R: Read + Seek>(view: &mut R, blocks: u64) -> Option<[u8; 512]> {
     let mut read = |block: u64, buf: &mut [u8]| -> Option<()> {
         view.seek(SeekFrom::Start(block * 512)).ok()?;
