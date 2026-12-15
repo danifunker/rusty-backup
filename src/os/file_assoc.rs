@@ -111,6 +111,11 @@ pub fn launch_hooks() {
         }
         // self_replace bypasses the installer, so its DisplayVersion goes stale (no-op when portable).
         let _ = crate::os::win_install::refresh_arp_display_version(version);
+        // The app's name dropped "(Win32)" in 2026-12; an in-app update carries that to ARP and Start.
+        let _ = crate::os::win_install::refresh_arp_display_name(
+            crate::os::windows_gui::WindowsGui::current().app_name(),
+        );
+        crate::os::win_install::rename_legacy_shortcuts();
         return;
     }
     let ok = if register {

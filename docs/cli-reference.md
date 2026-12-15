@@ -2520,7 +2520,7 @@ Usage: tree [OPTIONS] <IMAGE>
 
 ### `tui`
 
-Launch the full-screen terminal UI (preview): a menu-driven ratatui app that runs anywhere rusty-backup does, including serial consoles and vintage terminals. Needs an interactive terminal
+Launch the full-screen terminal UI: a menu-driven ratatui app that runs anywhere rusty-backup does, including serial consoles and vintage terminals. Needs an interactive terminal
 
 ```
 Usage: tui

@@ -43,3 +43,38 @@ pub fn refresh_arp_display_version(version: &str) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Set the ARP `DisplayName` to the app's name if an older installer wrote another. No-op when
+/// portable. An in-app update never reruns the installer, so this carries the rename.
+pub fn refresh_arp_display_name(name: &str) -> io::Result<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = match hkcu.open_subkey_with_flags(uninstall_subkey(), KEY_READ | KEY_WRITE) {
+        Ok(k) => k,
+        Err(_) => return Ok(()),
+    };
+    let current: Option<String> = key.get_value("DisplayName").ok();
+    if current.as_deref() != Some(name) {
+        key.set_value("DisplayName", &name.to_string())?;
+    }
+    Ok(())
+}
+
+/// Move an older installer's "Rusty Backup (Win32)" Start-menu folder and shortcuts to the app's
+/// name. Per-user locations only (the install is per-user); best effort, installed builds only.
+pub fn rename_legacy_shortcuts() {
+    if !is_installed() {
+        return;
+    }
+    let (Some(appdata), Some(profile)) =
+        (std::env::var_os("APPDATA"), std::env::var_os("USERPROFILE"))
+    else {
+        return;
+    };
+    let programs = std::path::Path::new(&appdata).join("Microsoft\\Windows\\Start Menu\\Programs");
+    let desktop = std::path::Path::new(&profile).join("Desktop");
+    for (from, to) in crate::os::windows_gui::legacy_shortcut_renames(&programs, &desktop) {
+        if from.exists() && !to.exists() {
+            let _ = std::fs::rename(&from, &to);
+        }
+    }
+}

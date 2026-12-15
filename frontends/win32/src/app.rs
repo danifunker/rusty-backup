@@ -165,7 +165,7 @@ pub fn start() {
         CreateWindowExW(
             WS_EX_CONTROLPARENT,
             class,
-            w!("Rusty Backup (Win32 preview)"),
+            w!("Rusty Backup"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

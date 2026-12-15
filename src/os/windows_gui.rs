@@ -30,12 +30,9 @@ impl WindowsGui {
         }
     }
 
-    /// The name Explorer's "Open with" shows; the shared version resource can't tell the GUIs apart.
+    /// The name Explorer's "Open with", Start and Add/Remove Programs show: the app is just Rusty Backup.
     pub fn app_name(self) -> &'static str {
-        match self {
-            Self::Egui => "Rusty Backup",
-            Self::Win32 => "Rusty Backup (Win32)",
-        }
+        "Rusty Backup"
     }
 
     pub fn exe_name(self) -> &'static str {
@@ -65,22 +62,82 @@ impl WindowsGui {
     pub fn progid(self) -> (&'static str, &'static str) {
         match self {
             Self::Egui => ("RustyBackup.DiskImage", "Rusty Backup Disk Image"),
-            Self::Win32 => (
-                "RustyBackup.Win32.DiskImage",
-                "Rusty Backup (Win32) Disk Image",
-            ),
+            // The key stays, so an older build's registration is overwritten rather than orphaned.
+            Self::Win32 => ("RustyBackup.Win32.DiskImage", "Rusty Backup Disk Image"),
         }
     }
 }
 
+/// The Win32 app's name until 2026-12, on its Start-menu folder and shortcuts.
+pub const LEGACY_WIN32_NAME: &str = "Rusty Backup (Win32)";
+
+/// Renames, in order, that move the old installer's shortcuts to the app's name: the shortcuts in
+/// the Start-menu folder, then the folder, then the desktop shortcut. Apply each only if its source
+/// exists and its destination doesn't.
+pub fn legacy_shortcut_renames(
+    programs: &std::path::Path,
+    desktop: &std::path::Path,
+) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    let old = LEGACY_WIN32_NAME;
+    let new = WindowsGui::Win32.app_name();
+    let old_dir = programs.join(old);
+    vec![
+        (
+            old_dir.join(format!("{old}.lnk")),
+            old_dir.join(format!("{new}.lnk")),
+        ),
+        (
+            old_dir.join(format!("Uninstall {old}.lnk")),
+            old_dir.join(format!("Uninstall {new}.lnk")),
+        ),
+        (old_dir, programs.join(new)),
+        (
+            desktop.join(format!("{old}.lnk")),
+            desktop.join(format!("{new}.lnk")),
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::WindowsGui;
+    use super::{legacy_shortcut_renames, WindowsGui};
+    use std::path::Path;
 
     #[test]
-    fn each_gui_has_its_own_open_with_name() {
-        assert_eq!(WindowsGui::Win32.app_name(), "Rusty Backup (Win32)");
-        assert_ne!(WindowsGui::Egui.app_name(), WindowsGui::Win32.app_name());
+    fn the_app_is_just_rusty_backup() {
+        assert_eq!(WindowsGui::Win32.app_name(), "Rusty Backup");
+        assert_eq!(WindowsGui::Win32.progid().1, "Rusty Backup Disk Image");
+        // The registry key is unchanged so re-registering replaces the old entry.
+        assert_eq!(WindowsGui::Win32.progid().0, "RustyBackup.Win32.DiskImage");
+    }
+
+    #[test]
+    fn old_shortcuts_move_to_the_new_name() {
+        let r = legacy_shortcut_renames(Path::new("P"), Path::new("D"));
+        let names: Vec<(String, String)> = r
+            .iter()
+            .map(|(a, b)| (a.display().to_string(), b.display().to_string()))
+            .collect();
+        let sep = std::path::MAIN_SEPARATOR;
+        let j = |parts: &[&str]| parts.join(&sep.to_string());
+        assert_eq!(
+            names[0],
+            (
+                j(&["P", "Rusty Backup (Win32)", "Rusty Backup (Win32).lnk"]),
+                j(&["P", "Rusty Backup (Win32)", "Rusty Backup.lnk"])
+            )
+        );
+        assert_eq!(
+            names[2],
+            (j(&["P", "Rusty Backup (Win32)"]), j(&["P", "Rusty Backup"]))
+        );
+        assert_eq!(
+            names[3],
+            (
+                j(&["D", "Rusty Backup (Win32).lnk"]),
+                j(&["D", "Rusty Backup.lnk"])
+            )
+        );
     }
 
     #[test]
