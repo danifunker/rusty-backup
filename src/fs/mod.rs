@@ -3238,9 +3238,9 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
         "7C3457EF-0000-11AA-AA11-00306543ECAC" => Ok(Box::new(
             apfs::ApfsFilesystem::open_with_passphrase(reader, partition_offset, passphrase)?,
         )),
-        // Apple Lisa File System: the tag-bearing DiskCopy 4.2 / DART container
-        // is opened as a whole (the driver parses the header + 12-byte sector
-        // tags itself), so `partition_offset` is ignored. Read-only.
+        // Apple Lisa File System: the tag-bearing DiskCopy 4.2 / DART / raw ProFile
+        // container is opened whole (the driver reads the tags itself), so
+        // `partition_offset` is ignored. Read-only.
         "lisafs" => Ok(Box::new(lisa::LisaFilesystem::open(reader)?)),
         // An unrecognized partition *type* is not a reason to refuse. On GPT the
         // type GUID says what a partition is **for**, not what is inside it: the

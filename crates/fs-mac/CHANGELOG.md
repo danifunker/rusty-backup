@@ -3,6 +3,22 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.7
+
+### Added
+- Lisa: ProFile hard disks. Raw 532-byte-block dumps (tag-first or data-first) and
+  DiskCopy 4.2 images with 20-byte tags open alongside floppies; blocks are read on
+  demand instead of loading the image. `looks_like_raw_profile`, `LisaContainer`.
+- Lisa: file names and modification dates come from each file's header block, so
+  B-tree (Office System 3.x) volumes list real names; `/` in a name makes folders.
+
+### Fixed
+- Lisa: files on B-tree volumes lost their first 240 bytes; the label strip now
+  applies only to flat-catalog volumes.
+
+### Changed
+- `LisaFilesystem::open` takes `R: Read + Seek + Send + 'static`.
+
 ## 0.2.6
 
 ### Added
