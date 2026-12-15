@@ -130,3 +130,20 @@ fixture = "fs.fat.lisa-gemdos-profile.hd"
 args = ["ls", "{fixture}", "/"]
 expect_exit = 0
 stdout_contains = ["GEMAPPS", "DESKTOP.APP", "COMMAND.PRG"]
+
+[[case]]
+id = "read.advfs.tru64-51b-v3-v4"
+description = "Two AdvFS domains on one Alpha-labelled disk: version 3 (fileset small) and version 4 (data, extra)"
+fixture = "fs.advfs.tru64-51b-v3v4.hd"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["BSD b (AdvFS)", "BSD g (AdvFS)"]
+[[case.step]]
+args = ["ls", "{fixture}@2", "/data"]
+expect_exit = 0
+stdout_contains = ["big.bin", "link_short -> include/stdio.h", "sparse"]
+[[case.step]]
+args = ["ls", "{fixture}@1", "/small"]
+expect_exit = 0
+stdout_contains = ["big3.bin", "etc"]

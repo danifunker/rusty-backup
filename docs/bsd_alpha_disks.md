@@ -75,5 +75,13 @@ layout `fs-unix` already reads, so slices browse, extract and fsck. Checked on t
 layout).
 
 OSF/1's `sys/disklabel.h` numbers `p_fstype` 16 as `FS_ADVFS`, where NetBSD has `FS_FILECORE`; on
-an Alpha label the row reads *AdvFS* (`BsdDiskLabel::slot_fstype_name`). An AdvFS domain doesn't
-open yet: no driver, and no AdvFS fixture.
+an Alpha label the row reads *AdvFS* (`BsdDiskLabel::slot_fstype_name`), and the slot opens with
+`fs_dec::advfs` (single-volume domains, versions 3 and 4).
+
+The AdvFS fixture was made on the AlphaStation 200 core (2026-12-15): Tru64 5.1B-4 booted
+single-user from a copy of its system disk, with a kernel rebuilt with `options MSFS` (a UFS-only
+install leaves AdvFS out: `mkfdmn` fails with `E_ADVFS_NOT_INSTALLED`), and a blank 512 MB disk as
+SCSI ID 1. `mkfdmn -V3` on slot *b* and `mkfdmn` on slot *g* give one domain of each on-disk version;
+filesets `small` (v3) and `data` / `extra` (v4) hold copies of `/usr/include`, `/etc`, two kernels,
+symlinks short and long, a hard link, a sparse file and a uid 12 / gid 34 file. Tru64's own `cksum`
+uses a CRC this reader can't reproduce, so the check was a byte comparison with the UFS originals.

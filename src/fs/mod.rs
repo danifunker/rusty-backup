@@ -425,6 +425,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "hpfs" => "HPFS",
         "ods" => "Files-11 ODS",
         "sysv" => "System V / Xenix",
+        "advfs" => "AdvFS",
         "profile" => "Lisa ProFile",
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
@@ -495,6 +496,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // first via the super block (sector 16) + spare block (sector 17) magics.
     if hpfs::looks_like_hpfs(reader, partition_offset) {
         return "hpfs";
+    }
+    // Tru64 AdvFS: magic 0x11081953 in the fake superblock at block 16, metadata page at block 32.
+    if fs_dec::advfs::looks_like_advfs(reader, partition_offset) {
+        return "advfs";
     }
     // OpenVMS Files-11: a checksummed home block at LBN 1 (`DECFILE11B`).
     if ods::looks_like_ods(reader, partition_offset) {
@@ -2036,6 +2041,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "sysv" => Ok(Box::new(fs_unix::sysv::SysvFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "advfs" => Ok(Box::new(fs_dec::advfs::AdvfsFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
