@@ -2,7 +2,8 @@
 #
 # Real system disks from the AlphaStation 200 and HP 9000/433 MiSTer cores and a Lisa ProFile
 # collection. Each case opens the disk, identifies it and walks a directory whose names are known.
-# The fixtures are catalogued under these IDs; until then the cases report skip-fixture.
+# Fixtures catalogued 2026-12-15 (core corpus and fixtures-large); VMS 8.4 and Tru64 5.1B were left
+# out as they prove nothing VMS 7.3 and Tru64 4.0G don't.
 
 [meta]
 tier = 2
@@ -26,14 +27,6 @@ args = ["ls", "{fixture}", "/VMS$COMMON/SYSEXE"]
 expect_exit = 0
 
 [[case]]
-id = "read.ods.vms84-alpha"
-fixture = "fs.ods2.vms84-alpha.hd"
-[[case.step]]
-args = ["ls", "{fixture}", "/"]
-expect_exit = 0
-stdout_contains = ["INDEXF.SYS", "VMS$COMMON"]
-
-[[case]]
 id = "read.bsd.tru64-40g"
 description = "A Digital UNIX 4.0G disk: Alpha BSD label at byte 64, UFS root and /usr"
 fixture = "part.bsd.tru64-40g.hd"
@@ -48,14 +41,6 @@ stdout_contains = ["vmunix", "sbin"]
 [[case.step]]
 args = ["fsck", "{fixture}@1"]
 expect_exit = 0
-
-[[case]]
-id = "read.bsd.tru64-51b"
-fixture = "part.bsd.tru64-51b.hd"
-[[case.step]]
-args = ["ls", "{fixture}@3", "/"]
-expect_exit = 0
-stdout_contains = ["bin", "sbin"]
 
 [[case]]
 id = "read.apollo.sr104-hp433"
@@ -147,3 +132,12 @@ stdout_contains = ["big.bin", "link_short -> include/stdio.h", "sparse"]
 args = ["ls", "{fixture}@1", "/small"]
 expect_exit = 0
 stdout_contains = ["big3.bin", "etc"]
+
+[[case]]
+id = "read.profile.macworks-xl"
+description = "MacWorks XL: an MFS volume behind the Lisa 5:1 interleave"
+fixture = "fs.mfs.lisa-macworks-xl-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["Clipboard File"]
