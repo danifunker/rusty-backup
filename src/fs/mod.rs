@@ -33,7 +33,10 @@ use fs_unix::ext;
 pub mod hfs_boot;
 pub mod hfs_clone;
 pub mod hfs_rebuild;
+pub mod profile_volume;
 use fs_8bit::lif;
+use fs_apollo::domain;
+use fs_dec::ods;
 use fs_hpfs::hpfs;
 use fs_mac::hfsplus;
 use fs_mac::hfsplus_wrapper_clone;
@@ -420,6 +423,10 @@ fn fs_display_name(detected: &str) -> &'static str {
         "jfs1" => "AIX JFS",
         "sun2tape" => "Sun QIC tape",
         "hpfs" => "HPFS",
+        "ods" => "Files-11 ODS",
+        "sysv" => "System V / Xenix",
+        "advfs" => "AdvFS",
+        "profile" => "Lisa ProFile",
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "mfs" => "MFS",
@@ -489,6 +496,18 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // first via the super block (sector 16) + spare block (sector 17) magics.
     if hpfs::looks_like_hpfs(reader, partition_offset) {
         return "hpfs";
+    }
+    // Tru64 AdvFS: magic 0x11081953 in the fake superblock at block 16, metadata page at block 32.
+    if fs_dec::advfs::looks_like_advfs(reader, partition_offset) {
+        return "advfs";
+    }
+    // OpenVMS Files-11: a checksummed home block at LBN 1 (`DECFILE11B`).
+    if ods::looks_like_ods(reader, partition_offset) {
+        return "ods";
+    }
+    // System V / Xenix: a superblock at byte 512 whose magic sits at 504 or 496.
+    if fs_unix::sysv::looks_like_sysv(reader, partition_offset) {
+        return "sysv";
     }
     // Oric Jasmin: exact 178432/356864-byte flat 256-byte-sector image with the
     // free-map format markers at block 340. Very specific, so probe early.
@@ -1502,6 +1521,7 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
             // Container-identified, so content probing cannot name them and
             // the write path called both "unknown" (R-034).
             "lisafs" => "Apple Lisa File System",
+            crate::partition::APOLLO_LV_TYPE => "Domain/OS",
             "Alto BFS" => "Alto BFS",
             "Be_BFS" => "BFS (BeOS)",
             "human68k" => "Human68k",
@@ -2013,6 +2033,18 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "exfat" => Ok(Box::new(exfat::ExfatFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ods" => Ok(Box::new(ods::OdsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "sysv" => Ok(Box::new(fs_unix::sysv::SysvFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "advfs" => Ok(Box::new(fs_dec::advfs::AdvfsFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3238,10 +3270,16 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
         "7C3457EF-0000-11AA-AA11-00306543ECAC" => Ok(Box::new(
             apfs::ApfsFilesystem::open_with_passphrase(reader, partition_offset, passphrase)?,
         )),
-        // Apple Lisa File System: the tag-bearing DiskCopy 4.2 / DART container
-        // is opened as a whole (the driver parses the header + 12-byte sector
-        // tags itself), so `partition_offset` is ignored. Read-only.
+        // Lisa File System: the DiskCopy 4.2 / DART / raw ProFile container opens whole (the
+        // driver reads the tags itself), so `partition_offset` is ignored. Read-only.
         "lisafs" => Ok(Box::new(lisa::LisaFilesystem::open(reader)?)),
+        // A raw ProFile image holding Xenix, UniPlus or MacWorks: opened whole, volume found inside.
+        "profile" => profile_volume::open(reader),
+        // Apollo Domain/OS logical volume, from the PV label's LV list. Read-only.
+        crate::partition::APOLLO_LV_TYPE => Ok(Box::new(domain::DomainFilesystem::open(
+            reader,
+            partition_offset,
+        )?)),
         // An unrecognized partition *type* is not a reason to refuse. On GPT the
         // type GUID says what a partition is **for**, not what is inside it: the
         // EFI System Partition is plain FAT32, "Microsoft Basic Data" is
@@ -3578,6 +3616,10 @@ pub fn is_browsable_type_string(type_str: Option<&str>) -> bool {
             | "Amiga-NDOS"
             // Apple Lisa File System (tag-bearing DiskCopy 4.2 / DART container).
             | "lisafs"
+            // Apollo Domain/OS logical volume.
+            | crate::partition::APOLLO_LV_TYPE
+            // Raw Lisa ProFile image with Xenix, UniPlus or MacWorks inside.
+            | "profile"
     )
 }
 
@@ -3631,6 +3673,10 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             | "BFS"
             | "BeOS OFS"
             | "HPFS"
+            // OpenVMS Files-11 ODS-2 / ODS-5, a whole disk with no partition table.
+            | "ODS"
+            // A bare System V / Xenix volume.
+            | "SysV"
             // Minix (raw floppy / hard-disk superfloppy); auto-detected at
             // byte 1024 by both detect_superfloppy and detect_filesystem_type.
             | "minix"
@@ -3648,6 +3694,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             | "Alto BFS"
             | "Pilot/Cedar"
             | "lisafs"
+            | "profile"
             // 8-bit / retro floppy filesystems the engine auto-detects at
             // byte 0. These were previously omitted, so the inspect grid and
             // Commander silently refused to browse them.
@@ -4493,8 +4540,11 @@ mod tests {
             "human68k",
             "Amiga-NDOS",
             "Alto BFS",
+            "ODS",
             "Pilot/Cedar",
             "lisafs",
+            "profile",
+            "SysV",
             "Acorn DFS",
             "Atari DOS",
             "CBM DOS",
@@ -4531,6 +4581,7 @@ mod tests {
         // Bare volumes: no partition table, identified by name alone.
         for name in [
             "HPFS",
+            "ODS",
             "BFS",
             "BeOS OFS",
             "SGI EFS v1",

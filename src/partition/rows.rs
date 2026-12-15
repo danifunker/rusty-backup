@@ -151,6 +151,56 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
 /// Slot index given to the LIF boot-area row, past any real BSD slot letter.
 pub const BSD_LIF_ROW_INDEX: usize = 26;
 
+/// Row index of the area after the last Domain/OS logical volume (LVs use 0..9).
+pub const APOLLO_RESERVED_ROW_INDEX: usize = 10;
+
+/// One row per Domain/OS logical volume (the type string routes it to the Domain/OS reader),
+/// then the badspot / diagnostic area so a whole-disk copy keeps it.
+pub(super) fn apollo_partitions(label: &ApolloDiskLabel) -> Vec<PartitionInfo> {
+    label
+        .volumes
+        .iter()
+        .map(|lv| {
+            let start = label.start_byte(lv);
+            let name = if lv.name.is_empty() {
+                format!("Domain/OS LV {}", lv.index)
+            } else {
+                format!("Domain/OS LV {} ({})", lv.index, lv.name)
+            };
+            PartitionInfo {
+                index: lv.index,
+                type_name: name,
+                partition_type_byte: 0,
+                start_lba: start / 512,
+                start_byte: Some(start),
+                size_bytes: label.size_bytes(lv),
+                bootable: lv.index == 0,
+                is_logical: false,
+                is_extended_container: false,
+                partition_type_string: Some(APOLLO_LV_TYPE.to_string()),
+                hfs_block_size: None,
+                rdb_part_block: None,
+                drv_name: None,
+            }
+        })
+        .chain(label.reserved_tail().map(|(start, size)| PartitionInfo {
+            index: APOLLO_RESERVED_ROW_INDEX,
+            type_name: "Domain/OS badspot / diagnostic area".to_string(),
+            partition_type_byte: 0,
+            start_lba: start / 512,
+            start_byte: Some(start),
+            size_bytes: size,
+            bootable: false,
+            is_logical: false,
+            is_extended_container: false,
+            partition_type_string: Some("apollo-reserved".to_string()),
+            hfs_block_size: None,
+            rdb_part_block: None,
+            drv_name: None,
+        }))
+        .collect()
+}
+
 /// BSD label slots, then the LIF boot volume ahead of them when the disk has one.
 pub(super) fn bsd_partitions(label: &BsdDiskLabel) -> Vec<PartitionInfo> {
     let row = |index: usize, type_name: String, start: u64, size: u64, ts: Option<String>| {
@@ -174,7 +224,7 @@ pub(super) fn bsd_partitions(label: &BsdDiskLabel) -> Vec<PartitionInfo> {
         .browsable_partitions()
         .map(|(i, p)| {
             // Type byte 0: the UFS superblock is found by content, so swap simply won't open.
-            let name = format!("BSD {} ({})", p.letter, p.fstype_name());
+            let name = format!("BSD {} ({})", p.letter, label.slot_fstype_name(p));
             row(i, name, label.start_byte(p), label.size_bytes(p), None)
         })
         .collect();

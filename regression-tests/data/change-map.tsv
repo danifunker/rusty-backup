@@ -211,6 +211,8 @@ crates/fs-apple2/*	case:prodos,apple-dos,ucsd,woz test:fs_e2e_suite
 crates/fs-cpm/*	case:cpm test:fs_e2e_suite
 crates/fs-adfs/*	case:adfs
 crates/fs-hpfs/*	case:hpfs
+crates/fs-dec/*	case:ods
+crates/fs-apollo/*	case:apollo,domain
 crates/fs-mac-unicode/*	case:hfsplus,hfs
 crates/fs-qnx/*	case:qnx4,qnx6
 crates/qnx2fs/*	case:qnx2 emu:qnx2

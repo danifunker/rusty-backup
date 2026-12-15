@@ -59,8 +59,9 @@ disc proves the same code path as a 700 MB one.
 | 1 | **UDF disc, small** | `.iso` | Only local candidate is `USBODE-backup/DVDs/FANTASIA_RESTORED.ISO` at **4.3 GB** — verified `Filesystems: udf`, but 17x over the whole corpus budget. Need a small UDF disc, or accept a one-off oversized fixture kept outside the corpus. |
 | 2 | **High Sierra CD** | `.iso` or `.bin`/`.cue` | Pre-ISO 9660, roughly 1986-1988 pressings. Nothing in USBODE or winworld matched — every ISO probed came back `iso9660`. Grolier / Compton encyclopaedias, early Mac CD-ROM titles. |
 | 3 | **Solaris / SunOS install CD** | `.iso` | Closes optical UFS **and** likely the Sun disk label row at once. |
-| 4 | **OpenVMS install CD** (VAX or Alpha) | `.iso` | Only realistic source of ODS-2 / Files-11. |
+| 4 | **OpenVMS install CD** (VAX or Alpha) | `.iso` | ODS-2 on **hard disk** is covered since 2026-12-14 (OpenVMS 7.3 / 8.4 Alpha system disks); a CD would still exercise the optical ODS-2 path. |
 | 5 | **Sinclair QL QXL.WIN** | the `QXL.WIN` file itself | We have a `.mdv` microdrive but not the hard-disk container. |
+| 6 | **Domain/OS object larger than ~4 MB on a 4 KB-block volume** | a Domain/OS disk image (`.img`) holding one big file of known content (a `.tar` or `.Z` that checks itself) | `fs-apollo` reads an object's pages through 64 direct pointers, then a single-indirect map (1,024 pages), then a double-indirect one. Direct and single-indirect are checked on `part.apollo.sr104-hp433.hd` (`doc.tar.Z`, 1.37 MB, decompresses to a complete tar), but its largest file is 2.6 MB, so the double-indirect path past 64 + 1,024 pages (4.25 MB) has only a synthetic test. Constructible: on the HP 9000/433 MiSTer core, write a >5 MB file under Domain/OS (e.g. `tar cf` of `/usr` into one file) and pull the disk image off; or any real Domain/OS disk that already has one. |
 
 ### Not a fixture gap — blocked on code (R-012)
 

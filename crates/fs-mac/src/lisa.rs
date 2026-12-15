@@ -1,48 +1,66 @@
-//! Apple Lisa File System — read-only browse + extract.
+//! Apple Lisa File System — read-only browse + extract, on floppies and ProFile hard disks.
 //!
-//! Lisa 3.5" floppies (Sony 400K / 800K GCR, 512-byte sectors) are distributed
-//! as DiskCopy 4.2 images that *retain* the 12-byte-per-sector **tag** region.
-//! Those tags are the key to the volume: each sector's tag carries the **file
-//! ID** it belongs to and the file-**relative block** index, so a file is
-//! reconstructed by gathering every sector with a given file ID and ordering
-//! them by relative block — no dependence on the (three different, version-
-//! specific) catalog structures. This mirrors Ray Arachelian's `lisafsh-tool`,
-//! the reference implementation.
+//! Every Lisa disk block carries a **tag** beside its 512 data bytes: 12 bytes on a
+//! Sony / Twiggy floppy, 20 on a ProFile or Widget hard disk. The tag holds the
+//! **file ID** the block belongs to and its file-**relative block** index, so a file
+//! is rebuilt by gathering every block with a given file ID and ordering them by
+//! relative block, independent of the three version-specific catalog formats. This
+//! mirrors Ray Arachelian's `lisafsh-tool`, the reference implementation.
 //!
-//! Friendly file names come from the flat catalog (file ID `0x0004`): 54-byte
-//! entries, a Pascal-string name at offset 0 and the file ID as a big-endian
-//! `u16` at offset 36. This works for the flat-table (`0x0e`) and flat-hash
-//! (`0x0f`) filesystem versions; the hierarchical B-tree version (`0x11`) keeps
-//! its catalog elsewhere, so those volumes fall back to `file-XXXX` names while
-//! extraction still works for every file.
+//! Tag layouts (big-endian):
+//! - floppy (12 bytes): file ID at 4, relative block at 6 (low 11 bits);
+//! - ProFile (20 bytes): file ID at 4, absolute page at 8 (24 bits), relative page at 12.
 //!
-//! ## Limitations (shared with the reference tool)
-//! - **Read-only.** Writing would require maintaining tags plus one of three
-//!   catalog formats; out of scope.
-//! - **Sector-granular sizes.** The exact end-of-file (the "extents" tail of up
-//!   to 511 bytes) isn't tracked, so extracted files are padded to a whole
-//!   sector.
-//! - **Tags required.** DiskCopy versions after 4.2 strip tags; such an image
-//!   can't be browsed (detection fails cleanly).
+//! **Names.** Each user file `X` has a header ("s-file") block tagged with the file ID
+//! `-X` (`0x10000 - X`); it starts with the file's name as a Pascal string, with the
+//! creation / access / modification dates at 0x2E / 0x32 / 0x36 (seconds since 1901).
+//! That works on every volume version, including the hierarchical B-tree catalog
+//! (`0x11`) that Lisa Office System 3.x writes. Older flat-catalog volumes (`0x0e`,
+//! `0x0f`) fall back to the 54-byte catalog entries of file ID `0x0004`. Lisa names may
+//! contain `/` (the Workshop's `tmp/x.text` convention); those are shown as folders.
+//!
+//! **Containers.** DiskCopy 4.2 with 12- or 20-byte tags (LisaEm writes ProFiles that
+//! way), and raw ProFile dumps: a flat run of 532-byte blocks, either tag-first (a
+//! parallel-port read, Cameo/Aphid, the Selector) or data-first (BLU, Widget).
+//! Blocks are read on demand, so a 50 MB ProFile never sits in RAM.
+//!
+//! ## Limitations
+//! - **Read-only.** Writing would mean maintaining tags plus one of three catalogs.
+//! - **Block-granular sizes.** The logical end-of-file isn't decoded, so extracted
+//!   files are padded to a whole block.
+//! - **Tags required.** DiskCopy versions after 4.2 strip tags; such an image can't be
+//!   browsed (detection fails cleanly).
 
 #[cfg(feature = "rust173-polyfill")]
 use disk_core::rust173::IntIsMultipleOf as _;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 use dsk_apple::dc42;
 
 const SECTOR_SIZE: usize = 512;
-const TAG_SIZE: usize = 12;
-/// Normal files carry a 0xF0-byte metadata "label" on their first sector; it is
-/// stripped from the reconstructed data fork (matching `lisafsh-tool`).
+/// Tag bytes per block on a floppy.
+const FLOPPY_TAG: usize = 12;
+/// Tag bytes per block on a ProFile / Widget.
+const PROFILE_TAG: usize = 20;
+/// One raw ProFile block: tag plus data.
+pub const PROFILE_BLOCK: usize = PROFILE_TAG + SECTOR_SIZE;
+/// Flat-catalog volumes carry a 0xF0-byte label on a file's first block; B-tree ones don't.
 const LABEL_LEN: usize = 0xF0;
 /// Catalog (directory) entry stride, in bytes.
 const CATALOG_ENTRY: usize = 54;
 /// Offset of the big-endian file-ID within a 54-byte catalog entry.
 const CATALOG_FILEID_OFF: usize = 36;
+/// Offset of the modification date in a file's header block.
+const HDR_MODIFIED: usize = 0x36;
+/// Seconds from the Lisa epoch (1901-01-01) to the Unix one.
+const LISA_EPOCH_TO_UNIX: u64 = 2_177_452_800;
+/// How far into a raw image detection looks for the MDDF, in blocks.
+const DETECT_SCAN_BLOCKS: usize = 4096;
+/// `FileEntry::location` of directories starts here; files use their index below it.
+const DIR_LOCATION_BASE: u64 = 1 << 32;
 
 // Reserved / special file IDs (see `lisafsh-tool`).
 const FID_FREE: u16 = 0x0000;
@@ -59,27 +77,82 @@ fn be16(b: &[u8], o: usize) -> u16 {
     ((b[o] as u16) << 8) | (b[o + 1] as u16)
 }
 
+fn be32(b: &[u8], o: usize) -> u32 {
+    ((be16(b, o) as u32) << 16) | be16(b, o + 2) as u32
+}
+
+/// Where a Lisa image keeps its blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LisaContainer {
+    /// DiskCopy 4.2: all data, then all tags.
+    Dc42,
+    /// Raw ProFile dump, each 532-byte block tag-first.
+    ProfileTagFirst,
+    /// Raw ProFile dump, each 532-byte block data-first.
+    ProfileDataFirst,
+    /// In-memory `(data, tags)` pair.
+    Parts,
+}
+
+impl LisaContainer {
+    /// Short human name for diagnostics and the inspect view.
+    pub fn name(self) -> &'static str {
+        match self {
+            LisaContainer::Dc42 => "DiskCopy 4.2",
+            LisaContainer::ProfileTagFirst => "raw ProFile image (tag-first)",
+            LisaContainer::ProfileDataFirst => "raw ProFile image (data-first)",
+            LisaContainer::Parts => "in-memory",
+        }
+    }
+}
+
+/// Where block `n`'s data lives: `data_base + n * data_stride`.
+#[derive(Debug, Clone, Copy)]
+struct Geometry {
+    container: LisaContainer,
+    numblocks: usize,
+    data_base: u64,
+    data_stride: u64,
+    tag_size: usize,
+}
+
+impl Geometry {
+    fn data_offset(&self, n: usize) -> u64 {
+        self.data_base + n as u64 * self.data_stride
+    }
+}
+
 /// One reconstructed Lisa file (or system pseudo-file), keyed by file ID.
 struct LisaEntry {
     fileid: u16,
+    /// Folder part of the name (`tmp` for `tmp/x.text`), empty for the root.
+    dir: String,
+    /// Leaf name shown in the listing.
     name: String,
-    /// Sector indices in file-relative-block order.
+    /// Block indices in file-relative-block order.
     sectors: Vec<usize>,
-    /// Strip the 0xF0 metadata label from the first sector (normal files only).
+    /// Strip the 0xF0 metadata label from the first block (flat-catalog normal files).
     strip_label: bool,
-    /// Reconstructed length in bytes (sector-granular).
+    /// Reconstructed length in bytes (block-granular).
     size: u64,
+    modified_unix: Option<u64>,
 }
 
-/// A read-only view over an Apple Lisa File System floppy image.
+/// Anything the reader can stream blocks from.
+pub trait LisaSource: Read + Seek + Send {}
+impl<T: Read + Seek + Send> LisaSource for T {}
+
+/// A read-only view over an Apple Lisa File System volume.
 pub struct LisaFilesystem {
-    numblocks: usize,
-    data: Vec<u8>,
+    reader: Box<dyn LisaSource>,
+    geo: Geometry,
     tags: Vec<u8>,
     volume_name: String,
     fs_version_name: &'static str,
     /// Indexed by `FileEntry::location`.
     entries: Vec<LisaEntry>,
+    /// Every folder path (`""` is the root), in sorted order.
+    dirs: BTreeSet<String>,
     free_blocks: usize,
 }
 
@@ -97,8 +170,7 @@ fn is_valid_fsversion(v: u16) -> bool {
     matches!(v, 0x0e | 0x0f | 0x11)
 }
 
-/// Friendly name for a reserved file ID; `None` for ordinary files (which get
-/// their name from the catalog, falling back to `file-XXXX`).
+/// Friendly name for a reserved file ID; `None` for ordinary files.
 fn reserved_name(fileid: u16) -> Option<&'static str> {
     match fileid {
         FID_FREE => Some("freeblocks-0000"),
@@ -113,152 +185,301 @@ fn reserved_name(fileid: u16) -> Option<&'static str> {
     }
 }
 
-/// A "normal" user file — the catalog names it and its first sector holds a
-/// 0xF0-byte metadata label. Reserved IDs (`<= 0x0004`, the erased marker, and
-/// everything `> 0x7fff`) are system scaffolding.
+/// A user file: named by the catalog / its header block, not system scaffolding.
 fn is_normal_file(fileid: u16) -> bool {
     fileid > FID_DIRECTORY && fileid < FID_ERASED
 }
 
+/// Read the tag of block `n` from a tag table of `tag_size`-byte entries.
+fn tag_fileid(tags: &[u8], tag_size: usize, n: usize) -> u16 {
+    be16(tags, n * tag_size + 4)
+}
+
+fn tag_relblock(tags: &[u8], tag_size: usize, n: usize) -> u16 {
+    if tag_size == FLOPPY_TAG {
+        be16(tags, n * tag_size + 6) & 0x7ff
+    } else {
+        be16(tags, n * tag_size + 12)
+    }
+}
+
+/// Size of the stream, leaving the position at 0.
+fn stream_len<R: Read + Seek>(reader: &mut R) -> std::io::Result<u64> {
+    let end = reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+    Ok(end)
+}
+
+/// Find the geometry of a DiskCopy 4.2 Lisa image (12- or 20-byte tags).
+fn probe_dc42<R: Read + Seek>(reader: &mut R, len: u64) -> Option<Geometry> {
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    let header = dc42::parse_dc42_header(reader)?;
+    let data_size = header.data_size as usize;
+    if data_size == 0 || !data_size.is_multiple_of(SECTOR_SIZE) {
+        return None;
+    }
+    let numblocks = data_size / SECTOR_SIZE;
+    let tag_size = header.tag_size as usize / numblocks;
+    if !matches!(tag_size, FLOPPY_TAG | PROFILE_TAG)
+        || header.tag_size as usize != numblocks * tag_size
+    {
+        return None;
+    }
+    if dc42::DC42_HEADER_SIZE + header.data_size + header.tag_size > len {
+        return None;
+    }
+    Some(Geometry {
+        container: LisaContainer::Dc42,
+        numblocks,
+        data_base: dc42::DC42_HEADER_SIZE,
+        data_stride: SECTOR_SIZE as u64,
+        tag_size,
+    })
+}
+
+/// Load the whole tag table of a geometry.
+fn read_tags<R: Read + Seek>(reader: &mut R, geo: &Geometry) -> std::io::Result<Vec<u8>> {
+    let mut tags = vec![0u8; geo.numblocks * geo.tag_size];
+    match geo.container {
+        LisaContainer::Dc42 => {
+            let off = geo.data_base + (geo.numblocks * SECTOR_SIZE) as u64;
+            reader.seek(SeekFrom::Start(off))?;
+            reader.read_exact(&mut tags)?;
+        }
+        LisaContainer::ProfileTagFirst | LisaContainer::ProfileDataFirst => {
+            let tag_in_block = if geo.container == LisaContainer::ProfileTagFirst {
+                0
+            } else {
+                SECTOR_SIZE
+            };
+            reader.seek(SeekFrom::Start(0))?;
+            // Whole blocks in 1 MiB batches: one seek per batch, not per tag.
+            let batch_blocks = 2048usize;
+            let mut buf = vec![0u8; batch_blocks * PROFILE_BLOCK];
+            let mut n = 0usize;
+            while n < geo.numblocks {
+                let count = batch_blocks.min(geo.numblocks - n);
+                let chunk = &mut buf[..count * PROFILE_BLOCK];
+                reader.read_exact(chunk)?;
+                for i in 0..count {
+                    let src = i * PROFILE_BLOCK + tag_in_block;
+                    let dst = (n + i) * PROFILE_TAG;
+                    tags[dst..dst + PROFILE_TAG].copy_from_slice(&chunk[src..src + PROFILE_TAG]);
+                }
+                n += count;
+            }
+        }
+        LisaContainer::Parts => {}
+    }
+    Ok(tags)
+}
+
+/// Whether some block among the first [`DETECT_SCAN_BLOCKS`] is an MDDF with a known version.
+fn raw_profile_has_mddf<R: Read + Seek>(reader: &mut R, numblocks: usize, tag_first: bool) -> bool {
+    let scan = numblocks.min(DETECT_SCAN_BLOCKS);
+    if reader.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let mut block = [0u8; PROFILE_BLOCK];
+    for _ in 0..scan {
+        if reader.read_exact(&mut block).is_err() {
+            return false;
+        }
+        let (tag, data) = if tag_first {
+            (&block[..PROFILE_TAG], &block[PROFILE_TAG..])
+        } else {
+            (&block[SECTOR_SIZE..], &block[..SECTOR_SIZE])
+        };
+        if be16(tag, 4) == FID_MDDF && is_valid_fsversion(be16(data, 0)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Find the geometry of a raw ProFile dump holding a Lisa File System.
+fn probe_raw_profile<R: Read + Seek>(reader: &mut R, len: u64) -> Option<Geometry> {
+    if len == 0 || len % PROFILE_BLOCK as u64 != 0 {
+        return None;
+    }
+    let numblocks = (len / PROFILE_BLOCK as u64) as usize;
+    // A ProFile has at least 9728 blocks; leave room for smaller hand-made volumes.
+    if numblocks < 64 {
+        return None;
+    }
+    for tag_first in [true, false] {
+        if raw_profile_has_mddf(reader, numblocks, tag_first) {
+            let (container, data_base) = if tag_first {
+                (LisaContainer::ProfileTagFirst, PROFILE_TAG as u64)
+            } else {
+                (LisaContainer::ProfileDataFirst, 0)
+            };
+            return Some(Geometry {
+                container,
+                numblocks,
+                data_base,
+                data_stride: PROFILE_BLOCK as u64,
+                tag_size: PROFILE_TAG,
+            });
+        }
+    }
+    None
+}
+
+/// Whether a DiskCopy image's tags name an MDDF block whose version word is a known one;
+/// that separates a Lisa disk from a tagged Mac GCR one.
+fn dc42_has_mddf<R: Read + Seek>(reader: &mut R, geo: &Geometry, tags: &[u8]) -> bool {
+    for n in 0..geo.numblocks {
+        if tag_fileid(tags, geo.tag_size, n) == FID_MDDF {
+            let mut v = [0u8; 2];
+            if reader.seek(SeekFrom::Start(geo.data_offset(n))).is_ok()
+                && reader.read_exact(&mut v).is_ok()
+                && is_valid_fsversion(be16(&v, 0))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Locate a Lisa volume in a DiskCopy 4.2 or raw ProFile container and load its tags.
+fn probe<R: Read + Seek>(reader: &mut R) -> Option<(Geometry, Vec<u8>)> {
+    let len = stream_len(reader).ok()?;
+    if let Some(geo) = probe_dc42(reader, len) {
+        let tags = read_tags(reader, &geo).ok()?;
+        return dc42_has_mddf(reader, &geo, &tags).then_some((geo, tags));
+    }
+    let geo = probe_raw_profile(reader, len)?;
+    let tags = read_tags(reader, &geo).ok()?;
+    Some((geo, tags))
+}
+
 impl LisaFilesystem {
-    /// Open a Lisa File System image. `reader` must cover the **whole**
-    /// DiskCopy 4.2 file (header + data + tags) — not the unwrapped data region,
-    /// which would have discarded the tags this filesystem depends on.
-    pub fn open<R: Read + Seek>(mut reader: R) -> Result<Self, FilesystemError> {
-        reader
-            .seek(SeekFrom::Start(0))
-            .map_err(FilesystemError::Io)?;
-        let header = dc42::parse_dc42_header(&mut reader)
-            .ok_or_else(|| FilesystemError::Parse("not a DiskCopy 4.2 image".into()))?;
-
-        let data_size = header.data_size as usize;
-        if data_size == 0 || !data_size.is_multiple_of(SECTOR_SIZE) {
-            return Err(FilesystemError::Parse(format!(
-                "unexpected data size {data_size}"
-            )));
-        }
-        let numblocks = data_size / SECTOR_SIZE;
-        if header.tag_size as usize != numblocks * TAG_SIZE {
-            return Err(FilesystemError::Parse(
-                "image has no Lisa tags (post-4.2 DiskCopy strips them) - cannot browse".into(),
-            ));
-        }
-
-        // The sizes come from the header: the file must hold them before we allocate (MAC-015).
-        let here = reader.stream_position().map_err(FilesystemError::Io)?;
-        let end = reader.seek(SeekFrom::End(0)).map_err(FilesystemError::Io)?;
-        reader
-            .seek(SeekFrom::Start(here))
-            .map_err(FilesystemError::Io)?;
-        if (data_size as u64).saturating_add(header.tag_size as u64) > end.saturating_sub(here) {
-            return Err(FilesystemError::Parse(
-                "DiskCopy header sizes run past the file".into(),
-            ));
-        }
-        let mut data = vec![0u8; data_size];
-        reader.read_exact(&mut data).map_err(FilesystemError::Io)?;
-        let mut tags = vec![0u8; numblocks * TAG_SIZE];
-        reader.read_exact(&mut tags).map_err(FilesystemError::Io)?;
-
-        Self::from_parts(data, tags)
+    /// Open a Lisa File System image: DiskCopy 4.2 with tags, or a raw ProFile dump.
+    /// `reader` must cover the **whole** file, never an unwrapped data region.
+    pub fn open<R: Read + Seek + Send + 'static>(mut reader: R) -> Result<Self, FilesystemError> {
+        let (geo, tags) = probe(&mut reader).ok_or_else(|| {
+            FilesystemError::Parse(
+                "not a Lisa disk: needs a DiskCopy 4.2 image with tags or a raw 532-byte-block ProFile image"
+                    .into(),
+            )
+        })?;
+        Self::with_geometry(Box::new(reader), geo, tags)
     }
 
-    /// Construct directly from a de-containerized `(data, tags)` pair — the
-    /// media-agnostic seam any producer can target: DiskCopy 4.2 today (via
-    /// [`open`](LisaFilesystem::open)), a DART decompressor or a Twiggy
-    /// de-interleaver later. `data` must be `numblocks * 512` bytes and `tags`
-    /// exactly `numblocks * 12`.
-    pub fn from_parts(data: Vec<u8>, tags: Vec<u8>) -> Result<Self, FilesystemError> {
-        if data.is_empty() || !data.len().is_multiple_of(SECTOR_SIZE) {
-            return Err(FilesystemError::Parse(format!(
-                "unexpected data length {}",
-                data.len()
-            )));
-        }
-        let numblocks = data.len() / SECTOR_SIZE;
-        if tags.len() != numblocks * TAG_SIZE {
-            return Err(FilesystemError::Parse(format!(
-                "tag length {} != numblocks {} * {}",
-                tags.len(),
-                numblocks,
-                TAG_SIZE
-            )));
-        }
-
+    fn with_geometry(
+        reader: Box<dyn LisaSource>,
+        geo: Geometry,
+        tags: Vec<u8>,
+    ) -> Result<Self, FilesystemError> {
         let mut fs = LisaFilesystem {
-            numblocks,
-            data,
+            reader,
+            geo,
             tags,
             volume_name: String::new(),
             fs_version_name: "Lisa FS",
             entries: Vec::new(),
+            dirs: BTreeSet::new(),
             free_blocks: 0,
         };
         fs.build()?;
         Ok(fs)
     }
 
-    fn tag_fileid(&self, sector: usize) -> u16 {
-        be16(&self.tags, sector * TAG_SIZE + 4)
+    /// Which container the volume was found in.
+    pub fn container(&self) -> LisaContainer {
+        self.geo.container
     }
 
-    /// File-relative block index (masked to 11 bits, as `lisafsh-tool` does).
-    fn tag_relblock(&self, sector: usize) -> u16 {
-        be16(&self.tags, sector * TAG_SIZE + 6) & 0x7ff
-    }
-
-    fn sector_bytes(&self, sector: usize) -> &[u8] {
-        &self.data[sector * SECTOR_SIZE..(sector + 1) * SECTOR_SIZE]
+    fn read_block(&mut self, n: usize, buf: &mut [u8; SECTOR_SIZE]) -> Result<(), FilesystemError> {
+        self.reader
+            .seek(SeekFrom::Start(self.geo.data_offset(n)))
+            .map_err(FilesystemError::Io)?;
+        self.reader.read_exact(buf).map_err(FilesystemError::Io)
     }
 
     fn build(&mut self) -> Result<(), FilesystemError> {
-        // Group sectors by file ID, ordered by file-relative block.
+        let ts = self.geo.tag_size;
+        // Group blocks by file ID, ordered by file-relative block.
         let mut by_file: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         let mut free_blocks = 0usize;
-        for n in 0..self.numblocks {
-            let fid = self.tag_fileid(n);
+        for n in 0..self.geo.numblocks {
+            let fid = tag_fileid(&self.tags, ts, n);
             if fid == FID_FREE {
                 free_blocks += 1;
             }
             by_file.entry(fid).or_default().push(n);
         }
+        let tags = &self.tags;
         for secs in by_file.values_mut() {
-            secs.sort_by_key(|&n| self.tag_relblock(n));
+            secs.sort_by_key(|&n| tag_relblock(tags, ts, n));
         }
         self.free_blocks = free_blocks;
 
         // MDDF: volume name + filesystem version.
-        if let Some(secs) = by_file.get(&FID_MDDF) {
-            if let Some(&n) = secs.first() {
-                let (ver, vol) = {
-                    let s = self.sector_bytes(n);
-                    (fsversion_name(be16(s, 0)), read_mddf_volume_name(s))
-                };
-                self.fs_version_name = ver;
-                self.volume_name = vol;
-            }
+        let mut fsversion = 0u16;
+        if let Some(&n) = by_file.get(&FID_MDDF).and_then(|s| s.first()) {
+            let mut s = [0u8; SECTOR_SIZE];
+            self.read_block(n, &mut s)?;
+            fsversion = be16(&s, 0);
+            self.fs_version_name = fsversion_name(fsversion);
+            self.volume_name = read_mddf_volume_name(&s);
         }
 
-        // Catalog names (flat table / hash only; B-tree has no 0x0004 blocks).
         let real_files: BTreeSet<u16> = by_file
             .keys()
             .copied()
             .filter(|&f| is_normal_file(f))
             .collect();
-        let names = self.read_catalog_names(by_file.get(&FID_DIRECTORY), &real_files);
+        let mut headers: BTreeMap<u16, (String, Option<u64>)> = BTreeMap::new();
+        for &fid in &real_files {
+            if let Some(&n) = by_file.get(&fid.wrapping_neg()).and_then(|s| s.first()) {
+                let mut s = [0u8; SECTOR_SIZE];
+                self.read_block(n, &mut s)?;
+                if let Some(h) = read_file_header(&s) {
+                    headers.insert(fid, h);
+                }
+            }
+        }
+        let catalog = if headers.len() < real_files.len() {
+            let dir = by_file.get(&FID_DIRECTORY).cloned();
+            self.read_catalog_names(dir.as_ref(), &real_files)?
+        } else {
+            BTreeMap::new()
+        };
 
-        // Build the browsable entry list: user files plus recognised system
-        // files, skipping free/erased blocks and unnamed high-ID scaffolding.
+        // Browsable list: user files plus recognised system files.
+        let mut taken: BTreeSet<String> = BTreeSet::new();
         for (&fileid, sectors) in &by_file {
             if !should_list(fileid) {
                 continue;
             }
-            let strip_label = is_normal_file(fileid);
-            let name = names
-                .get(&fileid)
-                .cloned()
-                .or_else(|| reserved_name(fileid).map(String::from))
-                .unwrap_or_else(|| format!("file-{fileid:04x}"));
+            let (full, modified_unix) = match headers.get(&fileid) {
+                Some((n, m)) => (n.clone(), *m),
+                None => (
+                    catalog
+                        .get(&fileid)
+                        .cloned()
+                        .or_else(|| reserved_name(fileid).map(String::from))
+                        .unwrap_or_else(|| format!("file-{fileid:04x}")),
+                    None,
+                ),
+            };
+            let (dir, mut name) = split_lisa_name(&full);
+            if taken.contains(&format!("{dir}/{name}")) || self.dirs_hint(&dir, &name, &headers) {
+                name = format!("{name} [{fileid:04x}]");
+            }
+            taken.insert(format!("{dir}/{name}"));
+            let mut d = dir.clone();
+            while !d.is_empty() {
+                self.dirs.insert(d.clone());
+                d = match d.rfind('/') {
+                    Some(i) => d[..i].to_string(),
+                    None => String::new(),
+                };
+            }
+            let strip_label = is_normal_file(fileid) && fsversion != 0x11;
             let raw = sectors.len() * SECTOR_SIZE;
             let size = if strip_label {
                 raw.saturating_sub(LABEL_LEN)
@@ -267,35 +488,50 @@ impl LisaFilesystem {
             } as u64;
             self.entries.push(LisaEntry {
                 fileid,
+                dir,
                 name,
                 sectors: sectors.clone(),
                 strip_label,
                 size,
+                modified_unix,
             });
         }
-        // Stable, predictable order: by file ID.
-        self.entries.sort_by_key(|e| e.fileid);
+        self.dirs.insert(String::new());
         Ok(())
     }
 
-    /// Parse the flat catalog into a file-ID → name map. Scans 54-byte entries
-    /// (Pascal name at offset 0, file ID at offset 36), accepting only entries
-    /// whose file ID is a real file present in the tags.
-    fn read_catalog_names(
+    /// A file whose leaf name is also some other file's folder (`a` and `a/b`) gets a suffix.
+    fn dirs_hint(
         &self,
+        dir: &str,
+        name: &str,
+        headers: &BTreeMap<u16, (String, Option<u64>)>,
+    ) -> bool {
+        let as_dir = if dir.is_empty() {
+            format!("{name}/")
+        } else {
+            format!("{dir}/{name}/")
+        };
+        headers.values().any(|(n, _)| n.starts_with(&as_dir))
+    }
+
+    /// Parse the flat catalog into a file-ID → name map (54-byte entries).
+    fn read_catalog_names(
+        &mut self,
         dir_sectors: Option<&Vec<usize>>,
         real_files: &BTreeSet<u16>,
-    ) -> BTreeMap<u16, String> {
+    ) -> Result<BTreeMap<u16, String>, FilesystemError> {
         let mut names = BTreeMap::new();
         let dir_sectors = match dir_sectors {
             Some(s) if !s.is_empty() => s,
-            _ => return names,
+            _ => return Ok(names),
         };
         let mut cat = Vec::with_capacity(dir_sectors.len() * SECTOR_SIZE);
+        let mut s = [0u8; SECTOR_SIZE];
         for &n in dir_sectors {
-            cat.extend_from_slice(self.sector_bytes(n));
+            self.read_block(n, &mut s)?;
+            cat.extend_from_slice(&s);
         }
-
         let mut o = 0usize;
         while o + CATALOG_ENTRY <= cat.len() {
             let len = cat[o] as usize;
@@ -314,34 +550,96 @@ impl LisaFilesystem {
             }
             o += 2;
         }
-        names
+        Ok(names)
     }
 
-    /// Reconstruct a file's bytes by concatenating its sectors in order,
-    /// stripping the metadata label from the first sector for normal files.
-    fn reconstruct(&self, entry: &LisaEntry, max_bytes: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(entry.size as usize);
-        for (i, &sec) in entry.sectors.iter().enumerate() {
-            if out.len() >= max_bytes {
+    /// Stream a file's blocks in order, stripping the first block's label where it has one.
+    fn copy_entry(
+        &mut self,
+        idx: usize,
+        max_bytes: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64, FilesystemError> {
+        let (sectors, strip) = {
+            let e = &self.entries[idx];
+            (e.sectors.clone(), e.strip_label)
+        };
+        let mut written = 0u64;
+        let mut s = [0u8; SECTOR_SIZE];
+        for (i, &sec) in sectors.iter().enumerate() {
+            if written >= max_bytes {
                 break;
             }
-            let s = self.sector_bytes(sec);
-            let start = if i == 0 && entry.strip_label {
-                LABEL_LEN.min(s.len())
-            } else {
-                0
-            };
-            out.extend_from_slice(&s[start..]);
+            self.read_block(sec, &mut s)?;
+            let start = if i == 0 && strip { LABEL_LEN } else { 0 };
+            let take = ((SECTOR_SIZE - start) as u64).min(max_bytes - written) as usize;
+            out.write_all(&s[start..start + take])
+                .map_err(FilesystemError::Io)?;
+            written += take as u64;
         }
-        out.truncate(max_bytes);
-        out
+        Ok(written)
     }
 
-    fn entry_at(&self, location: u64) -> Result<&LisaEntry, FilesystemError> {
-        self.entries
-            .get(location as usize)
-            .ok_or_else(|| FilesystemError::NotFound(format!("entry {location} out of range")))
+    fn file_index(&self, entry: &FileEntry) -> Result<usize, FilesystemError> {
+        if entry.location >= DIR_LOCATION_BASE || entry.location as usize >= self.entries.len() {
+            return Err(FilesystemError::NotFound(format!(
+                "{} is not a file",
+                entry.path
+            )));
+        }
+        Ok(entry.location as usize)
     }
+}
+
+impl LisaFilesystem {
+    /// Construct from a de-containerized `(data, tags)` pair: `data` is `numblocks * 512`
+    /// bytes and `tags` `numblocks * 12` (floppy) or `numblocks * 20` (ProFile).
+    pub fn from_parts(data: Vec<u8>, tags: Vec<u8>) -> Result<Self, FilesystemError> {
+        if data.is_empty() || !data.len().is_multiple_of(SECTOR_SIZE) {
+            return Err(FilesystemError::Parse(format!(
+                "unexpected data length {}",
+                data.len()
+            )));
+        }
+        let numblocks = data.len() / SECTOR_SIZE;
+        let tag_size = tags.len() / numblocks;
+        if !matches!(tag_size, FLOPPY_TAG | PROFILE_TAG) || tags.len() != numblocks * tag_size {
+            return Err(FilesystemError::Parse(format!(
+                "tag length {} is not {numblocks} blocks of 12 or 20 bytes",
+                tags.len()
+            )));
+        }
+        let geo = Geometry {
+            container: LisaContainer::Parts,
+            numblocks,
+            data_base: 0,
+            data_stride: SECTOR_SIZE as u64,
+            tag_size,
+        };
+        Self::with_geometry(Box::new(Cursor::new(data)), geo, tags)
+    }
+}
+
+/// Split a Lisa name at its last `/` into (folder, leaf); empty parts collapse.
+fn split_lisa_name(full: &str) -> (String, String) {
+    let parts: Vec<&str> = full.split('/').filter(|p| !p.is_empty()).collect();
+    match parts.split_last() {
+        Some((leaf, dirs)) if !dirs.is_empty() => (dirs.join("/"), leaf.to_string()),
+        Some((leaf, _)) => (String::new(), leaf.to_string()),
+        None => (String::new(), full.replace('/', "_")),
+    }
+}
+
+/// Name and modification time from a file's header ("s-file") block, if it holds a sane name.
+fn read_file_header(s: &[u8]) -> Option<(String, Option<u64>)> {
+    let len = s[0] as usize;
+    if !(1..=63).contains(&len) || !s[1..1 + len].iter().all(|&c| (32..127).contains(&c)) {
+        return None;
+    }
+    let name: String = s[1..1 + len].iter().map(|&c| c as char).collect();
+    let raw = be32(s, HDR_MODIFIED) as u64;
+    let modified = raw.checked_sub(LISA_EPOCH_TO_UNIX).filter(|_| raw != 0);
+    Some((name, modified))
 }
 
 /// Read the MDDF volume name (fixed field at 0x0d..0x20), trimming at the first
@@ -357,9 +655,8 @@ fn read_mddf_volume_name(mddf: &[u8]) -> String {
         .to_string()
 }
 
-/// Whether a file ID should appear in the browse listing: user files plus the
-/// recognised system files, but not free/erased blocks or the high-ID
-/// (`> 0x7fff`) internal scaffolding (except boot / OS-loader).
+/// Whether a file ID appears in the listing: user and recognised system files, not
+/// free / erased blocks or the high-ID scaffolding (except boot / OS loader).
 fn should_list(fileid: u16) -> bool {
     if fileid == FID_FREE || fileid == FID_ERASED {
         return false;
@@ -370,73 +667,78 @@ fn should_list(fileid: u16) -> bool {
     true
 }
 
-/// Detect an Apple Lisa File System image: a DiskCopy 4.2 file whose tag region
-/// is present (12 bytes/sector) and contains a valid MDDF (file ID `0x0001`
-/// with a recognised `fsversion`). Leaves `reader` position undefined.
+/// Detect an Apple Lisa File System image: a DiskCopy 4.2 file with 12- or 20-byte tags,
+/// or a raw 532-byte-block ProFile dump, holding an MDDF with a known version.
 pub fn looks_like_lisa<R: Read + Seek>(reader: &mut R) -> bool {
-    if reader.seek(SeekFrom::Start(0)).is_err() {
-        return false;
-    }
-    let header = match dc42::parse_dc42_header(reader) {
-        Some(h) => h,
-        None => return false,
+    let len = match stream_len(reader) {
+        Ok(l) => l,
+        Err(_) => return false,
     };
-    let data_size = header.data_size as usize;
-    if data_size == 0 || !data_size.is_multiple_of(SECTOR_SIZE) {
-        return false;
+    if let Some(geo) = probe_dc42(reader, len) {
+        return match read_tags(reader, &geo) {
+            Ok(tags) => dc42_has_mddf(reader, &geo, &tags),
+            Err(_) => false,
+        };
     }
-    let numblocks = data_size / SECTOR_SIZE;
-    if header.tag_size as usize != numblocks * TAG_SIZE {
-        return false;
-    }
+    // Raw dumps stop at the MDDF rather than loading every tag.
+    probe_raw_profile(reader, len).is_some()
+}
 
-    // Read the tag region and scan for an MDDF whose sector carries a valid
-    // fsversion — the combination distinguishes Lisa from a tagged Mac GCR disk.
-    if reader
-        .seek(SeekFrom::Start(
-            (dc42::DC42_HEADER_SIZE as usize + data_size) as u64,
-        ))
-        .is_err()
-    {
-        return false;
+/// Whether a stream is a raw ProFile dump (532-byte blocks) of a Lisa volume.
+pub fn looks_like_raw_profile<R: Read + Seek>(reader: &mut R) -> bool {
+    match stream_len(reader) {
+        Ok(len) => probe_raw_profile(reader, len).is_some(),
+        Err(_) => false,
     }
-    let mut tags = vec![0u8; numblocks * TAG_SIZE];
-    if reader.read_exact(&mut tags).is_err() {
-        return false;
-    }
-    for n in 0..numblocks {
-        if be16(&tags, n * TAG_SIZE + 4) == FID_MDDF {
-            // Read just this sector's first two bytes (the fsversion).
-            let off = dc42::DC42_HEADER_SIZE as usize + n * SECTOR_SIZE;
-            if reader.seek(SeekFrom::Start(off as u64)).is_err() {
-                return false;
-            }
-            let mut v = [0u8; 2];
-            if reader.read_exact(&mut v).is_ok() && is_valid_fsversion(be16(&v, 0)) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 impl Filesystem for LisaFilesystem {
     fn root(&mut self) -> Result<FileEntry, FilesystemError> {
-        Ok(FileEntry::new_directory("/".into(), "/".into(), 0))
+        Ok(FileEntry::new_directory(
+            "/".into(),
+            "/".into(),
+            DIR_LOCATION_BASE,
+        ))
     }
 
     fn list_directory(&mut self, entry: &FileEntry) -> Result<Vec<FileEntry>, FilesystemError> {
-        if entry.path != "/" {
+        let dir = entry.path.trim_matches('/').to_string();
+        if !self.dirs.contains(&dir) {
             return Ok(Vec::new());
         }
-        // Lisa allows duplicate names; disambiguate the path with the file ID
-        // while keeping the display name intact.
-        let mut out = Vec::with_capacity(self.entries.len());
+        let mut out = Vec::new();
+        for (di, d) in self.dirs.iter().enumerate() {
+            let parent = match d.rfind('/') {
+                Some(i) => &d[..i],
+                None => "",
+            };
+            if !d.is_empty() && parent == dir {
+                let leaf = d.rsplit('/').next().unwrap_or(d).to_string();
+                out.push(FileEntry::new_directory(
+                    leaf,
+                    format!("/{d}"),
+                    DIR_LOCATION_BASE + di as u64,
+                ));
+            }
+        }
         for (idx, e) in self.entries.iter().enumerate() {
-            let path = format!("/{} [{:04x}]", e.name, e.fileid);
+            if e.dir != dir {
+                continue;
+            }
+            let path = if dir.is_empty() {
+                format!("/{}", e.name)
+            } else {
+                format!("/{dir}/{}", e.name)
+            };
             let mut fe = FileEntry::new_file(e.name.clone(), path, e.size, idx as u64);
             if !is_normal_file(e.fileid) {
                 fe.special_type = Some("system".into());
+            }
+            if let Some(t) = e.modified_unix {
+                fe.modified_unix = Some(t);
+                fe.modified = Some(disk_core::unix_common::inode::format_unix_timestamp(
+                    t as i64,
+                ));
             }
             out.push(fe);
         }
@@ -448,8 +750,11 @@ impl Filesystem for LisaFilesystem {
         entry: &FileEntry,
         max_bytes: usize,
     ) -> Result<Vec<u8>, FilesystemError> {
-        let e = self.entry_at(entry.location)?;
-        Ok(self.reconstruct(e, max_bytes))
+        let idx = self.file_index(entry)?;
+        let cap = (self.entries[idx].size as usize).min(max_bytes);
+        let mut out = Vec::with_capacity(cap);
+        self.copy_entry(idx, max_bytes as u64, &mut out)?;
+        Ok(out)
     }
 
     fn write_file_to(
@@ -457,19 +762,8 @@ impl Filesystem for LisaFilesystem {
         entry: &FileEntry,
         writer: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
-        let e = self.entry_at(entry.location)?;
-        let mut written = 0u64;
-        for (i, &sec) in e.sectors.iter().enumerate() {
-            let s = self.sector_bytes(sec);
-            let start = if i == 0 && e.strip_label {
-                LABEL_LEN.min(s.len())
-            } else {
-                0
-            };
-            writer.write_all(&s[start..]).map_err(FilesystemError::Io)?;
-            written += (s.len() - start) as u64;
-        }
-        Ok(written)
+        let idx = self.file_index(entry)?;
+        self.copy_entry(idx, u64::MAX, writer)
     }
 
     fn fs_type(&self) -> &str {
@@ -485,11 +779,11 @@ impl Filesystem for LisaFilesystem {
     }
 
     fn total_size(&self) -> u64 {
-        (self.numblocks * SECTOR_SIZE) as u64
+        (self.geo.numblocks * SECTOR_SIZE) as u64
     }
 
     fn used_size(&self) -> u64 {
-        ((self.numblocks - self.free_blocks) * SECTOR_SIZE) as u64
+        ((self.geo.numblocks - self.free_blocks) * SECTOR_SIZE) as u64
     }
 }
 
@@ -497,6 +791,8 @@ impl Filesystem for LisaFilesystem {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    const TAG_SIZE: usize = FLOPPY_TAG;
 
     /// Build a synthetic DiskCopy 4.2 Lisa image from a per-sector
     /// `(fileid, relblock, data)` layout. `data` is copied into the sector at
@@ -651,18 +947,166 @@ mod tests {
 
     #[test]
     fn btree_volume_falls_back_to_fileid_names() {
-        // fsversion 0x11 and no catalog block → file-XXXX names, extraction ok.
+        // fsversion 0x11, no catalog and no header block: file-XXXX names, no label strip.
         let img = build_image(&[
             (FID_MDDF, 0, mddf_sector(0x11, "Lisa Guide")),
-            (0x0007, 0, file_first_sector(0xEE, b"payload")),
+            (0x0007, 0, b"payload".to_vec()),
         ]);
         let mut fs = LisaFilesystem::open(Cursor::new(img)).expect("open");
         assert_eq!(fs.fs_type(), "Lisa FS (B-tree)");
         let root = fs.root().unwrap();
         let entries = fs.list_directory(&root).unwrap();
         let f = entries.iter().find(|e| e.name == "file-0007").unwrap();
-        assert!(f.path.contains("[0007]"));
+        assert_eq!(f.size, SECTOR_SIZE as u64);
         let data = fs.read_file(f, usize::MAX).unwrap();
         assert!(data.starts_with(b"payload"));
+    }
+
+    /// A file header block: Pascal name at 0, modification date at 0x36.
+    fn header_sector(name: &str, modified_lisa: u32) -> Vec<u8> {
+        let mut s = vec![0u8; SECTOR_SIZE];
+        s[0] = name.len() as u8;
+        s[1..1 + name.len()].copy_from_slice(name.as_bytes());
+        s[HDR_MODIFIED..HDR_MODIFIED + 4].copy_from_slice(&modified_lisa.to_be_bytes());
+        s
+    }
+
+    fn btree_sample() -> Vec<(u16, u16, Vec<u8>)> {
+        vec![
+            (FID_BOOT, 0, b"BOOT".to_vec()),
+            (FID_MDDF, 0, mddf_sector(0x11, "AOS 3.0")),
+            (
+                0x0005u16.wrapping_neg(),
+                0,
+                header_sector("system.os", 2_646_833_130),
+            ),
+            (0x0005, 1, b"OS-TWO".to_vec()),
+            (0x0005, 0, b"OS-ONE".to_vec()),
+            (
+                0x0006u16.wrapping_neg(),
+                0,
+                header_sector("tmp/DoUpdate.text", 0),
+            ),
+            (0x0006, 0, b"UPDATE".to_vec()),
+            (FID_FREE, 0, vec![]),
+        ]
+    }
+
+    #[test]
+    fn btree_names_come_from_header_blocks_and_slashes_make_folders() {
+        let mut fs = LisaFilesystem::open(Cursor::new(build_image(&btree_sample()))).expect("open");
+        let root = fs.root().unwrap();
+        let entries = fs.list_directory(&root).unwrap();
+        let os = entries
+            .iter()
+            .find(|e| e.name == "system.os")
+            .expect("named from header");
+        assert_eq!(os.path, "/system.os");
+        assert_eq!(os.modified_unix, Some(2_646_833_130 - LISA_EPOCH_TO_UNIX));
+        let data = fs.read_file(os, usize::MAX).unwrap();
+        assert!(
+            data.starts_with(b"OS-ONE"),
+            "blocks ordered by relative block, no label strip"
+        );
+        assert_eq!(&data[SECTOR_SIZE..SECTOR_SIZE + 6], b"OS-TWO");
+        let tmp = entries
+            .iter()
+            .find(|e| e.name == "tmp")
+            .expect("folder from a / name");
+        assert!(tmp.is_directory());
+        let inner = fs.list_directory(tmp).unwrap();
+        assert_eq!(inner.len(), 1);
+        assert_eq!(inner[0].path, "/tmp/DoUpdate.text");
+        assert_eq!(inner[0].modified_unix, None, "zero date stays unset");
+        assert!(fs.read_file(&inner[0], 6).unwrap() == b"UPDATE");
+        // Header blocks are scaffolding, never listed.
+        assert!(!entries.iter().any(|e| e.name.starts_with("file-")));
+    }
+
+    /// The same layout as a raw ProFile dump: 532-byte blocks with 20-byte tags.
+    fn raw_profile(sectors: &[(u16, u16, Vec<u8>)], tag_first: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let n = sectors.len().max(64);
+        for i in 0..n {
+            let (fid, rel, bytes) = sectors.get(i).cloned().unwrap_or((FID_FREE, 0, vec![]));
+            let mut tag = [0u8; PROFILE_TAG];
+            tag[4..6].copy_from_slice(&fid.to_be_bytes());
+            tag[12..14].copy_from_slice(&rel.to_be_bytes());
+            let mut data = vec![0u8; SECTOR_SIZE];
+            data[..bytes.len()].copy_from_slice(&bytes);
+            if tag_first {
+                out.extend_from_slice(&tag);
+                out.extend_from_slice(&data);
+            } else {
+                out.extend_from_slice(&data);
+                out.extend_from_slice(&tag);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn raw_profile_dumps_open_in_both_block_orders() {
+        for (tag_first, container) in [
+            (true, LisaContainer::ProfileTagFirst),
+            (false, LisaContainer::ProfileDataFirst),
+        ] {
+            let img = raw_profile(&btree_sample(), tag_first);
+            assert!(looks_like_lisa(&mut Cursor::new(&img)));
+            assert!(looks_like_raw_profile(&mut Cursor::new(&img)));
+            let mut fs = LisaFilesystem::open(Cursor::new(img)).expect("open");
+            assert_eq!(fs.container(), container);
+            assert_eq!(fs.volume_label(), Some("AOS 3.0"));
+            let root = fs.root().unwrap();
+            let entries = fs.list_directory(&root).unwrap();
+            let os = entries.iter().find(|e| e.name == "system.os").unwrap();
+            let mut buf = Vec::new();
+            fs.write_file_to(os, &mut buf).unwrap();
+            assert!(buf.starts_with(b"OS-ONE"));
+        }
+    }
+
+    #[test]
+    fn raw_profile_without_mddf_is_not_lisa() {
+        let img = raw_profile(&[(FID_BOOT, 0, b"XENIX".to_vec())], true);
+        assert!(!looks_like_lisa(&mut Cursor::new(&img)));
+    }
+
+    #[test]
+    fn dc42_with_profile_tags_opens() {
+        // LisaEm's ProFile files: a DiskCopy 4.2 header with 20-byte tags.
+        let sectors = btree_sample();
+        let n = sectors.len();
+        let mut header = vec![0u8; 84];
+        header[0] = 1;
+        header[1] = b'P';
+        header[64..68].copy_from_slice(&((n * SECTOR_SIZE) as u32).to_be_bytes());
+        header[68..72].copy_from_slice(&((n * PROFILE_TAG) as u32).to_be_bytes());
+        header[82..84].copy_from_slice(&0x0100u16.to_be_bytes());
+        let mut data = vec![0u8; n * SECTOR_SIZE];
+        let mut tags = vec![0u8; n * PROFILE_TAG];
+        for (i, (fid, rel, bytes)) in sectors.iter().enumerate() {
+            data[i * SECTOR_SIZE..i * SECTOR_SIZE + bytes.len()].copy_from_slice(bytes);
+            tags[i * PROFILE_TAG + 4..i * PROFILE_TAG + 6].copy_from_slice(&fid.to_be_bytes());
+            tags[i * PROFILE_TAG + 12..i * PROFILE_TAG + 14].copy_from_slice(&rel.to_be_bytes());
+        }
+        let mut img = header;
+        img.extend_from_slice(&data);
+        img.extend_from_slice(&tags);
+        let mut fs = LisaFilesystem::open(Cursor::new(img)).expect("open");
+        assert_eq!(fs.container(), LisaContainer::Dc42);
+        let root = fs.root().unwrap();
+        assert!(fs
+            .list_directory(&root)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "system.os"));
+        let mut parts = LisaFilesystem::from_parts(data, tags).expect("from_parts");
+        let root = parts.root().unwrap();
+        assert!(parts
+            .list_directory(&root)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "system.os"));
     }
 }

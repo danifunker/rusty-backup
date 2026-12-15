@@ -282,6 +282,19 @@ pub fn calculate_restore_layout(
     partition_sizes: &[RestorePartitionSize],
     target_size: u64,
 ) -> Result<Vec<PartitionSizeOverride>> {
+    // Nothing can rewrite these labels, so a moved or resized partition would orphan them.
+    if crate::partition::restore_patch::restores_as_is_only(&metadata.partition_table_type) {
+        let resized = partition_sizes
+            .iter()
+            .any(|p| !matches!(p.size_choice, RestoreSizeChoice::Original));
+        if resized || !matches!(alignment, RestoreAlignment::Original) {
+            bail!(
+                "{} disks restore only at Original sizes and alignment: \
+                 nothing here can rewrite their label for a new layout",
+                metadata.partition_table_type
+            );
+        }
+    }
     // APM: use dedicated layout logic that preserves absolute positions
     if metadata.partition_table_type == "APM" {
         return calculate_apm_restore_layout(metadata, alignment, partition_sizes, target_size);
@@ -997,6 +1010,15 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
         )?;
         // A verbatim copy keeps the old starts, so a new alignment needs the rebuild too (RST-007).
         let realigned = !matches!(config.alignment, RestoreAlignment::Original);
+        if crate::partition::restore_patch::restores_as_is_only(&metadata.partition_table_type)
+            && (any_non_original || any_resized || realigned)
+        {
+            bail!(
+                "{} disks restore only at Original sizes and alignment: \
+                 nothing here can rewrite their label for a new layout",
+                metadata.partition_table_type
+            );
+        }
         return if any_non_original || any_resized || realigned {
             run_single_file_chd_restore_resize(&config, progress, &metadata)
         } else {
@@ -3194,6 +3216,40 @@ mod tests {
             partitions: parts,
             bad_sectors: vec![],
             extended_container: None,
+        }
+    }
+
+    #[test]
+    fn unpatchable_label_disks_restore_only_as_they_were() {
+        const MIB: u64 = 1024 * 1024;
+        for table in ["Apollo", "BSD", "HP-UX LVM", "AIX LVM"] {
+            let mut metadata = apm_metadata(vec![apm_part(0, 8, 8 * MIB, 4 * MIB)], 16 * MIB);
+            metadata.partition_table_type = table.to_string();
+            let original = [RestorePartitionSize {
+                index: 0,
+                size_choice: RestoreSizeChoice::Original,
+            }];
+            let custom = [RestorePartitionSize {
+                index: 0,
+                size_choice: RestoreSizeChoice::Custom(6 * MIB),
+            }];
+            let orig = RestoreAlignment::Original;
+            assert!(
+                calculate_restore_layout(&metadata, &orig, &original, 64 * MIB).is_ok(),
+                "{table}"
+            );
+            let err = calculate_restore_layout(&metadata, &orig, &custom, 64 * MIB).unwrap_err();
+            assert!(
+                format!("{err}").contains("Original sizes and alignment"),
+                "{table}: {err}"
+            );
+            assert!(calculate_restore_layout(
+                &metadata,
+                &RestoreAlignment::Modern1MB,
+                &original,
+                64 * MIB
+            )
+            .is_err());
         }
     }
 

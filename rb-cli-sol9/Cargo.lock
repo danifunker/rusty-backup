@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-apple"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -828,6 +828,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-apollo"
+version = "0.1.0"
+dependencies = [
+ "disk-core",
+]
+
+[[package]]
 name = "fs-apple2"
 version = "0.2.2"
 dependencies = [
@@ -847,6 +854,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-dec"
+version = "0.1.0"
+dependencies = [
+ "disk-core",
+]
+
+[[package]]
 name = "fs-hpfs"
 version = "0.2.0"
 dependencies = [
@@ -855,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "fs-mac"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -922,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1447,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -1591,8 +1605,10 @@ dependencies = [
  "fs-adfs",
  "fs-amiga",
  "fs-apfs",
+ "fs-apollo",
  "fs-apple2",
  "fs-cpm",
+ "fs-dec",
  "fs-hpfs",
  "fs-mac",
  "fs-mac-unicode",

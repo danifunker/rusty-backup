@@ -197,6 +197,20 @@ impl BsdDiskLabel {
         })
     }
 
+    /// An Alpha SRM disk: a little-endian label at byte 64 (Tru64 / Digital UNIX, or a BSD on Alpha).
+    pub fn is_alpha(&self) -> bool {
+        !self.big_endian && self.label_offset == 64
+    }
+
+    /// A slot's `p_fstype` name; on an Alpha label 16 is Tru64's AdvFS, not NetBSD's FILECORE.
+    pub fn slot_fstype_name(&self, p: &BsdPartition) -> &'static str {
+        if self.is_alpha() && p.fstype == FS_ADVFS {
+            "AdvFS"
+        } else {
+            p.fstype_name()
+        }
+    }
+
     /// Slots that hold a volume: used, and not the raw whole-disk alias.
     pub fn browsable_partitions(&self) -> impl Iterator<Item = (usize, &BsdPartition)> {
         self.partitions.iter().enumerate().filter(move |(_, p)| {
@@ -224,6 +238,8 @@ impl BsdDiskLabel {
     }
 }
 
+/// Tru64 / Digital UNIX `p_fstype` of an AdvFS domain volume (OSF/1 `sys/disklabel.h`).
+pub const FS_ADVFS: u8 = 16;
 /// `p_fstype` of a 4.2BSD fast filesystem.
 pub const FS_BSDFFS: u8 = 7;
 /// `p_fstype` of a swap partition.
@@ -469,5 +485,28 @@ mod tests {
         d[1024 + 148] ^= 1;
         assert!(BsdDiskLabel::detect(&mut Cursor::new(d)).is_none());
         assert!(BsdDiskLabel::detect(&mut Cursor::new(vec![0u8; 4096])).is_none());
+    }
+
+    #[test]
+    fn alpha_label_names_advfs() {
+        let mut label = BsdDiskLabel {
+            big_endian: false,
+            label_offset: 64,
+            sector_size: 512,
+            sectors_per_unit: 1000,
+            type_name: "RZ28".into(),
+            partitions: Vec::new(),
+            has_lif: false,
+        };
+        let p = BsdPartition {
+            letter: 'g',
+            offset: 0,
+            size: 10,
+            fstype: FS_ADVFS,
+        };
+        assert!(label.is_alpha());
+        assert_eq!(label.slot_fstype_name(&p), "AdvFS");
+        label.big_endian = true;
+        assert_eq!(label.slot_fstype_name(&p), "unknown");
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "part-tables"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
@@ -12,9 +12,10 @@ keywords = ["partition", "mbr", "gpt", "disk-image", "retro"]
 categories = ["filesystem", "parser-implementations"]
 
 [features]
-default = ["apm", "atari", "bsd", "gpt", "lvm", "mbr", "next", "rdb", "sgi", "solaris-x86", "sun", "x68k"]
+default = ["apm", "apollo", "atari", "bsd", "gpt", "lvm", "mbr", "next", "rdb", "sgi", "solaris-x86", "sun", "x68k"]
 # One feature per scheme; the error type, size overrides and the LIF probe are always built.
 apm = []
+apollo = []
 atari = []
 bsd = []
 gpt = []

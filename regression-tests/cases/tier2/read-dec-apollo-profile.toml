@@ -1,0 +1,143 @@
+# Tier 2: OpenVMS, Tru64, Apollo Domain/OS and Lisa ProFile hard disks (added 2026-12-14).
+#
+# Real system disks from the AlphaStation 200 and HP 9000/433 MiSTer cores and a Lisa ProFile
+# collection. Each case opens the disk, identifies it and walks a directory whose names are known.
+# Fixtures catalogued 2026-12-15 (core corpus and fixtures-large); VMS 8.4 and Tru64 5.1B were left
+# out as they prove nothing VMS 7.3 and Tru64 4.0G don't.
+
+[meta]
+tier = 2
+group = "read.dec-apollo-profile"
+description = "Open, identify and list OpenVMS, Tru64, Domain/OS and Lisa ProFile disks"
+
+[[case]]
+id = "read.ods.vms73-alpha"
+description = "An OpenVMS 7.3 Alpha system disk is one ODS-2 volume; [000000] lists the reserved files"
+fixture = "fs.ods2.vms73-alpha.hd"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ODS"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["INDEXF.SYS", "BITMAP.SYS", "VMS$COMMON", "SYS0"]
+[[case.step]]
+args = ["ls", "{fixture}", "/VMS$COMMON/SYSEXE"]
+expect_exit = 0
+
+[[case]]
+id = "read.bsd.tru64-40g"
+description = "A Digital UNIX 4.0G disk: Alpha BSD label at byte 64, UFS root and /usr"
+fixture = "part.bsd.tru64-40g.hd"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["BSD a (4.2BSD)", "BSD g (4.2BSD)"]
+[[case.step]]
+args = ["ls", "{fixture}@1", "/"]
+expect_exit = 0
+stdout_contains = ["vmunix", "sbin"]
+[[case.step]]
+args = ["fsck", "{fixture}@1"]
+expect_exit = 0
+
+[[case]]
+id = "read.apollo.sr104-hp433"
+description = "A Domain/OS SR10.4 disk: one logical volume plus the badspot area; links keep their $(SYSTYPE) text"
+fixture = "part.apollo.sr104-hp433.hd"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["Apollo", "Domain/OS LV 0", "badspot"]
+[[case.step]]
+args = ["ls", "{fixture}@1", "/"]
+expect_exit = 0
+stdout_contains = ["bin -> $(SYSTYPE)/bin", "sysboot", "usr"]
+[[case.step]]
+args = ["get", "{fixture}@1", "/etc/copyright", "{scratch}/copyright"]
+expect_exit = 0
+
+[[case]]
+id = "read.lisa.los31-profile"
+description = "A raw tag-first ProFile dump of Lisa Office System 3.1 lists real names and tmp/ as a folder"
+fixture = "fs.lisa.los31-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["SYSTEM.BT_PROFILE", "system.os", "tmp"]
+[[case.step]]
+args = ["ls", "{fixture}", "/tmp"]
+expect_exit = 0
+stdout_contains = ["DoUpdate.text"]
+
+[[case]]
+id = "read.lisa.lisaem-profile"
+description = "LisaEm's ProFile: DiskCopy 4.2 with 20-byte tags"
+fixture = "fs.lisa.lisaem-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["SYSTEM.BT_PROFILE"]
+
+[[case]]
+id = "read.profile.xenix30"
+description = "Xenix 3.0 on a raw ProFile: a Xenix filesystem in drive order"
+fixture = "fs.xenix.lisa-xenix30-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["xenix", "boot", "usr"]
+
+[[case]]
+id = "read.profile.uniplus"
+description = "UniPlus System V on a raw ProFile: the filesystem starts at block 2501"
+fixture = "fs.sysv.lisa-uniplus-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["unix", "READ.THIS"]
+
+[[case]]
+id = "read.profile.macworks-plus"
+description = "MacWorks Plus: an HFS volume behind the Lisa 5:1 interleave"
+fixture = "fs.hfs.lisa-macworks-plus-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["System Folder"]
+
+[[case]]
+id = "read.profile.gemdos"
+description = "GEM on the Lisa: FAT12 without a boot sector, opened through a synthesized one"
+fixture = "fs.fat.lisa-gemdos-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["GEMAPPS", "DESKTOP.APP", "COMMAND.PRG"]
+
+[[case]]
+id = "read.advfs.tru64-51b-v3-v4"
+description = "Two AdvFS domains on one Alpha-labelled disk: version 3 (fileset small) and version 4 (data, extra)"
+fixture = "fs.advfs.tru64-51b-v3v4.hd"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["BSD b (AdvFS)", "BSD g (AdvFS)"]
+[[case.step]]
+args = ["ls", "{fixture}@2", "/data"]
+expect_exit = 0
+stdout_contains = ["big.bin", "link_short -> include/stdio.h", "sparse"]
+[[case.step]]
+args = ["ls", "{fixture}@1", "/small"]
+expect_exit = 0
+stdout_contains = ["big3.bin", "etc"]
+
+[[case]]
+id = "read.profile.macworks-xl"
+description = "MacWorks XL: an MFS volume behind the Lisa 5:1 interleave"
+fixture = "fs.mfs.lisa-macworks-xl-profile.hd"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["Clipboard File"]

@@ -202,13 +202,15 @@ pub(super) fn detect_superfloppy(
     if first_sector[0] == 0x78 && fs_xerox::alto::zdisk::is_zdisk(first_sector) {
         return Some("Pilot/Cedar".to_string());
     }
-    // Apple Lisa disk: a DiskCopy 4.2 image that still carries its 12-byte
-    // sector tags (or a DART image re-wrapped as one). The tags are a sideband a
-    // flat sector stream can't carry, so the Lisa filesystem parses the whole
-    // DC42 container itself — route it through the "lisafs" hint. `looks_like_lisa`
-    // returns quickly for anything that isn't a tag-bearing DC42.
+    // Lisa disk (tagged DiskCopy 4.2, DART, raw ProFile): the tags are a sideband a flat sector
+    // stream can't carry, so the Lisa driver parses the whole container through the "lisafs" hint.
     if fs_mac::lisa::looks_like_lisa(reader) {
         return Some("lisafs".to_string());
+    }
+    // Any other raw ProFile image (Xenix, UniPlus, MacWorks): opened whole, its volume found inside.
+    if dsk_apple::profile::detect_raw_profile(reader).is_some() {
+        let _ = reader.seek(SeekFrom::Start(0));
+        return Some("profile".to_string());
     }
     // Salto Alto-emulator cooked `.dsk`: no magic, recognized by the exact
     // Diablo-31 image size plus a page-number prefix on record 1 that reads as
@@ -276,6 +278,16 @@ pub(super) fn detect_superfloppy(
     if fs_hpfs::hpfs::looks_like_hpfs(reader, 0) {
         let _ = reader.seek(SeekFrom::Start(0));
         return Some("HPFS".to_string());
+    }
+    // A bare System V / Xenix volume (superblock at byte 512).
+    if fs_unix::sysv::looks_like_sysv(reader, 0) {
+        let _ = reader.seek(SeekFrom::Start(0));
+        return Some("SysV".to_string());
+    }
+    // OpenVMS system and data disks are one Files-11 volume from LBN 0, no partition table.
+    if fs_dec::ods::looks_like_ods(reader, 0) {
+        let _ = reader.seek(SeekFrom::Start(0));
+        return Some("ODS".to_string());
     }
     let _ = reader.seek(SeekFrom::Start(0));
 

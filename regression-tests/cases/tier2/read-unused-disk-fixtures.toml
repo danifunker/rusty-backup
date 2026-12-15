@@ -323,6 +323,7 @@ expect_exit = 0
 
 [[case]]
 id = "read.lisa.office31-d1"
+description = "B-tree (Office System 3.x) names come from each file's header block, and tmp/x names make folders"
 fixture = "fs.lisa.office31-d1.floppy"
 [[case.step]]
 args = ["inspect", "{fixture}"]
@@ -330,6 +331,7 @@ expect_exit = 0
 [[case.step]]
 args = ["ls", "{fixture}", "/"]
 expect_exit = 0
+stdout_contains = ["FONT.HEUR", "SYSTEM.BT_PROFILE", "apin"]
 
 # --- Ghost ------------------------------------------------------------------------
 

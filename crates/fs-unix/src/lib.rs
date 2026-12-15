@@ -10,6 +10,7 @@
 //! | `reiserfs` | [`reiserfs`] | ReiserFS 3.5 / 3.6, read-only |
 //! | `vxfs` | [`vxfs`], [`vxfs_edit`] | Veritas VxFS (HP-UX, UnixWare): read, edit |
 //! | `minix` | [`minix`], [`minix_fsck`] | Minix V1 / V2 / V3: read, edit, create, check |
+//! | `sysv` | [`sysv`] | System V (68000, x86) and 68000 Xenix (UniPlus, Lisa Xenix): read-only |
 //! | `bfs` | [`bfs`], [`bfs_fsck`], [`bfs_write`] | BeOS / Haiku BFS: read, edit, create, check |
 //! | `ofs` | [`ofs`], [`ofs_fsck`], [`ofs_write`] | the old BeOS fs (BeBox prototypes, DR8 and earlier): read, edit, check. Off by default; pulls in `fs-mac` with no features, for the Mac type / creator codes |
 
@@ -62,6 +63,8 @@ pub mod ofs_fsck;
 pub mod ofs_write;
 #[cfg(feature = "reiserfs")]
 pub mod reiserfs;
+#[cfg(feature = "sysv")]
+pub mod sysv;
 #[cfg(feature = "ufs")]
 pub mod ufs;
 #[cfg(feature = "ufs")]
