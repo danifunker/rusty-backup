@@ -277,6 +277,11 @@ pub(super) fn detect_superfloppy(
         let _ = reader.seek(SeekFrom::Start(0));
         return Some("HPFS".to_string());
     }
+    // OpenVMS system and data disks are one Files-11 volume from LBN 0, no partition table.
+    if fs_dec::ods::looks_like_ods(reader, 0) {
+        let _ = reader.seek(SeekFrom::Start(0));
+        return Some("ODS".to_string());
+    }
     let _ = reader.seek(SeekFrom::Start(0));
 
     // QDOS Microdrive cartridge. Sector 0 is a cartridge header, not a VBR:

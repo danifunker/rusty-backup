@@ -40,6 +40,7 @@ All names were checked against crates.io on 2026-10-30 and are free. `fs-core` w
 | `fs-8bit` | `cbm`, `atari-dos`, `acorn` (ADFS/DFS), `trdos`, `qdos` (+ microdrive), `coco` (RS-DOS/DragonDOS), `os9`, `ti99`, `oric`, `lif`, `andos` | |
 | `fs-qnx` | QNX 2 (wraps `qnx2fs`), QNX 4, QNX 6 | |
 | `fs-xerox` | Alto (Pilot/Cedar later). **Co-copyright: Alan Steremberg** | |
+| `fs-dec` | OpenVMS Files-11 ODS-2 / ODS-5 (`ods`), read-only; added 2026-12-14 | |
 
 ### Filesystem tools (2)
 

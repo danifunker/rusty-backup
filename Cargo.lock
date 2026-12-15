@@ -2506,6 +2506,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-dec"
+version = "0.1.0"
+dependencies = [
+ "disk-core",
+]
+
+[[package]]
 name = "fs-hpfs"
 version = "0.2.0"
 dependencies = [
@@ -6074,6 +6081,7 @@ dependencies = [
  "fs-apfs",
  "fs-apple2",
  "fs-cpm",
+ "fs-dec",
  "fs-hpfs",
  "fs-mac",
  "fs-mac-unicode",

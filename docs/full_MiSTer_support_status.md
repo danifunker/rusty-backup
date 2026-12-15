@@ -90,6 +90,10 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   PowerPC Developer Releases; read + edit + create + fsck, big-endian, no
   inodes — a file's
   metadata is its parent directory entry — with Mac-style type/creator codes),
+  OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (read-only browse + extract and
+  whole-disk backup / restore; VAX / Alpha system disks such as the AlphaStation
+  200 core's), Apple Lisa File System on floppies and ProFile hard disks
+  (read-only; raw 532-byte-block ProFile dumps and DiskCopy 4.2 with tags),
   and the optical-disc filesystems (ISO 9660
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,
   VMS ODS-2, plus the video-game console filesystems Nintendo GameCube / Wii,

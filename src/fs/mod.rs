@@ -34,6 +34,7 @@ pub mod hfs_boot;
 pub mod hfs_clone;
 pub mod hfs_rebuild;
 use fs_8bit::lif;
+use fs_dec::ods;
 use fs_hpfs::hpfs;
 use fs_mac::hfsplus;
 use fs_mac::hfsplus_wrapper_clone;
@@ -420,6 +421,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "jfs1" => "AIX JFS",
         "sun2tape" => "Sun QIC tape",
         "hpfs" => "HPFS",
+        "ods" => "Files-11 ODS",
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "mfs" => "MFS",
@@ -489,6 +491,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // first via the super block (sector 16) + spare block (sector 17) magics.
     if hpfs::looks_like_hpfs(reader, partition_offset) {
         return "hpfs";
+    }
+    // OpenVMS Files-11: a checksummed home block at LBN 1 (`DECFILE11B`).
+    if ods::looks_like_ods(reader, partition_offset) {
+        return "ods";
     }
     // Oric Jasmin: exact 178432/356864-byte flat 256-byte-sector image with the
     // free-map format markers at block 340. Very specific, so probe early.
@@ -2013,6 +2019,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "exfat" => Ok(Box::new(exfat::ExfatFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ods" => Ok(Box::new(ods::OdsFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3631,6 +3641,8 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             | "BFS"
             | "BeOS OFS"
             | "HPFS"
+            // OpenVMS Files-11 ODS-2 / ODS-5, a whole disk with no partition table.
+            | "ODS"
             // Minix (raw floppy / hard-disk superfloppy); auto-detected at
             // byte 1024 by both detect_superfloppy and detect_filesystem_type.
             | "minix"
@@ -4493,6 +4505,7 @@ mod tests {
             "human68k",
             "Amiga-NDOS",
             "Alto BFS",
+            "ODS",
             "Pilot/Cedar",
             "lisafs",
             "Acorn DFS",
@@ -4531,6 +4544,7 @@ mod tests {
         // Bare volumes: no partition table, identified by name alone.
         for name in [
             "HPFS",
+            "ODS",
             "BFS",
             "BeOS OFS",
             "SGI EFS v1",
