@@ -102,6 +102,19 @@ Page 0 keeps its root area (the default protections). A new subdirectory
 copies its parent's. Entries are 4-byte aligned and packed down from the end
 of the page; the index table lists them in name order (unsigned bytes).
 
+## When an edit fails
+
+- **Running out of space:** the blocks an edit needs are counted before
+  anything is written, so the edit stops with the volume untouched.
+- **Other failures before the parent is rewritten:** a later failure (a source
+  that ends early, say) gives back the VTOCE slot and puts the label and BAT
+  back as they were.
+- **Delete:** the name goes first and the blocks are freed after it. A failure
+  in between can only leak the object (SALVOL finds it); it can never leave a
+  name for freed blocks. Every block is checked before any is freed.
+- **Unreadable directories:** a directory with pages or entries that can't be
+  read isn't rewritten, as that would drop what couldn't be read.
+
 ## Times
 
 The Apollo clock counts 4 µs ticks from 1980 in 48 bits, so it ends in
@@ -115,6 +128,9 @@ node has on the volume.
   32-byte stream header is unknown. New files are `unstruct`.
 - Hard-link entries (type 3) are kept but can't be removed; a file whose
   reference count is above 1 is not deleted.
+- Names are stored as given and compared byte for byte; `.` and `..` are
+  refused. All the checks used lower-case names, so how Domain/OS treats a
+  name differing only in case from an existing one hasn't been tested.
 - Objects that would need a third file-map level (over about 64 MiB on 1 KB
   volumes, 4 GiB on 4 KB ones) are refused.
 

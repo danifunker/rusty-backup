@@ -198,6 +198,7 @@ struct DirContent {
 }
 
 /// Memory-resident state of an edit: the LV label and the BAT.
+#[derive(Clone)]
 pub(super) struct EditState {
     label: Vec<u8>,
     bat: Vec<u8>,
@@ -296,6 +297,12 @@ impl EditState {
                 .take(n as usize)
                 .collect(),
         };
+        if (blocks.len() as u64) < n {
+            return Err(FilesystemError::DiskFull(format!(
+                "Domain/OS volume: {n} blocks wanted, the BAT has {} free",
+                blocks.len()
+            )));
+        }
         for &b in &blocks {
             self.set(b, false)?;
         }
@@ -418,7 +425,23 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
         };
         let first = be32(&label, L_BAT_FIRST) as u64;
         let bits = self.block * 8;
-        let nbat = (be32(&label, L_REPRESENTED) as u64).div_ceil(bits);
+        let rep = be32(&label, L_REPRESENTED) as u64;
+        let end = self
+            .reader
+            .seek(SeekFrom::End(0))
+            .map_err(FilesystemError::Io)?;
+        let stride =
+            block_pos(0, 1, self.block, self.hdr, 0) - block_pos(0, 0, self.block, self.hdr, 0);
+        let lv_blocks = end.saturating_sub(self.offset) / stride;
+        let first_bit = be32(&label, L_FIRST_BIT) as u64;
+        let nparts = be16(&label, L_NPART) as usize;
+        if rep == 0 || first_bit + rep > lv_blocks + 1 || nparts > 64 || first >= lv_blocks {
+            return Err(edit_err(format!(
+                "Domain/OS label: BAT of {rep} blocks from {first_bit}, {nparts} zones, \
+                 doesn't fit a volume of {lv_blocks} blocks"
+            )));
+        }
+        let nbat = rep.div_ceil(bits);
         let mut bat = Vec::with_capacity((nbat * self.block) as usize);
         for i in 0..nbat {
             bat.extend_from_slice(&self.block_vec(first + i)?);
@@ -755,7 +778,18 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
     }
 
     fn free_object_blocks(&mut self, e: &mut [u8]) -> Result<(), FilesystemError> {
-        for b in self.object_blocks(e)? {
+        let blocks = self.object_blocks(e)?;
+        // Check them all first: stopping halfway would leave freed blocks still owned.
+        let mut seen = BTreeSet::new();
+        for &b in &blocks {
+            let st = self.st();
+            if !st.in_bat(b) || st.is_free(b) || !seen.insert(b) {
+                return Err(edit_err(format!(
+                    "object block {b} is free, outside the BAT or mapped twice; run salvol"
+                )));
+            }
+        }
+        for b in blocks {
             self.st().set(b, true)?;
         }
         e[E_FILEMAP1..].iter_mut().for_each(|c| *c = 0);
@@ -857,8 +891,11 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
         let mut seen = BTreeSet::new();
         let mut stack = vec![(0u64, 0usize)];
         while let Some((page, depth)) = stack.pop() {
+            // Rewriting drops whatever isn't read here, so anything unreadable stops the edit.
             if page >= pages || depth > MAX_DIR_DEPTH || !seen.insert(page) {
-                continue;
+                return Err(edit_err(format!(
+                    "directory {vtocx:#x}: B-tree page {page} is out of range or reached twice"
+                )));
             }
             let b = self
                 .page_block(&v, page)?
@@ -872,11 +909,19 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
             } else {
                 D_ROOT_AREA
             };
-            let end = (be16(&p, 0x0E) as usize).min(p.len());
+            let end = be16(&p, 0x0E) as usize;
+            if end > p.len() || end < base {
+                return Err(edit_err(format!("directory page {page}: bad index table")));
+            }
             let mut kids = Vec::new();
             for i in (base..end.saturating_sub(1)).step_by(2) {
                 let off = be16(&p, i) as usize;
-                if off + 4 > p.len() || p[off] & 0x80 != 0 {
+                if off + 4 > p.len() {
+                    return Err(edit_err(format!(
+                        "directory page {page}: entry past the page"
+                    )));
+                }
+                if p[off] & 0x80 != 0 {
                     continue;
                 }
                 let (name_at, len) =
@@ -925,7 +970,8 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
         let fits = |p: &[u8], e: &RawEntry, budget: usize| {
             let (end, heap) = (be16(p, 0x0E) as usize, be16(p, 0x10) as usize);
             let heap = if heap == 0 { bs } else { heap };
-            end + 2 <= heap - e.padded() && (bs - heap) + end + e.padded() + 2 <= budget
+            heap.checked_sub(e.padded())
+                .is_some_and(|h| end + 2 <= h && (bs - heap) + end + e.padded() + 2 <= budget)
         };
         let push = |p: &mut Vec<u8>, e: &RawEntry| {
             let end = be16(p, 0x0E) as usize;
@@ -1053,7 +1099,13 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
 
     fn check_name(&self, name: &str) -> Result<Vec<u8>, FilesystemError> {
         let b = name.as_bytes();
-        if b.is_empty() || b.len() > 255 || b.contains(&b'/') || b.contains(&0) {
+        if b.is_empty()
+            || b.len() > 255
+            || b.contains(&b'/')
+            || b.contains(&0)
+            || b == b"."
+            || b == b".."
+        {
             return Err(FilesystemError::InvalidData(format!(
                 "Domain/OS name {name:?}: 1 to 255 bytes, no '/' or NUL"
             )));
@@ -1082,6 +1134,49 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
         (e, uid)
     }
 
+    /// Blocks an object of `len` bytes takes: its pages and file-map blocks.
+    fn blocks_for(&self, len: u64) -> Result<u64, FilesystemError> {
+        let (esize, _) = vtoce_geometry(self.block).expect("probed block size");
+        let pages = len.div_ceil(self.block);
+        let (a, b, c) = map_blocks(pages, ((esize - E_DIRECT) / 4) as u64, self.block / 4)?;
+        Ok(pages + a + b + c)
+    }
+
+    /// Refuse an edit that can't find `need` more blocks than it gives back, before it writes.
+    fn ensure_room(&mut self, need: u64, freed: u64) -> Result<(), FilesystemError> {
+        let free = be32(&self.st().label, L_FREE) as u64 + freed;
+        if need > free {
+            return Err(FilesystemError::DiskFull(format!(
+                "Domain/OS volume: {need} blocks needed, {free} free"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Put back the label and BAT an edit started from (the UID counter stays where it got to).
+    fn restore(&mut self, snap: EditState) {
+        let next = self.st().next_uid;
+        let mut s = snap;
+        s.next_uid = next;
+        self.edit = Some(s);
+    }
+
+    /// Rewrite a directory as `c`, or leave the volume as it was if that fails.
+    fn store_dir_or_restore(&mut self, vtocx: u32, c: &DirContent) -> Result<(), FilesystemError> {
+        let snap = self.st().clone();
+        let old = self.vtoce_bytes(vtocx)?;
+        let freed = be32(&old, E_BLOCKS) as u64;
+        let pages = self.encode_dir(c)?.len() as u64;
+        let need = self.blocks_for(pages * self.block)?;
+        let r = self
+            .ensure_room(need, freed)
+            .and_then(|_| self.store_dir(vtocx, c));
+        if r.is_err() {
+            self.restore(snap);
+        }
+        r
+    }
+
     fn uid_of(&mut self, vtocx: u32) -> Result<[u8; 8], FilesystemError> {
         Ok(self.vtoce(vtocx)?.uid)
     }
@@ -1105,23 +1200,44 @@ impl<R: Read + Write + Seek + Send> DomainFilesystem<R> {
         let parent_uid = self.uid_of(pv)?;
         let (systype, type_hi) = if dir { (1, 0) } else { (0, TYPE_UNSTRUCT) };
         let (mut e, uid) = self.new_vtoce(systype, type_hi, &parent_uid);
-        let vtocx = self.alloc_vtoce((pv >> 4) as u64)?;
-        if dir {
-            let child = DirContent {
-                root_area: content.root_area.clone(),
-                entries: Vec::new(),
-            };
-            let page = self.encode_dir(&child)?.concat();
-            let plen = page.len() as u64;
-            self.write_object(&mut e, &mut &page[..], plen, 1 << 16, (vtocx >> 4) as u64)?;
-        } else {
-            self.write_object(&mut e, data, len, 0, (vtocx >> 4) as u64)?;
-        }
-        self.put_vtoce(vtocx, &e)?;
-        self.insert_slot(&uid, vtocx)?;
-        content.entries.push(RawEntry::object(&name_b, uid, vtocx));
-        content.entries.sort_by(|a, b| a.name.cmp(&b.name));
-        self.store_dir(pv, &content)?;
+        let body = if dir { self.block } else { len };
+        // The object, a VTOCE block and an overflow bucket, before the parent is rewritten.
+        let need = self.blocks_for(body)? + 2;
+        self.ensure_room(need, 0)?;
+        let snap = self.st().clone();
+        let mut vtocx = None;
+        let made = (|| {
+            let vx = self.alloc_vtoce((pv >> 4) as u64)?;
+            vtocx = Some(vx);
+            if dir {
+                let child = DirContent {
+                    root_area: content.root_area.clone(),
+                    entries: Vec::new(),
+                };
+                let page = self.encode_dir(&child)?.concat();
+                let plen = page.len() as u64;
+                self.write_object(&mut e, &mut &page[..], plen, 1 << 16, (vx >> 4) as u64)?;
+            } else {
+                self.write_object(&mut e, data, len, 0, (vx >> 4) as u64)?;
+            }
+            self.put_vtoce(vx, &e)?;
+            self.insert_slot(&uid, vx)?;
+            content.entries.push(RawEntry::object(&name_b, uid, vx));
+            content.entries.sort_by(|a, b| a.name.cmp(&b.name));
+            self.store_dir_or_restore(pv, &content)?;
+            Ok(vx)
+        })();
+        let vtocx = match made {
+            Ok(vx) => vx,
+            Err(err) => {
+                // Nothing names the object yet: give its VTOCE slot back and forget the rest.
+                if let Some(vx) = vtocx {
+                    let _ = self.free_vtoce(vx, &uid);
+                }
+                self.restore(snap);
+                return Err(err);
+            }
+        };
         if dir {
             self.adjust_refcount(pv, 1)?;
         }
@@ -1224,11 +1340,23 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for DomainFilesystem<R> {
                         entry.path
                     )));
                 }
-                self.free_object_blocks(&mut e)?;
-                self.free_vtoce(vtocx, &uid)?;
+                // Check the blocks before the name goes, so freeing can't stop halfway after it.
+                let mut probe = e.clone();
+                let snap = self.st().clone();
+                let ok = self.free_object_blocks(&mut probe);
+                self.restore(snap);
+                ok?;
+                // The name goes first: a failure after it leaks the object, never names freed blocks.
+                content.entries.remove(i);
+                self.store_dir_or_restore(parent.location as u32, &content)?;
                 if v.is_dir() {
                     self.adjust_refcount(parent.location as u32, -1)?;
                 }
+                let freed = self
+                    .free_object_blocks(&mut e)
+                    .and_then(|_| self.free_vtoce(vtocx, &uid));
+                self.flush()?;
+                return freed;
             }
             _ => {
                 return Err(FilesystemError::Unsupported(format!(
@@ -1238,7 +1366,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for DomainFilesystem<R> {
             }
         }
         content.entries.remove(i);
-        self.store_dir(parent.location as u32, &content)?;
+        self.store_dir_or_restore(parent.location as u32, &content)?;
         self.flush()
     }
 
@@ -1255,7 +1383,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for DomainFilesystem<R> {
         }
         content.entries[i] = content.entries[i].renamed(&name_b);
         content.entries.sort_by(|a, b| a.name.cmp(&b.name));
-        self.store_dir(parent.location as u32, &content)?;
+        self.store_dir_or_restore(parent.location as u32, &content)?;
         self.flush()
     }
 
@@ -1272,10 +1400,12 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for DomainFilesystem<R> {
     ) -> Result<FileEntry, FilesystemError> {
         self.edit_state()?;
         let name_b = self.check_name(name)?;
-        if target.is_empty() || target.len() > 1023 {
-            return Err(FilesystemError::InvalidData(
-                "Domain/OS link text is 1 to 1023 bytes".into(),
-            ));
+        // The entry must fit a non-root page with room to spare.
+        let max = (self.block as usize - D_INDEX_ROOT - 0x20 - name_b.len()).min(1023);
+        if target.is_empty() || target.len() > max {
+            return Err(FilesystemError::InvalidData(format!(
+                "Domain/OS link text is 1 to {max} bytes here"
+            )));
         }
         let pv = parent.location as u32;
         let mut content = self.dir_content(pv)?;
@@ -1286,7 +1416,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for DomainFilesystem<R> {
             .entries
             .push(RawEntry::link(&name_b, target.as_bytes()));
         content.entries.sort_by(|a, b| a.name.cmp(&b.name));
-        self.store_dir(pv, &content)?;
+        self.store_dir_or_restore(pv, &content)?;
         self.flush()?;
         let path = format!("{}/{name}", parent.path.trim_end_matches('/'));
         Ok(FileEntry::new_symlink(

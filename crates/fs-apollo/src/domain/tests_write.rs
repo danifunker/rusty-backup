@@ -454,3 +454,81 @@ fn refuses_unclean_volumes_and_system_objects() {
     assert_eq!(be32(&a, 4) & 0xF_FFFF, 0x12345);
     assert!(be32(&a, 0) >= 0xAAE0_0000);
 }
+
+#[test]
+fn failed_edits_leave_the_volume_as_it_was() {
+    for (bs, hdr) in [(1024usize, false), (4096, true)] {
+        let mut fs = volume(bs, 300, hdr, 3);
+        let root = fs.root().unwrap();
+        put(&mut fs, &root, "keep", b"kept");
+        check(&mut fs);
+        let free = fs.free_space().unwrap();
+        let img = fs.reader.get_ref().clone();
+        // Too big: refused before anything is written.
+        let big = vec![1u8; free as usize + bs];
+        let r = fs.create_file(
+            &root,
+            "big",
+            &mut &big[..],
+            big.len() as u64,
+            &Default::default(),
+        );
+        assert!(matches!(r, Err(FilesystemError::DiskFull(_))), "{r:?}");
+        assert_eq!(fs.free_space().unwrap(), free);
+        assert!(fs.reader.get_ref() == &img, "{bs}: nothing written");
+        // A source that ends early: the VTOCE slot and blocks come back.
+        let r = fs.create_file(
+            &root,
+            "short",
+            &mut &b"abc"[..],
+            3 * bs as u64,
+            &Default::default(),
+        );
+        assert!(r.is_err());
+        assert_eq!(fs.free_space().unwrap(), free);
+        check(&mut fs);
+        // Names the kernel reserves, and a link text no page can hold.
+        for bad in [".", ".."] {
+            assert!(fs
+                .create_directory(&root, bad, &Default::default())
+                .is_err());
+        }
+        let long = "x".repeat(bs);
+        assert!(fs
+            .create_symlink(&root, "l", &long, &Default::default())
+            .is_err());
+        let ok = "y".repeat((bs / 2).min(1000));
+        fs.create_symlink(&root, "l", &ok, &Default::default())
+            .unwrap();
+        check(&mut fs);
+        // A file whose block the BAT already calls free: delete refuses and changes nothing.
+        let keep = child(&mut fs, &root, "keep");
+        let e = fs.vtoce_bytes(keep.location as u32).unwrap();
+        let blk = be32(&e, E_DIRECT) as u64;
+        fs.st().set(blk, true).unwrap();
+        fs.flush().unwrap();
+        let before = fs.reader.get_ref().clone();
+        assert!(fs.delete_entry(&root, &keep).is_err());
+        assert!(
+            fs.reader.get_ref() == &before,
+            "{bs}: refused before any write"
+        );
+        assert!(fs
+            .list_directory(&root)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "keep"));
+    }
+}
+
+#[test]
+fn an_unreadable_directory_is_not_rewritten() {
+    let mut fs = volume(1024, 300, false, 3);
+    let root = fs.root().unwrap();
+    // Point the root page's index past its end: browsing skips it, editing must refuse.
+    let at = ROOT_PAGE as usize * 1024;
+    put16(&mut fs.reader.get_mut()[..], at + 0x0E, 0x500);
+    assert!(fs
+        .create_file(&root, "a", &mut &b"1"[..], 1, &Default::default())
+        .is_err());
+}
