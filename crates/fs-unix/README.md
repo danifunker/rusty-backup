@@ -12,7 +12,7 @@ Unix-family filesystems, one Cargo feature each:
 | `reiserfs` | ReiserFS 3.5 / 3.6 | read |
 | `vxfs` | Veritas VxFS (HP-UX, UnixWare) | read, edit |
 | `minix` | Minix V1 / V2 / V3 | read, edit, create, check |
-| `sysv` | System V (68000 and x86) and 68000 Xenix (the V7 family: UniPlus and Xenix on the Lisa) | read |
+| `sysv` | System V (68000 and x86) and 68000 Xenix (the V7 family: UniPlus and Xenix on the Lisa) | read, edit |
 | `bfs` | BeOS / Haiku BFS | read, edit, create, check |
 | `ofs` | the old BeOS fs (BeBox prototypes, DR8 and earlier) | read, edit, check |
 

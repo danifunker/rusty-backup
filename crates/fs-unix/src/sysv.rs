@@ -17,8 +17,15 @@
 //! change times. A directory is a file of 16-byte entries: a 16-bit inode number and a 14-byte
 //! name. Inode 2 is the root.
 //!
-//! **Limits.** Read-only. x86 Xenix (whose superblock differs) and PDP-11 middle-endian volumes are
-//! not recognised.
+//! **Editing** (the `write` module) keeps the kernel's own bookkeeping: blocks come from and go back
+//! to the superblock's 50-entry free cache, refilled from (and spilled into) chain blocks whose head
+//! is a count (16-bit on Xenix, 32-bit on System V) and 50 block numbers; inodes come from the
+//! 100-entry free-inode cache, refilled by scanning the inode table for mode 0. `s_tfree`,
+//! `s_tinode` and `s_time` are kept, and the superblock is written at sync with `s_fmod` clear.
+//! Data reaches the disk before its inode, and an inode before the directory entry naming it.
+//!
+//! **Limits.** No symbolic links (the V7 family has none). x86 Xenix (whose superblock differs) and
+//! PDP-11 middle-endian volumes are not recognised.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -49,11 +56,75 @@ pub enum SysvFlavor {
     Xenix,
 }
 
+/// Where a flavour keeps each superblock field, and how wide a free-list chain block's count is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SbLayout {
+    pub fsize: usize,
+    pub nfree: usize,
+    pub free: usize,
+    pub ninode: usize,
+    pub inode: usize,
+    pub fmod: usize,
+    pub time: usize,
+    pub tfree: usize,
+    pub tinode: usize,
+    pub fname: usize,
+    /// Bytes of `df_nfree` at the head of a chain block: 2 on Xenix, 4 on System V.
+    pub chain_count: usize,
+}
+
+/// 68000 System V (UniPlus): fields packed on 2-byte boundaries.
+const SYSV_68K: SbLayout = SbLayout {
+    fsize: 2,
+    nfree: 6,
+    free: 8,
+    ninode: 208,
+    inode: 210,
+    fmod: 412,
+    time: 414,
+    tfree: 426,
+    tinode: 430,
+    fname: 432,
+    chain_count: 4,
+};
+/// x86 System V: each `daddr_t` / `time_t` aligned to 4.
+const SYSV_X86: SbLayout = SbLayout {
+    fsize: 4,
+    nfree: 8,
+    free: 12,
+    ninode: 212,
+    inode: 214,
+    fmod: 416,
+    time: 420,
+    tfree: 432,
+    tinode: 436,
+    fname: 438,
+    chain_count: 4,
+};
+/// 68000 Xenix: as 68000 System V up to `s_time`, then `s_tfree` / `s_tinode` with no `s_dinfo`.
+const XENIX_68K: SbLayout = SbLayout {
+    fsize: 2,
+    nfree: 6,
+    free: 8,
+    ninode: 208,
+    inode: 210,
+    fmod: 412,
+    time: 414,
+    tfree: 418,
+    tinode: 422,
+    fname: 428,
+    chain_count: 2,
+};
+/// Free blocks and free inodes the superblock caches.
+pub(crate) const NICFREE: usize = 50;
+pub(crate) const NICINOD: usize = 100;
+
 /// What the superblock says.
 #[derive(Debug, Clone)]
 pub struct SysvSuperblock {
     pub flavor: SysvFlavor,
     pub big_endian: bool,
+    pub(crate) layout: SbLayout,
     pub block_size: u64,
     /// First block past the inode table.
     pub isize: u32,
@@ -88,18 +159,10 @@ impl SysvSuperblock {
             return None;
         }
         // 68k packs the superblock on 2-byte boundaries; x86 aligns each daddr_t / time_t to 4.
-        for (flavor, be, magic_at, magic, fsize_at, tfree_at, fname_at) in [
-            (
-                SysvFlavor::SystemV,
-                true,
-                504usize,
-                SYSV_MAGIC,
-                2usize,
-                426usize,
-                432usize,
-            ),
-            (SysvFlavor::SystemV, false, 504, SYSV_MAGIC, 4, 432, 438),
-            (SysvFlavor::Xenix, true, 496, XENIX_MAGIC, 2, 418, 428),
+        for (flavor, be, magic_at, magic, layout) in [
+            (SysvFlavor::SystemV, true, 504usize, SYSV_MAGIC, SYSV_68K),
+            (SysvFlavor::SystemV, false, 504, SYSV_MAGIC, SYSV_X86),
+            (SysvFlavor::Xenix, true, 496, XENIX_MAGIC, XENIX_68K),
         ] {
             {
                 if rd32(b, magic_at, be) != magic {
@@ -112,11 +175,11 @@ impl SysvSuperblock {
                     _ => continue,
                 };
                 let isize = rd16(b, 0, be) as u32;
-                let fsize = rd32(b, fsize_at, be);
+                let fsize = rd32(b, layout.fsize, be);
                 if isize < 3 || fsize <= isize {
                     continue;
                 }
-                let volume_name = b[fname_at..fname_at + 6]
+                let volume_name = b[layout.fname..layout.fname + 6]
                     .iter()
                     .take_while(|&&c| c != 0)
                     .filter(|c| c.is_ascii_graphic())
@@ -125,10 +188,11 @@ impl SysvSuperblock {
                 return Some(SysvSuperblock {
                     flavor,
                     big_endian: be,
+                    layout,
                     block_size,
                     isize,
                     fsize,
-                    free_blocks: rd32(b, tfree_at, be),
+                    free_blocks: rd32(b, layout.tfree, be),
                     volume_name,
                 });
             }
@@ -145,14 +209,17 @@ pub fn looks_like_sysv<R: Read + Seek>(reader: &mut R, offset: u64) -> bool {
         && SysvSuperblock::parse(&b).is_some()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Inode {
     mode: u16,
+    nlink: u16,
     uid: u16,
     gid: u16,
     size: u64,
     addr: [u32; NADDR],
+    atime: u32,
     mtime: u32,
+    ctime: u32,
 }
 
 impl Inode {
@@ -161,11 +228,13 @@ impl Inode {
     }
 }
 
-/// A read-only System V / Xenix volume.
+/// A System V / Xenix volume: read-only, or editable over a writable reader (`write` module).
 pub struct SysvFilesystem<R> {
     reader: R,
     offset: u64,
     sb: SysvSuperblock,
+    /// The superblock's free caches and counts, loaded on the first edit.
+    edit: Option<write::FreeState>,
 }
 
 impl<R: Read + Seek> SysvFilesystem<R> {
@@ -178,7 +247,12 @@ impl<R: Read + Seek> SysvFilesystem<R> {
         reader.read_exact(&mut b).map_err(FilesystemError::Io)?;
         let sb = SysvSuperblock::parse(&b)
             .ok_or_else(|| FilesystemError::Parse("no System V / Xenix superblock".into()))?;
-        let mut fs = SysvFilesystem { reader, offset, sb };
+        let mut fs = SysvFilesystem {
+            reader,
+            offset,
+            sb,
+            edit: None,
+        };
         let root = fs.inode(ROOT_INO)?;
         if root.kind() != S_IFDIR {
             return Err(FilesystemError::InvalidData(
@@ -232,11 +306,14 @@ impl<R: Read + Seek> SysvFilesystem<R> {
         }
         Ok(Inode {
             mode: rd16(x, 0, be),
+            nlink: rd16(x, 2, be),
             uid: rd16(x, 4, be),
             gid: rd16(x, 6, be),
             size: rd32(x, 8, be) as u64,
             addr,
+            atime: rd32(x, 52, be),
             mtime: rd32(x, 56, be),
+            ctime: rd32(x, 60, be),
         })
     }
 
@@ -428,7 +505,13 @@ impl<R: Read + Seek + Send> Filesystem for SysvFilesystem<R> {
     fn allocation_unit(&self) -> Option<u64> {
         Some(self.sb.block_size)
     }
+
+    fn validate_name(&self, name: &str) -> Result<(), FilesystemError> {
+        write::check_name(name)
+    }
 }
+
+mod write;
 
 #[cfg(test)]
 mod tests;

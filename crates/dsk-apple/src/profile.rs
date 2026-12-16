@@ -17,7 +17,7 @@
 
 #[cfg(feature = "rust173-polyfill")]
 use disk_core::rust173::IntIsMultipleOf as _;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 /// Bytes of one tag.
 pub const TAG_BYTES: u64 = 20;
@@ -124,6 +124,34 @@ impl<R: Read + Seek> Read for ProfileDataReader<R> {
     }
 }
 
+/// Writes land in the data half of each block; the tags stay as they were.
+impl<R: Read + Write + Seek> Write for ProfileDataReader<R> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "past the end of the ProFile",
+            ));
+        }
+        let block = self.pos / 512;
+        let within = self.pos % 512;
+        let take = ((512 - within) as usize).min(buf.len());
+        let data_at = if self.layout.tag_first { TAG_BYTES } else { 0 };
+        let at = self.drive_block(block) * BLOCK_BYTES + data_at + within;
+        self.inner.seek(SeekFrom::Start(at))?;
+        self.inner.write_all(&buf[..take])?;
+        self.pos += take as u64;
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 impl<R: Read + Seek> Seek for ProfileDataReader<R> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         let next = match pos {
@@ -227,6 +255,35 @@ impl<R: Read + Seek> Read for Sector0Overlay<R> {
     }
 }
 
+/// The synthesized sector is not on the disk, so a write that touches it is refused.
+impl<R: Read + Write + Seek> Write for Sector0Overlay<R> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.pos < 512 {
+            if buf.len() as u64 <= 512 - self.pos
+                && self.sector[self.pos as usize..self.pos as usize + buf.len()] == *buf
+            {
+                self.pos += buf.len() as u64;
+                return Ok(buf.len());
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "GEMDOS keeps no boot sector on the ProFile; the synthesized one can't be written",
+            ));
+        }
+        self.inner.seek(SeekFrom::Start(self.pos))?;
+        let n = self.inner.write(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 impl<R: Read + Seek> Seek for Sector0Overlay<R> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         let end = self.inner.seek(SeekFrom::End(0))?;
@@ -310,6 +367,45 @@ mod tests {
         flat.read_exact(&mut buf).unwrap();
         assert_eq!(&buf[2..6], &1u32.to_be_bytes());
         assert_eq!(&buf[514..518], &2u32.to_be_bytes());
+    }
+
+    #[test]
+    fn writes_keep_the_tags_and_follow_the_interleave() {
+        for tag_first in [true, false] {
+            let img = image(tag_first);
+            let layout = detect_raw_profile(&mut Cursor::new(&img)).unwrap();
+            let mut lisa = ProfileDataReader::new(Cursor::new(img.clone()), layout, true);
+            lisa.seek(SeekFrom::Start(17 * 512 + 500)).unwrap();
+            lisa.write_all(&[0xEE; 30]).unwrap();
+            let out = lisa.into_inner().into_inner();
+            let data_at = if tag_first { 20 } else { 0 };
+            let tag_at = if tag_first { 0 } else { 512 };
+            // Logical 17 is drive 21, logical 18 is drive 26.
+            let d21 = 21 * 532 + data_at;
+            assert_eq!(&out[d21 + 500..d21 + 512], &[0xEE; 12]);
+            let d26 = 26 * 532 + data_at;
+            assert_eq!(&out[d26..d26 + 18], &[0xEE; 18]);
+            assert_eq!(out[d26 + 18..d26 + 512], img[d26 + 18..d26 + 512]);
+            for b in 0..1024 {
+                let t = b * 532 + tag_at;
+                assert_eq!(out[t..t + 20], img[t..t + 20], "tag of block {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_synthesized_sector_refuses_changes() {
+        let mut o = Sector0Overlay::new(Cursor::new(vec![0u8; 4096]), [9u8; 512]);
+        o.seek(SeekFrom::Start(10)).unwrap();
+        assert!(
+            o.write_all(&[9u8; 20]).is_ok(),
+            "an unchanged rewrite is harmless"
+        );
+        o.seek(SeekFrom::Start(10)).unwrap();
+        assert!(o.write_all(&[1u8; 20]).is_err());
+        o.seek(SeekFrom::Start(1024)).unwrap();
+        o.write_all(&[5u8; 8]).unwrap();
+        assert_eq!(&o.inner.get_ref()[1024..1032], &[5u8; 8]);
     }
 
     #[test]

@@ -2617,6 +2617,8 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     *dpb,
                 )?));
             }
+            // Xenix, UniPlus, MacWorks or GEMDOS inside a raw ProFile; see `profile_volume`.
+            "profile" => return profile_volume::open_editable(reader),
             "human68k" => {
                 return Ok(Box::new(human68k::Human68kFilesystem::open(
                     reader,
@@ -2682,6 +2684,10 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "hpfs" => Ok(Box::new(hpfs::HpfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "sysv" => Ok(Box::new(fs_unix::sysv::SysvFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),

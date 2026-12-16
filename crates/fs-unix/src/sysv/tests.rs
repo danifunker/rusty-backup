@@ -3,7 +3,7 @@ use std::io::Cursor;
 
 /// A 64-block big-endian volume: inodes in blocks 2-3, root dir in 10, a file in 11 + 12,
 /// a big file through the single-indirect block 20 (data 21 + 22).
-fn volume(flavor: SysvFlavor, be: bool) -> Vec<u8> {
+pub(crate) fn volume(flavor: SysvFlavor, be: bool) -> Vec<u8> {
     let mut d = vec![0u8; 64 * 512];
     let p16 = |d: &mut Vec<u8>, o: usize, v: u16| {
         d[o..o + 2].copy_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() })
