@@ -17,6 +17,27 @@ const FAT_NOSPAN: u8 = 0x08;
 const IDENT_OFF: usize = 0x50;
 const MAP_OFF: usize = 0xC8;
 const MAP_END: usize = 0x1FE;
+
+/// Where a header's ident area starts (`fh2$b_idoffset`, in words).
+fn ident_off(h: &[u8]) -> usize {
+    h[0] as usize * 2
+}
+
+/// A header's map area: `fh2$b_mpoffset` up to `fh2$b_acoffset` (the ACL), in bytes.
+fn map_area(h: &[u8]) -> Result<(usize, usize), FilesystemError> {
+    let start = h[1] as usize * 2;
+    // An ACL offset before the map means no ACL area.
+    let end = match (h[2] as usize * 2).min(MAP_END) {
+        e if e < start => MAP_END,
+        e => e,
+    };
+    if !(0x50..=MAP_END).contains(&start) {
+        return Err(FilesystemError::InvalidData(format!(
+            "file header map area {start:#x}..{end:#x} is malformed"
+        )));
+    }
+    Ok((start, end))
+}
 /// The default file protection, (S:RWED,O:RWED,G:RE,W:); a set bit denies.
 const DEFAULT_PROT: u16 = 0xFA00;
 /// Files 1 to 9 are the volume's own (INDEXF.SYS to BADLOG.SYS).
@@ -246,7 +267,7 @@ impl<R: Read + Write + Seek + Send> OdsFilesystem<R> {
                     } else {
                         1
                     };
-                    self.grow_indexf_eof(first_hdr_vbn + fid as u64)?;
+                    self.grow_indexf_eof(first_hdr_vbn + fid as u64 - 1)?;
                     return Ok(Fid {
                         num: fid,
                         seq,
@@ -452,7 +473,8 @@ impl<R: Read + Write + Seek + Send> OdsFilesystem<R> {
         size: u64,
     ) -> Result<(), FilesystemError> {
         let map = encode_map(extents);
-        if MAP_OFF + map.len() > MAP_END {
+        let (start, end) = map_area(h)?;
+        if start + map.len() > end {
             return Err(FilesystemError::DiskFull(
                 "the free space is too fragmented for one file header".into(),
             ));
@@ -461,8 +483,8 @@ impl<R: Read + Write + Seek + Send> OdsFilesystem<R> {
         put_swapped(h, 0x18, hiblk as u32);
         put_swapped(h, 0x1C, (size / BLOCK64 + 1) as u32);
         put16(h, 0x20, (size % BLOCK64) as u16);
-        h[MAP_OFF..MAP_END].fill(0);
-        h[MAP_OFF..MAP_OFF + map.len()].copy_from_slice(&map);
+        h[start..end].fill(0);
+        h[start..start + map.len()].copy_from_slice(&map);
         h[0x3A] = (map.len() / 2) as u8;
         put32(h, 0x4C, hiblk as u32 + 1);
         Ok(())
@@ -518,8 +540,9 @@ impl<R: Read + Write + Seek + Send> OdsFilesystem<R> {
         let mut field = [b' '; 86];
         let n = full.len().min(86);
         field[..n].copy_from_slice(&full.as_bytes()[..n]);
-        h[IDENT_OFF..IDENT_OFF + 20].copy_from_slice(&field[..20]);
-        h[IDENT_OFF + 54..IDENT_OFF + 120].copy_from_slice(&field[20..]);
+        let id = ident_off(h);
+        h[id..id + 20].copy_from_slice(&field[..20]);
+        h[id + 54..id + 120].copy_from_slice(&field[20..]);
     }
 
     fn fid_of(&mut self, num: u32) -> Result<Fid, FilesystemError> {
@@ -583,6 +606,12 @@ impl<R: Read + Write + Seek + Send> OdsFilesystem<R> {
 
     /// Pack records into directory blocks, moving the directory to a bigger run if it must grow.
     fn dir_store(&mut self, fid: u32, recs: &[RawRecord]) -> Result<(), FilesystemError> {
+        // Its map is rewritten from all its extents, which would map the extension's twice.
+        if fid_number(&self.raw_header(fid)?, 14) != 0 {
+            return Err(FilesystemError::Unsupported(
+                "a directory with extension headers can't be edited".into(),
+            ));
+        }
         let mut blocks: Vec<[u8; BLOCK]> = Vec::new();
         let mut cur = [0u8; BLOCK];
         let mut pos = 0usize;
@@ -619,11 +648,6 @@ impl<R: Read + Write + Seek + Send> OdsFilesystem<R> {
         let have = info.allocated() / BLOCK64;
         let mut extents = info.extents.clone();
         if blocks.len() as u64 > have {
-            if fid_number(&h, 14) != 0 {
-                return Err(FilesystemError::Unsupported(
-                    "a directory with extension headers can't grow".into(),
-                ));
-            }
             // Room to grow: twice what is needed now.
             extents = self.alloc_blocks(blocks.len() as u64 * 2, true)?;
         }
@@ -633,7 +657,8 @@ impl<R: Read + Write + Seek + Send> OdsFilesystem<R> {
         }
         self.set_header_map(&mut h, &extents, blocks.len() as u64 * BLOCK64)?;
         let t = vms_time(disk_core::times::resolve_or_now(None).mtime_or_now()).to_le_bytes();
-        h[IDENT_OFF + 30..IDENT_OFF + 38].copy_from_slice(&t);
+        let id = ident_off(&h);
+        h[id + 30..id + 38].copy_from_slice(&t);
         self.put_header(fid, &mut h)?;
         if extents != info.extents {
             self.free_extents(&info.extents)?;

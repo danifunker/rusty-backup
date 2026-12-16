@@ -287,3 +287,54 @@ fn times_round_trip_through_local_time() {
     let t = 1_797_000_000u64;
     assert_eq!(vms_time_to_unix(vms_time(t)), Some(t));
 }
+
+#[test]
+fn a_directory_acl_survives_edits_inside_it() {
+    let mut fs = editable();
+    let root = fs.root().unwrap();
+    let user = find(&mut fs, &root, "USER");
+    let num = user.location as u32;
+    // Give USER.DIR an ACL: the map area ends at 0x180, the ACL follows it.
+    let mut h = fs.raw_header(num).unwrap();
+    let (start, _) = super::map_area(&h).unwrap();
+    assert!(h[start..0x180].iter().rev().take(16).all(|&b| b == 0));
+    h[2] = (0x180 / 2) as u8;
+    h[3] = (0x1C0 / 2) as u8;
+    let acl: Vec<u8> = (0..0x40).map(|i| 0xA0 ^ i as u8).collect();
+    h[0x180..0x1C0].copy_from_slice(&acl);
+    fs.put_header(num, &mut h).unwrap();
+    fs.create_file(&user, "acl.txt", &mut &b"x"[..], 1, &Default::default())
+        .unwrap();
+    let f = find(&mut fs, &user, "ACL.TXT");
+    fs.rename(&user, &f, "acl2.txt").unwrap();
+    let h = fs.raw_header(num).unwrap();
+    assert_eq!(h[2] as usize * 2, 0x180);
+    assert_eq!(&h[0x180..0x1C0], &acl[..], "ACL untouched");
+}
+
+#[test]
+fn indexf_eof_stays_inside_its_allocation() {
+    let mut fs = editable();
+    let root = fs.root().unwrap();
+    for i in 0..40 {
+        if fs
+            .create_file(
+                &root,
+                &format!("f{i}.dat"),
+                &mut &b"x"[..],
+                1,
+                &Default::default(),
+            )
+            .is_err()
+        {
+            break;
+        }
+        let h = fs.raw_header(super::FID_INDEXF).unwrap();
+        let efblk = (u16le(&h, 0x1C) as u64) << 16 | u16le(&h, 0x1E) as u64;
+        let alloc: u64 = fs.indexf.iter().map(|e| e.count).sum();
+        assert!(
+            efblk - 1 <= alloc,
+            "EOF block {efblk} past {alloc} allocated"
+        );
+    }
+}
