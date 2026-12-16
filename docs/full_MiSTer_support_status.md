@@ -90,7 +90,8 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   PowerPC Developer Releases; read + edit + create + fsck, big-endian, no
   inodes — a file's
   metadata is its parent directory entry — with Mac-style type/creator codes),
-  OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (read-only browse + extract and
+  OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (browse + extract, ODS-2 editing
+  checked by VMS 7.3's ANALYZE/DISK_STRUCTURE on the AlphaStation core, and
   whole-disk backup / restore; VAX / Alpha system disks such as the AlphaStation
   200 core's), Apollo Domain/OS SR10 logical volumes (read-only; the PV label's
   logical volumes and badspot area back up and restore byte-exact), Apple Lisa
