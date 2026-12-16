@@ -2695,6 +2695,10 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "advfs" => Ok(Box::new(fs_dec::advfs::AdvfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "oric_jasmin" => Ok(Box::new(oric::OricFilesystem::open(
                     reader,
                     partition_offset,

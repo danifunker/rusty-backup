@@ -107,7 +107,7 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   below).
 - **Partition tables:** MBR, GPT, APM, Amiga RDB, Atari AHDI, Sun SMI VTOC,
   SGI volume header, Sharp X68000, BSD disklabel (read; incl. Tru64 / Digital
-  UNIX disks, whose AdvFS domains read too), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
+  UNIX disks, whose AdvFS domains read and edit too, checked by Tru64 5.1B's verify on the AlphaStation core), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
   and Linux LVM2 (read, single-disk; LVM2 LVs also edit), the NeXT disk label (NeXTSTEP / OPENSTEP on
   both m68k and Intel) and the Solaris x86 VTOC nested inside an MBR partition
   — every one of them can now be **written** from scratch as well as parsed
