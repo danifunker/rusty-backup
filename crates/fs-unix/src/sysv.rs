@@ -1,4 +1,4 @@
-//! System V and Xenix filesystems (the V7 family): read-only browse + extract.
+//! System V and Xenix filesystems (the V7 family): browse, extract and edit (`sysv/write.rs`).
 //!
 //! The superblock is the 512 bytes at byte 512 of the volume: `s_isize` (first block past the
 //! inode table) at 0, `s_fsize` (volume size in blocks) at 2, the free-block cache, then the
@@ -71,7 +71,12 @@ pub(crate) struct SbLayout {
     pub fname: usize,
     /// Bytes of `df_nfree` at the head of a chain block: 2 on Xenix, 4 on System V.
     pub chain_count: usize,
+    /// `s_state` (System V only; Xenix keeps `s_type` there).
+    pub state: Option<usize>,
 }
+
+/// `s_state` of a clean volume is this minus `s_time`.
+pub(crate) const FS_OKAY: u32 = 0x7C26_9D38;
 
 /// 68000 System V (UniPlus): fields packed on 2-byte boundaries.
 const SYSV_68K: SbLayout = SbLayout {
@@ -86,20 +91,22 @@ const SYSV_68K: SbLayout = SbLayout {
     tinode: 430,
     fname: 432,
     chain_count: 4,
+    state: Some(500),
 };
-/// x86 System V: each `daddr_t` / `time_t` aligned to 4.
+/// x86 System V (SVR4 `struct filsys`): 32-bit fields aligned to 4, a pad after `s_ninode`.
 const SYSV_X86: SbLayout = SbLayout {
     fsize: 4,
     nfree: 8,
     free: 12,
     ninode: 212,
-    inode: 214,
-    fmod: 416,
+    inode: 216,
+    fmod: 418,
     time: 420,
     tfree: 432,
     tinode: 436,
-    fname: 438,
+    fname: 440,
     chain_count: 4,
+    state: Some(500),
 };
 /// 68000 Xenix: as 68000 System V up to `s_time`, then `s_tfree` / `s_tinode` with no `s_dinfo`.
 const XENIX_68K: SbLayout = SbLayout {
@@ -114,6 +121,7 @@ const XENIX_68K: SbLayout = SbLayout {
     tinode: 422,
     fname: 428,
     chain_count: 2,
+    state: None,
 };
 /// Free blocks and free inodes the superblock caches.
 pub(crate) const NICFREE: usize = 50;

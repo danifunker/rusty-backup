@@ -224,3 +224,83 @@ fn rename_and_permissions() {
         "contents untouched"
     );
 }
+
+#[test]
+fn x86_layout_matches_svr4_filsys() {
+    // SVR4 `struct filsys`: s_pad2 after s_ninode puts s_inode at 216, s_fmod at 418, s_fname 440.
+    let l = super::super::SYSV_X86;
+    assert_eq!((l.ninode, l.inode, l.fmod, l.time), (212, 216, 418, 420));
+    assert_eq!(
+        (l.tfree, l.tinode, l.fname, l.state),
+        (432, 436, 440, Some(500))
+    );
+    let mut fs = editable(SysvFlavor::SystemV, false);
+    let root = fs.root().unwrap();
+    fs.create_file(&root, "a", &mut &b"x"[..], 1, &Default::default())
+        .unwrap();
+    fs.sync_metadata().unwrap();
+    let img = fs.reader.get_ref();
+    let sb = &img[512..1024];
+    let ninode = u16::from_le_bytes([sb[212], sb[213]]);
+    assert_eq!(&sb[214..216], &[0, 0], "pad stays zero");
+    for i in 0..ninode as usize {
+        let ino = u16::from_le_bytes([sb[216 + 2 * i], sb[217 + 2 * i]]);
+        assert!(ino > 2, "cached inode {ino} at s_inode[{i}]");
+    }
+}
+
+#[test]
+fn a_clean_svr4_volume_stays_clean() {
+    for be in [false, true] {
+        let mut fs = editable(SysvFlavor::SystemV, be);
+        let l = fs.sb.layout;
+        let rd = |b: &[u8], o: usize| {
+            let w = [b[o], b[o + 1], b[o + 2], b[o + 3]];
+            if be {
+                u32::from_be_bytes(w)
+            } else {
+                u32::from_le_bytes(w)
+            }
+        };
+        let t0 = rd(fs.reader.get_ref(), 512 + l.time);
+        let mark = super::super::FS_OKAY.wrapping_sub(t0);
+        let bytes = if be {
+            mark.to_be_bytes()
+        } else {
+            mark.to_le_bytes()
+        };
+        fs.reader.get_mut()[512 + 500..512 + 504].copy_from_slice(&bytes);
+        let root = fs.root().unwrap();
+        fs.create_file(&root, "a", &mut &b"x"[..], 1, &Default::default())
+            .unwrap();
+        fs.sync_metadata().unwrap();
+        let img = fs.reader.get_ref();
+        let t1 = rd(img, 512 + l.time);
+        assert_eq!(rd(img, 512 + 500), super::super::FS_OKAY.wrapping_sub(t1));
+    }
+}
+
+#[test]
+fn a_failed_mkdir_leaves_nothing_behind() {
+    let mut fs = editable(SysvFlavor::SystemV, true);
+    let root = fs.root().unwrap();
+    // One file takes every free block (its indirect block included), so "." has nowhere to go.
+    let mut size = fs.state().unwrap().tfree as u64 * 512;
+    while size > 0 {
+        let data = vec![7u8; size as usize];
+        if fs
+            .create_file(&root, "fill", &mut &data[..], size, &Default::default())
+            .is_ok()
+        {
+            break;
+        }
+        size -= 512;
+    }
+    assert_eq!(fs.state().unwrap().tfree, 0);
+    let inodes = fs.state().unwrap().tinode;
+    assert!(fs
+        .create_directory(&root, "d", &Default::default())
+        .is_err());
+    assert_eq!(fs.state().unwrap().tinode, inodes, "inode given back");
+    assert!(!names(&mut fs, "/").contains(&"d".to_string()));
+}

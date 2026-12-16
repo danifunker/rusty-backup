@@ -88,10 +88,8 @@ impl<R: Read + Write + Seek + Send> SysvFilesystem<R> {
         if st.nfree == 0 {
             return Err(no_space("blocks"));
         }
-        st.nfree -= 1;
-        let b = st.free[st.nfree];
+        let b = st.free[st.nfree - 1];
         if b == 0 {
-            st.nfree += 1;
             return Err(no_space("blocks"));
         }
         if b < isize || b >= fsize {
@@ -99,6 +97,7 @@ impl<R: Read + Write + Seek + Send> SysvFilesystem<R> {
                 "free list names block {b}, outside the data area"
             )));
         }
+        st.nfree -= 1;
         let refill = st.nfree == 0;
         if refill {
             let mut chain = vec![0u8; self.sb.block_size as usize];
@@ -513,8 +512,10 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for SysvFilesystem<R> {
             ..Inode::default()
         };
         let made = (|| {
+            // Space is still allocated for a skipped write: the caller fills it in place.
             if options.skip_data_write {
-                i.size = data_len;
+                let mut zeros = std::io::repeat(0).take(data_len);
+                self.write_data(&mut i, &mut zeros, data_len)?;
             } else {
                 self.write_data(&mut i, data, data_len)?;
             }
@@ -552,10 +553,17 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for SysvFilesystem<R> {
             ctime: c,
             ..Inode::default()
         };
-        self.write_inode(ino, &d)?;
-        self.dir_put(ino, &mut d, 0, ino, ".")?;
-        self.dir_put(ino, &mut d, 1, pino, "..")?;
-        self.dir_add(pino, name, ino)?;
+        let made = (|| {
+            self.write_inode(ino, &d)?;
+            self.dir_put(ino, &mut d, 0, ino, ".")?;
+            self.dir_put(ino, &mut d, 1, pino, "..")?;
+            self.dir_add(pino, name, ino)
+        })();
+        if let Err(e) = made {
+            let _ = self.free_blocks_of(&d);
+            let _ = self.ifree(ino);
+            return Err(e);
+        }
         let mut p = self.inode(pino)?;
         p.nlink += 1;
         self.write_inode(pino, &p)?;
@@ -658,7 +666,14 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for SysvFilesystem<R> {
         wr32(&mut b, l.tfree, st.tfree, be);
         wr16(&mut b, l.tinode, st.tinode, be);
         b[l.fmod] = 0;
-        wr32(&mut b, l.time, now(), be);
+        let (old, new) = (rd32(&b, l.time, be), now());
+        wr32(&mut b, l.time, new, be);
+        // SVR3/SVR4 mark a clean volume with FSOKAY - s_time; keep the mark valid.
+        if let Some(at) = l.state {
+            if rd32(&b, at, be) == FS_OKAY.wrapping_sub(old) {
+                wr32(&mut b, at, FS_OKAY.wrapping_sub(new), be);
+            }
+        }
         self.sb.free_blocks = st.tfree;
         self.reader
             .seek(SeekFrom::Start(self.offset + SB_OFFSET))
