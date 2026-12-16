@@ -188,6 +188,17 @@ impl LisaFilesystem {
         self.write_page(p, data, &l)
     }
 
+    fn mddf_snapshot(&self) -> Option<Vec<u8>> {
+        self.vol.as_ref().map(|v| v.mddf.clone())
+    }
+
+    /// Put back the MDDF an edit started from when it failed, so its counts don't drift.
+    fn restore_mddf(&mut self, snap: Option<Vec<u8>>, failed: bool) {
+        if let (true, Some(m), Some(v)) = (failed, snap, self.vol.as_mut()) {
+            v.mddf = m;
+        }
+    }
+
     fn flush_mddf(&mut self) -> Result<(), FilesystemError> {
         let mut d = [0u8; SECTOR_SIZE];
         d.copy_from_slice(&self.vol.as_ref().expect("structural mode").mddf[..SECTOR_SIZE]);
@@ -301,7 +312,20 @@ impl LisaFilesystem {
         Ok(out)
     }
 
-    fn mark(&mut self, bm: &mut [u8], runs: &[(i32, i32)], used: bool) {
+    fn mark(
+        &mut self,
+        bm: &mut [u8],
+        runs: &[(i32, i32)],
+        used: bool,
+    ) -> Result<(), FilesystemError> {
+        if let Some(&(s, c)) = runs
+            .iter()
+            .find(|&&(s, c)| s < 0 || c < 0 || (s as usize + c as usize).div_ceil(8) > bm.len())
+        {
+            return Err(FilesystemError::InvalidData(format!(
+                "file map extent {s}+{c} runs past the volume bitmap"
+            )));
+        }
         let mut count = 0;
         for &(s, c) in runs {
             for p in s..s + c {
@@ -315,6 +339,7 @@ impl LisaFilesystem {
             }
         }
         self.mddf_add(m::FREECOUNT, if used { -count } else { count }, true);
+        Ok(())
     }
 
     fn set_sentry(&mut self, s: u16, e: &SEntry) -> Result<(), FilesystemError> {
@@ -390,15 +415,24 @@ impl LisaFilesystem {
         if !self.dirty_dc42 {
             return Ok(());
         }
-        let n = self.geo.numblocks * SECTOR_SIZE;
-        let mut data = vec![0u8; n];
+        // The word sum runs over even-sized chunks as over the whole, so stream it.
+        let mut left = self.geo.numblocks * SECTOR_SIZE;
+        let mut chunk = vec![0u8; 64 * 1024];
+        let mut dsum = 0u32;
         self.reader
             .seek(SeekFrom::Start(self.geo.data_base))
             .map_err(FilesystemError::Io)?;
-        self.reader
-            .read_exact(&mut data)
-            .map_err(FilesystemError::Io)?;
-        let dsum = dsk_apple::dc42::dc42_checksum(&data);
+        while left > 0 {
+            let take = left.min(chunk.len());
+            self.reader
+                .read_exact(&mut chunk[..take])
+                .map_err(FilesystemError::Io)?;
+            for w in chunk[..take].chunks_exact(2) {
+                dsum = dsum.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32);
+                dsum = dsum.rotate_right(1);
+            }
+            left -= take;
+        }
         let tsum = dsk_apple::dc42::dc42_checksum(self.tags.get(12..).unwrap_or(&[]));
         let mut h = [0u8; 8];
         h[..4].copy_from_slice(&dsum.to_be_bytes());
@@ -491,13 +525,26 @@ impl LisaFilesystem {
         let mut depth = 0i16;
         let mut items = recs;
         let mut leaf = true;
-        let mut new_nodes = Vec::new();
+        let mut new_nodes: Vec<i32> = Vec::new();
         loop {
             let groups = pack(&items);
             let mut pages = Vec::new();
             for _ in &groups {
-                let run = self.find_pages(&bm, 4, freestart, 1)?;
-                self.mark(&mut bm, &run, true);
+                let run = match self.find_pages(&bm, 4, freestart, 1) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        // Nothing is live yet: free the labels of the nodes already written.
+                        for &p in &new_nodes {
+                            for k in 0..4 {
+                                let q = p + k;
+                                let _ =
+                                    self.write_page(q, &[0u8; SECTOR_SIZE], &vol::free_label(q));
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
+                self.mark(&mut bm, &run, true)?;
                 pages.push(run[0].0);
             }
             level.clear();
@@ -563,7 +610,7 @@ impl LisaFilesystem {
         self.store_bitmap(&bm)?;
         self.flush_mddf()?;
         let runs: Vec<(i32, i32)> = old_nodes.iter().map(|&p| (p, 4)).collect();
-        self.mark(&mut bm, &runs, false);
+        self.mark(&mut bm, &runs, false)?;
         for &(p, _) in &runs {
             for k in 0..4 {
                 self.write_page(p + k, &[0u8; SECTOR_SIZE], &vol::free_label(p + k))?;
@@ -669,21 +716,26 @@ impl LisaFilesystem {
         };
         let mut bm = self.bitmap()?;
         let leader = self.find_pages(&bm, 1, freestart, 1)?;
-        self.mark(&mut bm, &leader, true);
+        self.mark(&mut bm, &leader, true)?;
         let runs = if n == 0 {
             Vec::new()
         } else {
             self.find_pages(&bm, n, (last / 10).max(freestart), MAP_EXTENTS)?
         };
-        self.mark(&mut bm, &runs, true);
+        self.mark(&mut bm, &runs, true)?;
         let pages: Vec<i32> = runs.iter().flat_map(|&(st, c)| st..st + c).collect();
 
         let mut buf = [0u8; SECTOR_SIZE];
         for (i, &p) in pages.iter().enumerate() {
             let take = (len - i as u64 * SECTOR_SIZE as u64).min(SECTOR_SIZE as u64) as usize;
             buf.fill(0);
-            data.read_exact(&mut buf[..take])
-                .map_err(FilesystemError::Io)?;
+            if let Err(e) = data.read_exact(&mut buf[..take]) {
+                // The pages written so far are still free in the bitmap: don't leave live labels.
+                for &q in &pages[..i] {
+                    let _ = self.write_page(q, &[0u8; SECTOR_SIZE], &vol::free_label(q));
+                }
+                return Err(FilesystemError::Io(e));
+            }
             let l = Label {
                 version,
                 fileid: s as i16,
@@ -741,12 +793,18 @@ impl LisaFilesystem {
         }
         self.mddf_add(m::FILECOUNT, 1, false);
         self.flush_mddf()?;
-        if let Some(slot) = flat_slot {
-            self.flat_put(slot, &Self::flat_entry(&full, s))?;
+        let named = if let Some(slot) = flat_slot {
+            self.flat_put(slot, &Self::flat_entry(&full, s))
         } else {
-            let (mut recs, _) = self.tree_records()?;
-            recs.push(Self::file_record(real, &full, s, len as u32, n as u32, now));
-            self.store_tree(recs)?;
+            self.tree_records().and_then(|(mut recs, _)| {
+                recs.push(Self::file_record(real, &full, s, len as u32, n as u32, now));
+                self.store_tree(recs)
+            })
+        };
+        if let Err(e) = named {
+            // No name for it (the catalog is full): take the file back out.
+            let _ = self.free_file_body(s, &se);
+            return Err(e);
         }
         self.fix_dc42()?;
         self.reload()?;
@@ -786,7 +844,12 @@ impl LisaFilesystem {
                 .collect();
             self.store_tree(keep)?;
         }
-        let mut freed = self.file_pages(&se)?;
+        self.free_file_body(f.sfile, &se)
+    }
+
+    /// Free a file's pages and leader and retire its s-list entry (its name is already gone).
+    fn free_file_body(&mut self, sfile: u16, se: &SEntry) -> Result<(), FilesystemError> {
+        let mut freed = self.file_pages(se)?;
         let mut lp = se.hint;
         let mut guard = 0;
         while lp >= 0 && guard < 64 {
@@ -797,7 +860,7 @@ impl LisaFilesystem {
         }
         let mut bm = self.bitmap()?;
         let runs: Vec<(i32, i32)> = freed.iter().map(|&p| (p, 1)).collect();
-        self.mark(&mut bm, &runs, false);
+        self.mark(&mut bm, &runs, false)?;
         for &p in &freed {
             let (d, _) = self.read_page(p)?;
             self.write_page(p, &d, &vol::free_label(p))?;
@@ -805,7 +868,7 @@ impl LisaFilesystem {
         let version = se.version.saturating_add(1);
         let retired = version >= RETIRED_VERSION;
         self.set_sentry(
-            f.sfile,
+            sfile,
             &SEntry {
                 hint: if retired { -1 } else { 0 },
                 fileaddr: 0,
@@ -816,8 +879,8 @@ impl LisaFilesystem {
         self.store_bitmap(&bm)?;
         {
             let v = self.vol.as_mut().expect("structural mode");
-            if (f.sfile as i16) < v.i16(m::EMPTY_FILE) && !retired {
-                v.set16(m::EMPTY_FILE, f.sfile as i16);
+            if (sfile as i16) < v.i16(m::EMPTY_FILE) && !retired {
+                v.set16(m::EMPTY_FILE, sfile as i16);
             }
         }
         self.mddf_add(m::FILECOUNT, -1, false);
@@ -842,7 +905,11 @@ impl EditableFilesystem for LisaFilesystem {
         data_len: u64,
         _options: &CreateFileOptions,
     ) -> Result<FileEntry, FilesystemError> {
-        self.create_lisa_file(parent, name, data, data_len)
+        self.editable_vol()?;
+        let snap = self.mddf_snapshot();
+        let r = self.create_lisa_file(parent, name, data, data_len);
+        self.restore_mddf(snap, r.is_err());
+        r
     }
 
     fn create_directory(
@@ -852,47 +919,53 @@ impl EditableFilesystem for LisaFilesystem {
         _options: &CreateDirectoryOptions,
     ) -> Result<FileEntry, FilesystemError> {
         self.editable_vol()?;
-        let (real, prefix) = self.vdir_of(parent)?;
-        if self.vol.as_ref().expect("structural mode").flat() {
-            return Err(FilesystemError::Unsupported(
-                "this Lisa volume has a flat catalog, with no folders".into(),
-            ));
-        }
-        if !prefix.is_empty() {
-            return Err(FilesystemError::Unsupported(
-                "a folder made by a '/' in file names can't hold a real folder".into(),
-            ));
-        }
-        check_name(name)?;
-        if name.contains('/') || self.name_taken(real, name, None) {
-            return Err(FilesystemError::AlreadyExists(name.into()));
-        }
-        let id = self.vol.as_ref().expect("structural mode").i16(m::NODE_ID) as u16 + 1;
-        let now = lisa_now();
-        let mut dir = vec![0u8; 48];
-        dir[..KEY_LEN].copy_from_slice(&vol::make_key(real, name));
-        dir[36] = REC_DIR;
-        put16(&mut dir, 38, id);
-        put32(&mut dir, 40, now);
-        let mut thread = vec![0u8; 78];
-        thread[..KEY_LEN].copy_from_slice(&vol::make_key(id, ""));
-        thread[36] = REC_THREAD;
-        put16(&mut thread, 38, real);
-        put_str(&mut thread, 40, 32, name);
-        self.vol
-            .as_mut()
-            .expect("structural mode")
-            .set16(m::NODE_ID, id as i16);
-        let (mut recs, _) = self.tree_records()?;
-        recs.push(dir);
-        recs.push(thread);
-        self.store_tree(recs)?;
-        self.fix_dc42()?;
-        self.reload()?;
-        let list = self.list_directory(parent)?;
-        list.into_iter()
-            .find(|e| e.is_directory() && e.name == name)
-            .ok_or_else(|| FilesystemError::NotFound(name.into()))
+        let snap = self.mddf_snapshot();
+        let r = (|| {
+            self.editable_vol()?;
+            let (real, prefix) = self.vdir_of(parent)?;
+            if self.vol.as_ref().expect("structural mode").flat() {
+                return Err(FilesystemError::Unsupported(
+                    "this Lisa volume has a flat catalog, with no folders".into(),
+                ));
+            }
+            if !prefix.is_empty() {
+                return Err(FilesystemError::Unsupported(
+                    "a folder made by a '/' in file names can't hold a real folder".into(),
+                ));
+            }
+            check_name(name)?;
+            if name.contains('/') || self.name_taken(real, name, None) {
+                return Err(FilesystemError::AlreadyExists(name.into()));
+            }
+            let id = self.vol.as_ref().expect("structural mode").i16(m::NODE_ID) as u16 + 1;
+            let now = lisa_now();
+            let mut dir = vec![0u8; 48];
+            dir[..KEY_LEN].copy_from_slice(&vol::make_key(real, name));
+            dir[36] = REC_DIR;
+            put16(&mut dir, 38, id);
+            put32(&mut dir, 40, now);
+            let mut thread = vec![0u8; 78];
+            thread[..KEY_LEN].copy_from_slice(&vol::make_key(id, ""));
+            thread[36] = REC_THREAD;
+            put16(&mut thread, 38, real);
+            put_str(&mut thread, 40, 32, name);
+            self.vol
+                .as_mut()
+                .expect("structural mode")
+                .set16(m::NODE_ID, id as i16);
+            let (mut recs, _) = self.tree_records()?;
+            recs.push(dir);
+            recs.push(thread);
+            self.store_tree(recs)?;
+            self.fix_dc42()?;
+            self.reload()?;
+            let list = self.list_directory(parent)?;
+            list.into_iter()
+                .find(|e| e.is_directory() && e.name == name)
+                .ok_or_else(|| FilesystemError::NotFound(name.into()))
+        })();
+        self.restore_mddf(snap, r.is_err());
+        r
     }
 
     fn delete_entry(
@@ -901,42 +974,48 @@ impl EditableFilesystem for LisaFilesystem {
         entry: &FileEntry,
     ) -> Result<(), FilesystemError> {
         self.editable_vol()?;
-        if !entry.is_directory() {
-            let f = self.located_file(entry)?;
-            self.delete_lisa_file(&f)?;
+        let snap = self.mddf_snapshot();
+        let r = (|| {
+            self.editable_vol()?;
+            if !entry.is_directory() {
+                let f = self.located_file(entry)?;
+                self.delete_lisa_file(&f)?;
+                self.fix_dc42()?;
+                return self.reload();
+            }
+            let (real, prefix) = self.vdir_of(entry)?;
+            let v = self.vol.as_ref().expect("structural mode");
+            let busy = v
+                .files
+                .iter()
+                .any(|f| f.parent == real && f.name.starts_with(prefix.as_str()))
+                || (prefix.is_empty() && v.dirs.iter().any(|d| d.parent == real && d.id != real));
+            if busy {
+                return Err(FilesystemError::InvalidData(format!(
+                    "{} is not empty",
+                    entry.path
+                )));
+            }
+            if !prefix.is_empty() {
+                return Ok(());
+            }
+            if real == 0 {
+                return Err(FilesystemError::Unsupported("the root folder stays".into()));
+            }
+            let (recs, _) = self.tree_records()?;
+            let keep: Vec<Vec<u8>> = recs
+                .into_iter()
+                .filter(|r| {
+                    !((r[36] == REC_DIR && be16(r, 38) == real)
+                        || (r[36] == REC_THREAD && be16(r, 1) == real))
+                })
+                .collect();
+            self.store_tree(keep)?;
             self.fix_dc42()?;
-            return self.reload();
-        }
-        let (real, prefix) = self.vdir_of(entry)?;
-        let v = self.vol.as_ref().expect("structural mode");
-        let busy = v
-            .files
-            .iter()
-            .any(|f| f.parent == real && f.name.starts_with(prefix.as_str()))
-            || (prefix.is_empty() && v.dirs.iter().any(|d| d.parent == real && d.id != real));
-        if busy {
-            return Err(FilesystemError::InvalidData(format!(
-                "{} is not empty",
-                entry.path
-            )));
-        }
-        if !prefix.is_empty() {
-            return Ok(());
-        }
-        if real == 0 {
-            return Err(FilesystemError::Unsupported("the root folder stays".into()));
-        }
-        let (recs, _) = self.tree_records()?;
-        let keep: Vec<Vec<u8>> = recs
-            .into_iter()
-            .filter(|r| {
-                !((r[36] == REC_DIR && be16(r, 38) == real)
-                    || (r[36] == REC_THREAD && be16(r, 1) == real))
-            })
-            .collect();
-        self.store_tree(keep)?;
-        self.fix_dc42()?;
-        self.reload()
+            self.reload()
+        })();
+        self.restore_mddf(snap, r.is_err());
+        r
     }
 
     fn rename(
@@ -946,79 +1025,85 @@ impl EditableFilesystem for LisaFilesystem {
         new_name: &str,
     ) -> Result<(), FilesystemError> {
         self.editable_vol()?;
-        if new_name.contains('/') {
-            return Err(FilesystemError::InvalidData(
-                "'/' marks a folder in Lisa names".into(),
-            ));
-        }
-        let (real, prefix) = self.vdir_of(parent)?;
-        if entry.is_directory() {
-            let (id, p) = self.vdir_of(entry)?;
-            if !p.is_empty() {
-                return Err(FilesystemError::Unsupported(
-                    "renaming a '/' name-prefix folder isn't supported".into(),
+        let snap = self.mddf_snapshot();
+        let r = (|| {
+            self.editable_vol()?;
+            if new_name.contains('/') {
+                return Err(FilesystemError::InvalidData(
+                    "'/' marks a folder in Lisa names".into(),
                 ));
             }
-            check_name(new_name)?;
-            if self.name_taken(real, new_name, None) {
-                return Err(FilesystemError::AlreadyExists(new_name.into()));
-            }
-            let (recs, _) = self.tree_records()?;
-            let recs = recs
-                .into_iter()
-                .map(|mut r| {
-                    if r[36] == REC_DIR && be16(&r, 38) == id {
-                        r[..KEY_LEN].copy_from_slice(&vol::make_key(real, new_name));
-                    } else if r[36] == REC_THREAD && be16(&r, 1) == id {
-                        put_str(&mut r, 40, 32, new_name);
-                    }
-                    r
-                })
-                .collect();
-            self.store_tree(recs)?;
-            self.fix_dc42()?;
-            return self.reload();
-        }
-        let f = self.located_file(entry)?;
-        let full = format!("{prefix}{new_name}");
-        check_name(&full)?;
-        if self.name_taken(real, &full, Some(f.sfile)) && !vol::same_name(&full, &f.name) {
-            return Err(FilesystemError::AlreadyExists(full));
-        }
-        let se = self.sentry(f.sfile)?;
-        let (mut lead, _) = self.read_page(se.hint)?;
-        put_str(&mut lead, H_NAME, 32, &full);
-        if self.vol.as_ref().expect("structural mode").flat() {
-            let old = self.flat_lookup(&f.name)?.0;
-            let slot = match self.flat_lookup(&full)? {
-                (Some(i), _) if Some(i) == old => i,
-                (Some(_), _) => return Err(FilesystemError::AlreadyExists(full)),
-                (None, Some(i)) => i,
-                (None, None) => {
-                    return Err(FilesystemError::DiskFull("the Lisa catalog is full".into()))
+            let (real, prefix) = self.vdir_of(parent)?;
+            if entry.is_directory() {
+                let (id, p) = self.vdir_of(entry)?;
+                if !p.is_empty() {
+                    return Err(FilesystemError::Unsupported(
+                        "renaming a '/' name-prefix folder isn't supported".into(),
+                    ));
                 }
-            };
-            self.flat_put(slot, &Self::flat_entry(&full, f.sfile))?;
-            if let Some(o) = old.filter(|&o| o != slot) {
-                self.flat_put(o, &Self::flat_removed())?;
+                check_name(new_name)?;
+                if self.name_taken(real, new_name, None) {
+                    return Err(FilesystemError::AlreadyExists(new_name.into()));
+                }
+                let (recs, _) = self.tree_records()?;
+                let recs = recs
+                    .into_iter()
+                    .map(|mut r| {
+                        if r[36] == REC_DIR && be16(&r, 38) == id {
+                            r[..KEY_LEN].copy_from_slice(&vol::make_key(real, new_name));
+                        } else if r[36] == REC_THREAD && be16(&r, 1) == id {
+                            put_str(&mut r, 40, 32, new_name);
+                        }
+                        r
+                    })
+                    .collect();
+                self.store_tree(recs)?;
+                self.fix_dc42()?;
+                return self.reload();
             }
-        } else {
-            let (recs, _) = self.tree_records()?;
-            let key = vol::make_key(f.parent, &f.name);
-            let recs = recs
-                .into_iter()
-                .map(|mut r| {
-                    if r[36] == REC_FILE && vol::key_cmp(&r, &key).is_eq() {
-                        r[..KEY_LEN].copy_from_slice(&vol::make_key(real, &full));
+            let f = self.located_file(entry)?;
+            let full = format!("{prefix}{new_name}");
+            check_name(&full)?;
+            if self.name_taken(real, &full, Some(f.sfile)) && !vol::same_name(&full, &f.name) {
+                return Err(FilesystemError::AlreadyExists(full));
+            }
+            let se = self.sentry(f.sfile)?;
+            let (mut lead, _) = self.read_page(se.hint)?;
+            put_str(&mut lead, H_NAME, 32, &full);
+            if self.vol.as_ref().expect("structural mode").flat() {
+                let old = self.flat_lookup(&f.name)?.0;
+                let slot = match self.flat_lookup(&full)? {
+                    (Some(i), _) if Some(i) == old => i,
+                    (Some(_), _) => return Err(FilesystemError::AlreadyExists(full)),
+                    (None, Some(i)) => i,
+                    (None, None) => {
+                        return Err(FilesystemError::DiskFull("the Lisa catalog is full".into()))
                     }
-                    r
-                })
-                .collect();
-            self.store_tree(recs)?;
-        }
-        self.rewrite_data(se.hint, &lead)?;
-        self.fix_dc42()?;
-        self.reload()
+                };
+                self.flat_put(slot, &Self::flat_entry(&full, f.sfile))?;
+                if let Some(o) = old.filter(|&o| o != slot) {
+                    self.flat_put(o, &Self::flat_removed())?;
+                }
+            } else {
+                let (recs, _) = self.tree_records()?;
+                let key = vol::make_key(f.parent, &f.name);
+                let recs = recs
+                    .into_iter()
+                    .map(|mut r| {
+                        if r[36] == REC_FILE && vol::key_cmp(&r, &key).is_eq() {
+                            r[..KEY_LEN].copy_from_slice(&vol::make_key(real, &full));
+                        }
+                        r
+                    })
+                    .collect();
+                self.store_tree(recs)?;
+            }
+            self.rewrite_data(se.hint, &lead)?;
+            self.fix_dc42()?;
+            self.reload()
+        })();
+        self.restore_mddf(snap, r.is_err());
+        r
     }
 
     /// Every change is written as it is made, the DiskCopy checksums with it.
