@@ -93,7 +93,7 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (browse + extract, ODS-2 editing
   checked by VMS 7.3's ANALYZE/DISK_STRUCTURE on the AlphaStation core, and
   whole-disk backup / restore; VAX / Alpha system disks such as the AlphaStation
-  200 core's), Apollo Domain/OS SR10 logical volumes (read-only; the PV label's
+  200 core's), Apollo Domain/OS SR10 logical volumes (browse + edit, edits checked by SR10.4's SALVOL under MAME; the PV label's
   logical volumes and badspot area back up and restore byte-exact), Apple Lisa
   File System on floppies and ProFile hard disks (and the Xenix, UniPlus,
   MacWorks and GEMDOS volumes other ProFiles hold, which edit in place with the

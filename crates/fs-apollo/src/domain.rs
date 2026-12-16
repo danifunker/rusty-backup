@@ -1,4 +1,4 @@
-//! Apollo Domain/OS (SR10) logical volume: read-only browse + extract.
+//! Apollo Domain/OS (SR10) logical volume: browse, extract and edit (`write.rs`).
 //!
 //! Every multi-byte field is big-endian. A volume is addressed in **blocks** of 1024 bytes (SCSI
 //! disks) or 4096 bytes (the HP 9000/400 layout); every address below is relative to the logical
@@ -19,7 +19,7 @@
 //! - `uasc` objects (Unix text) start with a 32-byte stream header that the stream manager hides;
 //!   it is stripped on extraction.
 //!
-//! **Limits.** Read-only. Objects on other nodes (VTOCX bit 31) and directory entries whose VTOCX
+//! **Limits.** Objects on other nodes (VTOCX bit 31) and directory entries whose VTOCX
 //! hint doesn't match the object's UID are listed as unreadable, rather than looked up through the
 //! UID hash. Disks whose controller keeps a 32-byte header in front of every 1024-byte sector
 //! (ESDI / ANSI Winchesters, MAME's `.awd`) are read with the headers skipped.
@@ -265,6 +265,8 @@ pub struct DomainFilesystem<R> {
     volume_name: String,
     total_bytes: u64,
     free_bytes: Option<u64>,
+    /// Label and BAT of an edit, loaded by the first change.
+    edit: Option<write::EditState>,
 }
 
 impl<R: Read + Seek> DomainFilesystem<R> {
@@ -299,6 +301,7 @@ impl<R: Read + Seek> DomainFilesystem<R> {
             volume_name,
             total_bytes,
             free_bytes: (free <= represented && represented > 0).then_some(free * block),
+            edit: None,
         })
     }
 
@@ -595,6 +598,8 @@ impl<R: Read + Seek + Send> Filesystem for DomainFilesystem<R> {
         Some(self.block)
     }
 }
+
+mod write;
 
 #[cfg(test)]
 mod tests;

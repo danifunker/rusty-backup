@@ -1,10 +1,10 @@
 # fs-apollo
 
-Apollo Domain/OS (SR10) logical volumes: read-only browse and extract.
+Apollo Domain/OS (SR10) logical volumes: browse, extract and edit.
 
 | Module | What | Support |
 |---|---|---|
-| `domain` | The Domain/OS filesystem of one logical volume: VTOC, file maps, B-tree directory pages, soft links, `uasc` text files | read |
+| `domain` | The Domain/OS filesystem of one logical volume: VTOC, file maps, B-tree directory pages, soft links, `uasc` text files | read, edit (create / delete / rename; see `docs/domain_os_editing.md` in rusty-backup) |
 
 The physical-volume label that lists a disk's logical volumes is parsed by `part-tables` (`apollo`).
 
