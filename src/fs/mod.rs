@@ -2617,6 +2617,8 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     *dpb,
                 )?));
             }
+            // A Lisa File System container, opened whole (the driver writes data and tags).
+            "lisafs" => return Ok(Box::new(lisa::LisaFilesystem::open_editable(reader)?)),
             // Xenix, UniPlus, MacWorks or GEMDOS inside a raw ProFile; see `profile_volume`.
             "profile" => return profile_volume::open_editable(reader),
             "human68k" => {

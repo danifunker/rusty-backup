@@ -97,8 +97,8 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   logical volumes and badspot area back up and restore byte-exact), Apple Lisa
   File System on floppies and ProFile hard disks (and the Xenix, UniPlus,
   MacWorks and GEMDOS volumes other ProFiles hold, which edit in place with the
-  tags kept; Lisa FS itself read-only, from raw 532-byte-block ProFile dumps and
-  DiskCopy 4.2 with tags), System V / Xenix (read + edit; Xenix 3.0 and UniPlus
+  tags kept; Lisa FS itself editable on 0x0f / 0x11, checked by Workshop 3.0 on the
+  Apple-Lisa core, from raw 532-byte-block ProFile dumps and DiskCopy 4.2 with tags), System V / Xenix (read + edit; Xenix 3.0 and UniPlus
   `fsck` pass after edits on the Apple-Lisa core),
   and the optical-disc filesystems (ISO 9660
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,

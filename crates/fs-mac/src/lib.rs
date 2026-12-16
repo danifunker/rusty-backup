@@ -5,7 +5,7 @@
 //! | `hfs` | [`hfs`], [`hfs_fsck`], [`hfs_clone`], [`hfs_boot`], [`hfv`], [`mac_alias`] | HFS: read, edit, create, check, clone to a new block size, boot blocks, flat BasiliskII `.hfv` volumes |
 //! | `mfs` | [`mfs`] | Macintosh File System (the 400K-floppy filesystem): read, edit, create |
 //! | `hfsplus` | [`hfsplus`], [`hfsplus_fsck`], [`hfsplus_journal`], [`hfsplus_clone`], [`hfsplus_defrag`], [`hfsplus_wrapper_clone`] | HFS+ / HFSX: read, edit, create, check, journal replay, defragmenting clone (flat or HFS-wrapped) |
-//! | `lisa` | [`lisa`] | Lisa File System, read-only, from DiskCopy 4.2 images with tags |
+//! | `lisa` | [`lisa`] | Lisa File System, editable on 0x0f / 0x11, from DiskCopy 4.2 images with tags |
 //! | `codecs` | [`resource_fork`], [`binhex`] | resource forks, MacBinary / AppleDouble, BinHex 4.0, without HFS |
 //! | `fork-export` | `codecs` + [`fork_export`] | fork-aware export from any `disk-core` filesystem, without HFS |
 //! | `forks` | `fork-export` + `hfs` | as before 0.2.0 |
