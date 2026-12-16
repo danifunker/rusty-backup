@@ -3,6 +3,18 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.8
+
+### Fixed
+- Lisa: deleted files are no longer listed as live `file-XXXX` entries. Deleting a file frees
+  its blocks but leaves their tags, which the reader rebuilt files from; on ProFile volumes a
+  file with no name whose blocks are all free in the allocation bitmap (or whose tags name a
+  page past it) is now deleted: hidden, shown as `file-XXXX [deleted]` with "show deleted",
+  and not counted as used space.
+- Lisa: files no longer lose their first 240 bytes on flat-catalog volumes (`0x0e`, `0x0f`).
+  The "label" that was stripped is not there on any version checked (Lisa OS 1.0, 2.0, 3.x):
+  file data starts at byte 0 of block 0.
+
 ## 0.2.7
 
 ### Added

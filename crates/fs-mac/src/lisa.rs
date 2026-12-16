@@ -47,8 +47,6 @@ const FLOPPY_TAG: usize = 12;
 const PROFILE_TAG: usize = 20;
 /// One raw ProFile block: tag plus data.
 pub const PROFILE_BLOCK: usize = PROFILE_TAG + SECTOR_SIZE;
-/// Flat-catalog volumes carry a 0xF0-byte label on a file's first block; B-tree ones don't.
-const LABEL_LEN: usize = 0xF0;
 /// Catalog (directory) entry stride, in bytes.
 const CATALOG_ENTRY: usize = 54;
 /// Offset of the big-endian file-ID within a 54-byte catalog entry.
@@ -131,11 +129,11 @@ struct LisaEntry {
     name: String,
     /// Block indices in file-relative-block order.
     sectors: Vec<usize>,
-    /// Strip the 0xF0 metadata label from the first block (flat-catalog normal files).
-    strip_label: bool,
     /// Reconstructed length in bytes (block-granular).
     size: u64,
     modified_unix: Option<u64>,
+    /// Deleted: no name anywhere and every block free in the allocation bitmap; listed only on request.
+    deleted: bool,
 }
 
 /// Anything the reader can stream blocks from.
@@ -154,6 +152,7 @@ pub struct LisaFilesystem {
     /// Every folder path (`""` is the root), in sorted order.
     dirs: BTreeSet<String>,
     free_blocks: usize,
+    show_deleted: bool,
 }
 
 /// Human label for an MDDF `fsversion`.
@@ -382,6 +381,7 @@ impl LisaFilesystem {
             entries: Vec::new(),
             dirs: BTreeSet::new(),
             free_blocks: 0,
+            show_deleted: false,
         };
         fs.build()?;
         Ok(fs)
@@ -418,12 +418,10 @@ impl LisaFilesystem {
         self.free_blocks = free_blocks;
 
         // MDDF: volume name + filesystem version.
-        let mut fsversion = 0u16;
         if let Some(&n) = by_file.get(&FID_MDDF).and_then(|s| s.first()) {
             let mut s = [0u8; SECTOR_SIZE];
             self.read_block(n, &mut s)?;
-            fsversion = be16(&s, 0);
-            self.fs_version_name = fsversion_name(fsversion);
+            self.fs_version_name = fsversion_name(be16(&s, 0));
             self.volume_name = read_mddf_volume_name(&s);
         }
 
@@ -449,13 +447,25 @@ impl LisaFilesystem {
             BTreeMap::new()
         };
 
+        // Deleting a file frees its blocks but keeps their tags; the bitmap tells them apart.
+        let bitmap = self.allocation_bitmap(by_file.get(&FID_BITMAP))?;
+        let mut deleted_blocks = 0usize;
+
         // Browsable list: user files plus recognised system files.
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for (&fileid, sectors) in &by_file {
             if !should_list(fileid) {
                 continue;
             }
+            let deleted = is_normal_file(fileid)
+                && !headers.contains_key(&fileid)
+                && !catalog.contains_key(&fileid)
+                && self.all_free(&bitmap, sectors);
+            if deleted {
+                deleted_blocks += sectors.len();
+            }
             let (full, modified_unix) = match headers.get(&fileid) {
+                None if deleted => (format!("file-{fileid:04x} [deleted]"), None),
                 Some((n, m)) => (n.clone(), *m),
                 None => (
                     catalog
@@ -479,25 +489,52 @@ impl LisaFilesystem {
                     None => String::new(),
                 };
             }
-            let strip_label = is_normal_file(fileid) && fsversion != 0x11;
-            let raw = sectors.len() * SECTOR_SIZE;
-            let size = if strip_label {
-                raw.saturating_sub(LABEL_LEN)
-            } else {
-                raw
-            } as u64;
+            // Lisa file data starts at byte 0 of block 0 (a .TEXT file's 1 KB header is there).
+            let size = (sectors.len() * SECTOR_SIZE) as u64;
             self.entries.push(LisaEntry {
                 fileid,
                 dir,
                 name,
                 sectors: sectors.clone(),
-                strip_label,
                 size,
                 modified_unix,
+                deleted,
             });
         }
+        self.free_blocks += deleted_blocks;
         self.dirs.insert(String::new());
         Ok(())
+    }
+
+    /// The allocation bitmap's bytes (bit `p` of the volume, least significant first, set = in use);
+    /// empty on floppies, whose 12-byte tags carry no absolute page to look up.
+    fn allocation_bitmap(
+        &mut self,
+        blocks: Option<&Vec<usize>>,
+    ) -> Result<Vec<u8>, FilesystemError> {
+        let mut out = Vec::new();
+        if self.geo.tag_size != PROFILE_TAG {
+            return Ok(out);
+        }
+        let mut s = [0u8; SECTOR_SIZE];
+        for &n in blocks.map(|b| b.as_slice()).unwrap_or(&[]) {
+            self.read_block(n, &mut s)?;
+            out.extend_from_slice(&s);
+        }
+        Ok(out)
+    }
+
+    /// Whether every block's absolute page (tag bytes 8-10) is free in a non-empty bitmap; a page
+    /// past the bitmap is a stale tag on a never-used block, so it counts as free too.
+    fn all_free(&self, bitmap: &[u8], sectors: &[usize]) -> bool {
+        !bitmap.is_empty()
+            && sectors.iter().all(|&n| {
+                let t = n * PROFILE_TAG + 8;
+                let page = (self.tags[t] as usize) << 16
+                    | (self.tags[t + 1] as usize) << 8
+                    | self.tags[t + 2] as usize;
+                page / 8 >= bitmap.len() || bitmap[page / 8] & (1 << (page % 8)) == 0
+            })
     }
 
     /// A file whose leaf name is also some other file's folder (`a` and `a/b`) gets a suffix.
@@ -553,28 +590,23 @@ impl LisaFilesystem {
         Ok(names)
     }
 
-    /// Stream a file's blocks in order, stripping the first block's label where it has one.
+    /// Stream a file's blocks in order.
     fn copy_entry(
         &mut self,
         idx: usize,
         max_bytes: u64,
         out: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
-        let (sectors, strip) = {
-            let e = &self.entries[idx];
-            (e.sectors.clone(), e.strip_label)
-        };
+        let sectors = self.entries[idx].sectors.clone();
         let mut written = 0u64;
         let mut s = [0u8; SECTOR_SIZE];
-        for (i, &sec) in sectors.iter().enumerate() {
+        for &sec in &sectors {
             if written >= max_bytes {
                 break;
             }
             self.read_block(sec, &mut s)?;
-            let start = if i == 0 && strip { LABEL_LEN } else { 0 };
-            let take = ((SECTOR_SIZE - start) as u64).min(max_bytes - written) as usize;
-            out.write_all(&s[start..start + take])
-                .map_err(FilesystemError::Io)?;
+            let take = (SECTOR_SIZE as u64).min(max_bytes - written) as usize;
+            out.write_all(&s[..take]).map_err(FilesystemError::Io)?;
             written += take as u64;
         }
         Ok(written)
@@ -722,7 +754,7 @@ impl Filesystem for LisaFilesystem {
             }
         }
         for (idx, e) in self.entries.iter().enumerate() {
-            if e.dir != dir {
+            if e.dir != dir || (e.deleted && !self.show_deleted) {
                 continue;
             }
             let path = if dir.is_empty() {
@@ -733,6 +765,9 @@ impl Filesystem for LisaFilesystem {
             let mut fe = FileEntry::new_file(e.name.clone(), path, e.size, idx as u64);
             if !is_normal_file(e.fileid) {
                 fe.special_type = Some("system".into());
+            }
+            if e.deleted {
+                fe.native_attrs = Some("deleted: blocks free in the allocation bitmap".into());
             }
             if let Some(t) = e.modified_unix {
                 fe.modified_unix = Some(t);
@@ -768,6 +803,11 @@ impl Filesystem for LisaFilesystem {
 
     fn fs_type(&self) -> &str {
         self.fs_version_name
+    }
+
+    fn set_show_deleted(&mut self, on: bool) -> bool {
+        self.show_deleted = on;
+        true
     }
 
     fn volume_label(&self) -> Option<&str> {
@@ -848,22 +888,14 @@ mod tests {
         s
     }
 
-    /// A normal file's first sector: 0xF0 label then payload.
-    fn file_first_sector(label_marker: u8, payload: &[u8]) -> Vec<u8> {
-        let mut s = vec![label_marker; SECTOR_SIZE];
-        let n = payload.len().min(SECTOR_SIZE - LABEL_LEN);
-        s[LABEL_LEN..LABEL_LEN + n].copy_from_slice(&payload[..n]);
-        s
-    }
-
     fn sample_image() -> Vec<u8> {
         build_image(&[
-            (FID_BOOT, 0, b"BOOTBLOCK".to_vec()),                  // 0
-            (FID_MDDF, 0, mddf_sector(0x0f, "TESTVOL")),           // 1
-            (FID_DIRECTORY, 0, catalog_sector("HELLO", 0x0005)),   // 2
-            (0x0005, 0, file_first_sector(0xEE, b"Hello, Lisa!")), // 3
-            (0x0005, 1, b"SECOND-BLOCK".to_vec()),                 // 4
-            (FID_FREE, 0, vec![]),                                 // 5
+            (FID_BOOT, 0, b"BOOTBLOCK".to_vec()),                // 0
+            (FID_MDDF, 0, mddf_sector(0x0f, "TESTVOL")),         // 1
+            (FID_DIRECTORY, 0, catalog_sector("HELLO", 0x0005)), // 2
+            (0x0005, 0, b"Hello, Lisa!".to_vec()),               // 3
+            (0x0005, 1, b"SECOND-BLOCK".to_vec()),               // 4
+            (FID_FREE, 0, vec![]),                               // 5
         ])
     }
 
@@ -911,15 +943,15 @@ mod tests {
     }
 
     #[test]
-    fn reconstructs_file_stripping_label() {
+    fn reconstructs_file_from_byte_zero() {
         let mut fs = LisaFilesystem::open(Cursor::new(sample_image())).expect("open");
         let root = fs.root().unwrap();
         let entries = fs.list_directory(&root).unwrap();
         let hello = entries.iter().find(|e| e.name == "HELLO").unwrap();
-        // Two sectors, first is a normal-file label sector.
-        assert_eq!(hello.size, (2 * SECTOR_SIZE - LABEL_LEN) as u64);
+        // Two whole blocks: no version of the Lisa FS keeps a label in the file data.
+        assert_eq!(hello.size, (2 * SECTOR_SIZE) as u64);
         let data = fs.read_file(hello, usize::MAX).unwrap();
-        assert!(data.starts_with(b"Hello, Lisa!"), "label stripped");
+        assert!(data.starts_with(b"Hello, Lisa!"));
         assert!(
             data.windows(12).any(|w| w == b"SECOND-BLOCK"),
             "second block present"
@@ -1108,5 +1140,56 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| e.name == "system.os"));
+    }
+
+    #[test]
+    fn profile_files_freed_in_the_bitmap_are_deleted_and_hidden() {
+        // Bitmap (file 2) marks page 0 in use, page 1 free. File 5 (named) sits on page 0;
+        // file 6 (no header, no catalog) on page 1: deleted. File 7's page is past the bitmap.
+        let mut bitmap = vec![0u8; SECTOR_SIZE];
+        bitmap[0] = 0b0000_0001;
+        let sectors = vec![
+            (FID_MDDF, 0u16, mddf_sector(0x11, "VOL"), 0x00FF_0000u32),
+            (FID_BITMAP, 0, bitmap, 0x00FF_0001),
+            (
+                0x0005u16.wrapping_neg(),
+                0,
+                header_sector("kept.text", 0),
+                0x00FF_0002,
+            ),
+            (0x0005, 0, b"KEPT".to_vec(), 0),
+            (0x0006, 0, b"GONE".to_vec(), 1),
+            (0x0007, 0, b"JUNK".to_vec(), 0x0000_4000),
+        ];
+        let mut img = Vec::new();
+        for i in 0..64 {
+            let (fid, rel, data, abs) = sectors.get(i).cloned().unwrap_or((FID_FREE, 0, vec![], 0));
+            let mut tag = [0u8; PROFILE_TAG];
+            tag[4..6].copy_from_slice(&fid.to_be_bytes());
+            tag[8..11].copy_from_slice(&abs.to_be_bytes()[1..]);
+            tag[12..14].copy_from_slice(&rel.to_be_bytes());
+            let mut block = vec![0u8; SECTOR_SIZE];
+            block[..data.len()].copy_from_slice(&data);
+            img.extend_from_slice(&tag);
+            img.extend_from_slice(&block);
+        }
+        let mut fs = LisaFilesystem::open(Cursor::new(img)).expect("open");
+        let root = fs.root().unwrap();
+        let names: Vec<String> = fs
+            .list_directory(&root)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(names.contains(&"kept.text".to_string()));
+        assert!(!names.iter().any(|n| n.starts_with("file-")), "{names:?}");
+        assert!(fs.set_show_deleted(true));
+        let all = fs.list_directory(&root).unwrap();
+        let gone = all
+            .iter()
+            .find(|e| e.name == "file-0006 [deleted]")
+            .expect("shown on request");
+        assert_eq!(fs.read_file(gone, 4).unwrap(), b"GONE");
+        assert!(all.iter().any(|e| e.name == "file-0007 [deleted]"));
     }
 }
