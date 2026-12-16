@@ -23,13 +23,12 @@ on:
         options: [none, i586, i686, both]
         default: both
       runner_image:
-        # macOS runner image for the build-macos legs. Pinned (not
-        # `macos-latest`) so a run is deterministic during GitHub's
-        # macos-15 -> macos-26 migration, where `macos-latest` resolves to
-        # either image unpredictably. Override here to test another image.
-        description: "macOS runner image (default macos-26; override with macos-latest/macos-15)"
+        # macOS runner image for the macOS legs. Pinned (not `macos-latest`,
+        # which is still macOS 26) so a run is deterministic. macOS 27 is
+        # GitHub's `xcode-27` label (arm64); override here to test another image.
+        description: "macOS runner image (default xcode-27 = macOS 27; override with macos-26/macos-latest)"
         required: false
-        default: macos-26
+        default: xcode-27
 
 permissions:
   contents: write
@@ -302,7 +301,7 @@ jobs:
     # `actions/cache` step routinely hung on Intel's slow I/O (the recent flaky
     # x64 build failures). The arm64 leg runs the test suite on its own
     # hardware; the x64 leg is build-only (no native x86_64 execution here).
-    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner_image || 'xcode-27' }}
     # Guard against a hung `actions/cache` sitting for the default 6 hours.
     timeout-minutes: 60
     env:
@@ -1297,7 +1296,7 @@ jobs:
     name: Build AppKit shell (${{ matrix.arch }})
     needs: [generate-version, plan]
     if: needs.plan.outputs.appkit == 'true'
-    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner_image || 'xcode-27' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1871,10 +1870,10 @@ jobs:
     # Runs when the plan job selects its target.
     if: needs.plan.outputs.macos-vintage == 'true'
     needs: [generate-version, plan]
-    # Pinned like build-macos (not `macos-latest`) for a deterministic image
-    # during GitHub's macos-15 -> macos-26 migration. Any modern image works —
+    # Pinned like build-macos (not `macos-latest`) for a deterministic image.
+    # Any modern image works —
     # MACOSX_DEPLOYMENT_TARGET forces the 10.7 floor regardless of the host SDK.
-    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner_image || 'xcode-27' }}
     # Non-fatal: a broken vintage build must not hold up the desktop release.
     continue-on-error: true
     env:
