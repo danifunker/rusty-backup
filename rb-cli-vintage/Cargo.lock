@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "fs-apollo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "disk-core",
 ]
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "sgi-disk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "disk-core",
