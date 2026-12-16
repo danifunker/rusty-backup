@@ -8,8 +8,9 @@
 //! A block is 1024 bytes on SCSI disks and 4096 on the HP 9000/400 layout; the label doesn't say,
 //! so each size is tried and the one whose LV label leads to a valid VTOCE block wins (the block
 //! names its own address after the `FEDCA984` magic). Each LV spans its label block to its
-//! alternate label. Disks with 32-byte per-block headers (pre-SCSI controllers) put `APOLLO` at
-//! byte 34 and are not recognised.
+//! alternate label. Disks behind a header-keeping controller (ESDI / ANSI Winchesters, MAME's
+//! `.awd`) store 1056-byte sectors, a 32-byte header then 1024 data bytes, so `APOLLO` sits at
+//! byte 34; a block is one such sector or, on 4 KB volumes, four.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -24,6 +25,18 @@ const ADDR_END: usize = 0xA0;
 /// LV label: the root directory's VTOCX.
 const LV_ROOT_VTOCX: usize = 0x58;
 const VTOCE_BLOCK_MAGIC: u32 = 0xFEDC_A984;
+/// Header in front of each 1024-byte sector on header-keeping disks.
+const BLOCK_HEADER: u32 = 32;
+const SECTOR: u64 = 1024;
+
+/// Byte position of logical byte `x` of block `n` (see [`ApolloDiskLabel::stride`]).
+fn block_pos(n: u64, block: u64, hdr: u64, x: u64) -> u64 {
+    if hdr == 0 {
+        return n * block + x;
+    }
+    let stride = SECTOR + hdr;
+    n * (block / SECTOR) * stride + (x / SECTOR) * stride + hdr + x % SECTOR
+}
 
 fn be16(b: &[u8], o: usize) -> u16 {
     u16::from_be_bytes([b[o], b[o + 1]])
@@ -74,27 +87,32 @@ pub struct ApolloDiskLabel {
     #[serde(default)]
     pub disk_blocks: u32,
     pub volumes: Vec<ApolloLogicalVolume>,
+    /// Header bytes stored in front of every 1024-byte sector: 0, or 32.
+    #[serde(default)]
+    pub header_bytes: u32,
 }
 
 impl ApolloDiskLabel {
     /// Find a PV label at block 0 and the logical volumes it lists.
     pub fn detect<R: Read + Seek>(reader: &mut R) -> Option<Self> {
-        let mut pv = [0u8; 0x100];
+        let mut raw = [0u8; 0x100 + BLOCK_HEADER as usize];
         reader.seek(SeekFrom::Start(0)).ok()?;
-        reader.read_exact(&mut pv).ok()?;
-        if be16(&pv, 0) != 1 || &pv[2..8] != MAGIC {
-            return None;
-        }
-        let lv_list: Vec<u32> = (0..MAX_LVS).map(|i| be32(&pv, LV_LIST + i * 4)).collect();
+        reader.read_exact(&mut raw).ok()?;
+        let hdr = [0, BLOCK_HEADER].into_iter().find(|&h| {
+            be16(&raw, h as usize) == 1 && &raw[h as usize + 2..h as usize + 8] == MAGIC
+        })?;
+        let pv = &raw[hdr as usize..hdr as usize + 0x100];
+        let lv_list: Vec<u32> = (0..MAX_LVS).map(|i| be32(pv, LV_LIST + i * 4)).collect();
         let alt_list: Vec<u32> = (0..MAX_LVS)
-            .map(|i| be32(&pv, ALT_LV_LIST + i * 4))
+            .map(|i| be32(pv, ALT_LV_LIST + i * 4))
             .collect();
-        let total_blocks = be32(&pv, 0x34);
+        let total_blocks = be32(pv, 0x34);
         let first = *lv_list.iter().find(|&&b| b != 0)?;
         let block_size = [4096u32, 1024]
             .into_iter()
-            .find(|&bs| lv_root_is_valid(reader, first as u64 * bs as u64, bs as u64))?;
-        let rev_len = (be16(&pv, 0xC2) as usize).min(32);
+            .find(|&bs| lv_root_is_valid(reader, first as u64, bs as u64, hdr as u64))?;
+        let (bs, h) = (block_size as u64, hdr as u64);
+        let rev_len = (be16(pv, 0xC2) as usize).min(32);
         let mut volumes = Vec::new();
         for (index, &start) in lv_list.iter().enumerate() {
             if start == 0 {
@@ -111,7 +129,7 @@ impl ApolloDiskLabel {
             };
             let mut label = [0u8; 0x24];
             reader
-                .seek(SeekFrom::Start(start as u64 * block_size as u64))
+                .seek(SeekFrom::Start(block_pos(start as u64, bs, h, 0)))
                 .ok()?;
             reader.read_exact(&mut label).ok()?;
             volumes.push(ApolloLogicalVolume {
@@ -126,19 +144,26 @@ impl ApolloDiskLabel {
             revision: text(&pv[0xC4..0xC4 + rev_len]),
             block_size,
             total_blocks,
-            disk_blocks: be32(&pv, ADDR_END).saturating_add(1),
+            disk_blocks: be32(pv, ADDR_END).saturating_add(1),
             volumes,
+            header_bytes: hdr,
         })
     }
 
     /// Byte offset of a logical volume (its label block).
     pub fn start_byte(&self, lv: &ApolloLogicalVolume) -> u64 {
-        lv.start_block as u64 * self.block_size as u64
+        lv.start_block as u64 * self.stride()
+    }
+
+    /// Bytes one block takes on the disk, its sectors' headers included.
+    pub fn stride(&self) -> u64 {
+        let bs = self.block_size as u64;
+        bs + bs / SECTOR * self.header_bytes as u64
     }
 
     /// Byte length of a logical volume.
     pub fn size_bytes(&self, lv: &ApolloLogicalVolume) -> u64 {
-        lv.blocks as u64 * self.block_size as u64
+        lv.blocks as u64 * self.stride()
     }
 
     /// `(start, length)` in bytes of the area after the last logical volume: the badspot list and
@@ -149,15 +174,16 @@ impl ApolloDiskLabel {
             .iter()
             .map(|lv| self.start_byte(lv) + self.size_bytes(lv))
             .max()?;
-        let disk = self.disk_blocks as u64 * self.block_size as u64;
+        let disk = self.disk_blocks as u64 * self.stride();
         (disk > end).then(|| (end, disk - end))
     }
 }
 
-/// Whether an LV label at `lv` names a root VTOCE block that carries its own address.
-fn lv_root_is_valid<R: Read + Seek>(reader: &mut R, lv: u64, block: u64) -> bool {
+/// Whether an LV label at block `lv` names a root VTOCE block that carries its own address.
+fn lv_root_is_valid<R: Read + Seek>(reader: &mut R, lv: u64, block: u64, hdr: u64) -> bool {
     let mut label = [0u8; 0x60];
-    if reader.seek(SeekFrom::Start(lv)).is_err() || reader.read_exact(&mut label).is_err() {
+    let at = block_pos(lv, block, hdr, 0);
+    if reader.seek(SeekFrom::Start(at)).is_err() || reader.read_exact(&mut label).is_err() {
         return false;
     }
     if be16(&label, 0) > 1 || be16(&label, 2) != 0 {
@@ -170,7 +196,7 @@ fn lv_root_is_valid<R: Read + Seek>(reader: &mut R, lv: u64, block: u64) -> bool
     let blk = (root >> 4) as u64;
     let mut tail = [0u8; 8];
     reader
-        .seek(SeekFrom::Start(lv + blk * block + block - 8))
+        .seek(SeekFrom::Start(block_pos(lv + blk, block, hdr, block - 8)))
         .is_ok()
         && reader.read_exact(&mut tail).is_ok()
         && be32(&tail, 0) == VTOCE_BLOCK_MAGIC
@@ -225,6 +251,23 @@ mod tests {
                 Some((31 * block as u64, block as u64))
             );
         }
+    }
+
+    #[test]
+    fn finds_volumes_behind_sector_headers() {
+        let flat = disk(4096);
+        let mut d = Vec::new();
+        for sector in flat.chunks(1024) {
+            d.extend_from_slice(&[0u8; 32]);
+            d.extend_from_slice(sector);
+        }
+        let label = ApolloDiskLabel::detect(&mut Cursor::new(d)).expect("detect");
+        assert_eq!((label.block_size, label.header_bytes), (4096, 32));
+        assert_eq!(label.stride(), 4 * 1056);
+        let lv = &label.volumes[0];
+        assert_eq!(lv.name, "MISTER");
+        assert_eq!(label.start_byte(lv), 4 * 1056);
+        assert_eq!(label.size_bytes(lv), 30 * 4 * 1056);
     }
 
     #[test]

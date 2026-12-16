@@ -1,4 +1,4 @@
-//! Apollo Domain/OS (SR10) logical volume: read-only browse + extract.
+//! Apollo Domain/OS (SR10) logical volume: browse, extract and edit (`write.rs`).
 //!
 //! Every multi-byte field is big-endian. A volume is addressed in **blocks** of 1024 bytes (SCSI
 //! disks) or 4096 bytes (the HP 9000/400 layout); every address below is relative to the logical
@@ -19,9 +19,10 @@
 //! - `uasc` objects (Unix text) start with a 32-byte stream header that the stream manager hides;
 //!   it is stripped on extraction.
 //!
-//! **Limits.** Read-only. Objects on other nodes (VTOCX bit 31) and directory entries whose VTOCX
+//! **Limits.** Objects on other nodes (VTOCX bit 31) and directory entries whose VTOCX
 //! hint doesn't match the object's UID are listed as unreadable, rather than looked up through the
-//! UID hash. Disks with per-block 32-byte headers (pre-SCSI controllers) aren't handled.
+//! UID hash. Disks whose controller keeps a 32-byte header in front of every 1024-byte sector
+//! (ESDI / ANSI Winchesters, MAME's `.awd`) are read with the headers skipped.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -31,6 +32,20 @@ use disk_core::filesystem::{Filesystem, FilesystemError};
 
 /// Last eight bytes of a VTOCE block: this magic, then the block's own address.
 const VTOCE_BLOCK_MAGIC: u32 = 0xFEDC_A984;
+/// Header in front of each 1024-byte sector on disks behind a header-keeping controller.
+pub const BLOCK_HEADER: u64 = 32;
+/// Sector of data a header covers.
+const SECTOR: u64 = 1024;
+
+/// Byte position of logical byte `x` of block `n`, for a volume at `base` whose blocks of
+/// `block` bytes hold `hdr` header bytes in front of every 1024-byte sector.
+pub fn block_pos(base: u64, n: u64, block: u64, hdr: u64, x: u64) -> u64 {
+    if hdr == 0 {
+        return base + n * block + x;
+    }
+    let stride = SECTOR + hdr;
+    base + n * (block / SECTOR) * stride + (x / SECTOR) * stride + hdr + x % SECTOR
+}
 const LV_VTOC_ROOT: usize = 0x58;
 const LV_NAME: usize = 0x04;
 /// VTOCE fields.
@@ -194,26 +209,41 @@ fn parse_dir_page(p: &[u8], page_no: u32, out: &mut Vec<DirEntry>, children: &mu
 /// Whether the logical volume at `offset` has a Domain/OS LV label and a readable root VTOCE,
 /// and if so its block size.
 pub fn probe<R: Read + Seek>(reader: &mut R, offset: u64) -> Option<u64> {
-    let mut label = [0u8; 0x100];
-    reader.seek(SeekFrom::Start(offset)).ok()?;
-    reader.read_exact(&mut label).ok()?;
-    if be16(&label, 0) > 1 || be16(&label, 2) != 0 {
-        return None;
-    }
-    let root = be32(&label, LV_VTOC_ROOT);
-    if root == 0 || root & 0x8000_0000 != 0 {
-        return None;
-    }
-    let block_no = (root >> 4) as u64;
-    for block in [4096u64, 1024] {
+    probe_layout(reader, offset).map(|(block, _)| block)
+}
+
+/// Block size and per-sector header bytes (32 on disks behind an OMTI-style controller, MAME's
+/// `.awd`) of the logical volume at `offset`.
+pub fn probe_layout<R: Read + Seek>(reader: &mut R, offset: u64) -> Option<(u64, u64)> {
+    let layouts = [
+        (4096u64, 0u64),
+        (1024, 0),
+        (4096, BLOCK_HEADER),
+        (1024, BLOCK_HEADER),
+    ];
+    for (block, hdr) in layouts {
+        let mut label = [0u8; 0x100];
+        if reader.seek(SeekFrom::Start(offset + hdr)).is_err()
+            || reader.read_exact(&mut label).is_err()
+        {
+            continue;
+        }
+        if be16(&label, 0) > 1 || be16(&label, 2) != 0 {
+            continue;
+        }
+        let root = be32(&label, LV_VTOC_ROOT);
+        if root == 0 || root & 0x8000_0000 != 0 {
+            continue;
+        }
+        let block_no = (root >> 4) as u64;
         let mut tail = [0u8; 8];
-        let at = offset + block_no * block + block - 8;
+        let at = block_pos(offset, block_no, block, hdr, block - 8);
         if reader.seek(SeekFrom::Start(at)).is_ok()
             && reader.read_exact(&mut tail).is_ok()
             && be32(&tail, 0) == VTOCE_BLOCK_MAGIC
             && be32(&tail, 4) as u64 == block_no
         {
-            return Some(block);
+            return Some((block, hdr));
         }
     }
     None
@@ -229,21 +259,25 @@ pub struct DomainFilesystem<R> {
     reader: R,
     offset: u64,
     block: u64,
+    /// Header bytes in front of each 1024-byte sector's data: 0, or 32.
+    hdr: u64,
     root: u32,
     volume_name: String,
     total_bytes: u64,
     free_bytes: Option<u64>,
+    /// Label and BAT of an edit, loaded by the first change.
+    edit: Option<write::EditState>,
 }
 
 impl<R: Read + Seek> DomainFilesystem<R> {
     /// Open the logical volume whose label block is at byte `offset`.
     pub fn open(mut reader: R, offset: u64) -> Result<Self, FilesystemError> {
-        let block = probe(&mut reader, offset).ok_or_else(|| {
+        let (block, hdr) = probe_layout(&mut reader, offset).ok_or_else(|| {
             FilesystemError::Parse("no Domain/OS logical volume label with a readable root".into())
         })?;
         let mut label = vec![0u8; block as usize];
         reader
-            .seek(SeekFrom::Start(offset))
+            .seek(SeekFrom::Start(offset + hdr))
             .map_err(FilesystemError::Io)?;
         reader.read_exact(&mut label).map_err(FilesystemError::Io)?;
         let volume_name = String::from_utf8_lossy(&label[LV_NAME..LV_NAME + 32])
@@ -262,10 +296,12 @@ impl<R: Read + Seek> DomainFilesystem<R> {
             reader,
             offset,
             block,
+            hdr,
             root: be32(&label, LV_VTOC_ROOT),
             volume_name,
             total_bytes,
             free_bytes: (free <= represented && represented > 0).then_some(free * block),
+            edit: None,
         })
     }
 
@@ -275,10 +311,19 @@ impl<R: Read + Seek> DomainFilesystem<R> {
     }
 
     fn read_block(&mut self, n: u64, buf: &mut [u8]) -> Result<(), FilesystemError> {
-        self.reader
-            .seek(SeekFrom::Start(self.offset + n * self.block))
-            .map_err(FilesystemError::Io)?;
-        self.reader.read_exact(buf).map_err(FilesystemError::Io)
+        let run = if self.hdr == 0 {
+            buf.len()
+        } else {
+            SECTOR as usize
+        };
+        for (i, piece) in buf.chunks_mut(run).enumerate() {
+            let at = block_pos(self.offset, n, self.block, self.hdr, (i * run) as u64);
+            self.reader
+                .seek(SeekFrom::Start(at))
+                .map_err(FilesystemError::Io)?;
+            self.reader.read_exact(piece).map_err(FilesystemError::Io)?;
+        }
+        Ok(())
     }
 
     fn vtoce(&mut self, vtocx: u32) -> Result<Vtoce, FilesystemError> {
@@ -553,6 +598,8 @@ impl<R: Read + Seek + Send> Filesystem for DomainFilesystem<R> {
         Some(self.block)
     }
 }
+
+mod write;
 
 #[cfg(test)]
 mod tests;

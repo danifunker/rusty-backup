@@ -35,7 +35,13 @@ fn home_block(level: u8) -> Vec<u8> {
 }
 
 /// A file header: `extents` as format-2 retrieval pointers, size from `bytes`.
-fn header(fid: u16, ext_fid: u16, extents: &[(u32, u16)], bytes: u64, dir: bool) -> Vec<u8> {
+pub(crate) fn header(
+    fid: u16,
+    ext_fid: u16,
+    extents: &[(u32, u16)],
+    bytes: u64,
+    dir: bool,
+) -> Vec<u8> {
     let mut b = vec![0u8; BLOCK];
     b[0] = 0x28; // ident area at 0x50
     b[1] = 0x64; // map area at 0xC8
@@ -103,7 +109,7 @@ fn dir_block(records: &[Vec<u8>]) -> Vec<u8> {
 
 /// Files: 1 INDEXF, 2 BITMAP, 4 [000000], 7 [USER] dir, 8 HELLO.TXT;2, 9 HELLO.TXT;1,
 /// 10 BIG.DAT (two extents across an extension header, 11).
-fn sample_volume() -> Vec<u8> {
+pub(crate) fn sample_volume() -> Vec<u8> {
     let mut img = vec![0u8; VOL_BLOCKS * BLOCK];
     let mut put_block = |lbn: u64, data: &[u8]| {
         let o = lbn as usize * BLOCK;
@@ -218,7 +224,10 @@ fn versions_names_and_metadata() {
     let hello = &list[1];
     assert_eq!(hello.path, "/USER/HELLO.TXT");
     assert_eq!(hello.size, 13);
-    assert_eq!(hello.modified_unix, Some(631_152_000));
+    // 1990-01-01 00:00 on this host's clock.
+    let local = 631_152_000u64;
+    let want = (local as i64 - disk_core::times::utc_offset_at(local)) as u64;
+    assert_eq!(hello.modified_unix, Some(want));
     assert_eq!(hello.uid, Some(4));
     assert_eq!(hello.gid, Some(1));
     assert_eq!(

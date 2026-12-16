@@ -22,9 +22,26 @@
 //! - **Directories:** 512-byte blocks of entries: tag (u32), entry size (u16), name length (u16),
 //!   the name NUL-padded to 4 bytes, then the full tag.
 //!
-//! The root lists one folder per fileset. **Limits:** read-only; one volume (multi-volume domains
-//! and striped files are refused); clone filesets are listed but holes they inherit from the
-//! original read as zeros; the transaction log is not replayed.
+//! The root lists one folder per fileset. **Limits:** one volume (multi-volume domains and striped
+//! files are refused); clone filesets are listed but holes they inherit from the original read as
+//! zeros; the transaction log is not replayed.
+//!
+//! **Editing** (`write.rs`) is offline and only on a cleanly dismounted domain: the volume state is
+//! DISMOUNTED, the deferred-delete list is empty, and the log's last record (the dismount
+//! checkpoint) names itself as the crash-redo start with nothing to redo, so recovery at the next
+//! mount replays nothing over the edit. Allocation follows the kernel's own rules: mcells from the
+//! BMT's page free list (headed by `BSR_MCELL_FREE_LIST` in BMT page 0 cell 0 on V4, page 1 on V3),
+//! tags from the fileset tag directory's slot and page free lists (1-based links, sequence numbers
+//! with the in-use bit), and whole 8 KB pages from the storage bitmap (set = allocated, one bit per
+//! `stgCluster` blocks, each page's XOR word kept equal to the XOR of its map words). New files have
+//! no frag; a V4 file keeps its first extent in the primary mcell and the rest in extra-extent
+//! mcells, a V3 file all of them behind a shadow-extent mcell. Directories are sequential pages of
+//! 512-byte blocks; entries are inserted first-fit and deleted by merging with free neighbours.
+//! Quota usage (64-byte records on V4, 32-byte on V3, indexed by id) follows each change when the
+//! record's page exists. Deleting a file with a frag (its 1-7 KB tail in the frag file) pushes the
+//! frag's slot onto its group's free list and puts a group that was full back on the tail of its
+//! type's group list in `BSR_BFS_ATTR`. Refused: indexed directories, version-0 frag groups, clone filesets,
+//! and growing the BMT or a tag directory past their allocation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -177,6 +194,13 @@ struct Inode {
 struct Fileset {
     name: String,
     tag: u32,
+    /// The fileset's tag sequence (in-use bit set), stamped into every mcell it owns.
+    seq: u32,
+    clone_id: u32,
+    clone_cnt: u32,
+    num_clones: u32,
+    /// Primary mcell of the fileset's tag directory, whose chain holds `BSR_BFS_ATTR`.
+    attr_mcell: McellId,
     /// Pages of its tag directory.
     tagdir: ExtentMap,
     root_tag: u32,
@@ -215,6 +239,7 @@ pub struct AdvfsFilesystem<R> {
     sets: Vec<Fileset>,
     total_bytes: u64,
     cache: BTreeMap<u64, Vec<u8>>,
+    edit: Option<write::EditState>,
 }
 
 impl<R: Read + Seek> AdvfsFilesystem<R> {
@@ -236,6 +261,7 @@ impl<R: Read + Seek> AdvfsFilesystem<R> {
             sets: Vec::new(),
             total_bytes: end.saturating_sub(offset),
             cache: BTreeMap::new(),
+            edit: None,
         };
         let first = fs.page_at(FIRST_PAGE_BLK)?;
         fs.version = (u32le(&first, 12) >> 27).max(3);
@@ -563,6 +589,11 @@ impl<R: Read + Seek> AdvfsFilesystem<R> {
                         name
                     },
                     tag,
+                    seq: seq as u32,
+                    clone_id: u32le(&attr, 52),
+                    attr_mcell: id,
+                    clone_cnt: u32le(&attr, 56),
+                    num_clones: u32le(&attr, 60),
                     tagdir,
                     root_tag: u32le(&attr, 120),
                     frag_tag: u32le(&attr, 16),
@@ -842,6 +873,8 @@ impl<R: Read + Seek + Send> Filesystem for AdvfsFilesystem<R> {
         self.total_bytes
     }
 }
+
+mod write;
 
 #[cfg(test)]
 mod tests {

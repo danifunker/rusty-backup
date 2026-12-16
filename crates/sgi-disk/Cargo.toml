@@ -1,6 +1,6 @@
 [package]
 name = "sgi-disk"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
@@ -21,7 +21,7 @@ rust173-polyfill = ["disk-core/rust173-polyfill", "part-tables/rust173-polyfill"
 [dependencies]
 anyhow = "1"
 disk-core = { path = "../disk-core", version = "0.3", features = ["fs"] }
-part-tables = { path = "../part-tables", version = "0.2", default-features = false, features = ["sgi"] }
+part-tables = { path = "../part-tables", version = "0.3", default-features = false, features = ["sgi"] }
 fs-unix = { path = "../fs-unix", version = "0.3", default-features = false, features = ["efs"] }
 fs-xfs = { path = "../fs-xfs", version = "0.2", optional = true }
 

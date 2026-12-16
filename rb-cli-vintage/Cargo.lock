@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-apple"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "fs-apollo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "disk-core",
 ]
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "fs-dec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "disk-core",
 ]
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "fs-mac"
-version = "0.2.7"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1718,7 +1718,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "sgi-disk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "disk-core",

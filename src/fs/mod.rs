@@ -2617,6 +2617,17 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     *dpb,
                 )?));
             }
+            // A Lisa File System container, opened whole (the driver writes data and tags).
+            "lisafs" => return Ok(Box::new(lisa::LisaFilesystem::open_editable(reader)?)),
+            // Xenix, UniPlus, MacWorks or GEMDOS inside a raw ProFile; see `profile_volume`.
+            "profile" => return profile_volume::open_editable(reader),
+            // Apollo Domain/OS logical volume, from the PV label's LV list.
+            crate::partition::APOLLO_LV_TYPE => {
+                return Ok(Box::new(domain::DomainFilesystem::open_editable(
+                    reader,
+                    partition_offset,
+                )?));
+            }
             "human68k" => {
                 return Ok(Box::new(human68k::Human68kFilesystem::open(
                     reader,
@@ -2682,6 +2693,18 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "hpfs" => Ok(Box::new(hpfs::HpfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "sysv" => Ok(Box::new(fs_unix::sysv::SysvFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ods" => Ok(Box::new(ods::OdsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "advfs" => Ok(Box::new(fs_dec::advfs::AdvfsFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3275,7 +3298,7 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
         "lisafs" => Ok(Box::new(lisa::LisaFilesystem::open(reader)?)),
         // A raw ProFile image holding Xenix, UniPlus or MacWorks: opened whole, volume found inside.
         "profile" => profile_volume::open(reader),
-        // Apollo Domain/OS logical volume, from the PV label's LV list. Read-only.
+        // Apollo Domain/OS logical volume, from the PV label's LV list.
         crate::partition::APOLLO_LV_TYPE => Ok(Box::new(domain::DomainFilesystem::open(
             reader,
             partition_offset,

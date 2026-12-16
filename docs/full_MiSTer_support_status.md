@@ -90,14 +90,16 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   PowerPC Developer Releases; read + edit + create + fsck, big-endian, no
   inodes — a file's
   metadata is its parent directory entry — with Mac-style type/creator codes),
-  OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (read-only browse + extract and
+  OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (browse + extract, ODS-2 editing
+  checked by VMS 7.3's ANALYZE/DISK_STRUCTURE on the AlphaStation core, and
   whole-disk backup / restore; VAX / Alpha system disks such as the AlphaStation
-  200 core's), Apollo Domain/OS SR10 logical volumes (read-only; the PV label's
+  200 core's), Apollo Domain/OS SR10 logical volumes (browse + edit, edits checked by SR10.4's SALVOL under MAME; the PV label's
   logical volumes and badspot area back up and restore byte-exact), Apple Lisa
   File System on floppies and ProFile hard disks (and the Xenix, UniPlus,
-  MacWorks and GEMDOS volumes other ProFiles hold; read-only, from raw
-  532-byte-block ProFile dumps and DiskCopy 4.2 with tags), System V / Xenix
-  (read-only),
+  MacWorks and GEMDOS volumes other ProFiles hold, which edit in place with the
+  tags kept; Lisa FS itself editable on 0x0f / 0x11, checked by Workshop 3.0 on the
+  Apple-Lisa core, from raw 532-byte-block ProFile dumps and DiskCopy 4.2 with tags), System V / Xenix (read + edit; Xenix 3.0 and UniPlus
+  `fsck` pass after edits on the Apple-Lisa core),
   and the optical-disc filesystems (ISO 9660
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,
   VMS ODS-2, plus the video-game console filesystems Nintendo GameCube / Wii,
@@ -105,7 +107,7 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   below).
 - **Partition tables:** MBR, GPT, APM, Amiga RDB, Atari AHDI, Sun SMI VTOC,
   SGI volume header, Sharp X68000, BSD disklabel (read; incl. Tru64 / Digital
-  UNIX disks, whose AdvFS domains read too), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
+  UNIX disks, whose AdvFS domains read and edit too, checked by Tru64 5.1B's verify on the AlphaStation core), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
   and Linux LVM2 (read, single-disk; LVM2 LVs also edit), the NeXT disk label (NeXTSTEP / OPENSTEP on
   both m68k and Intel) and the Solaris x86 VTOC nested inside an MBR partition
   — every one of them can now be **written** from scratch as well as parsed

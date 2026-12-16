@@ -3,6 +3,36 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.9
+
+### Added
+- Lisa: editing on 0x0f (flat catalog) and 0x11 (B-tree) volumes: create, delete and rename
+  files, and on 0x11 create, delete and rename folders. New files get a leader page, a small
+  map of at most ten extents, labels in the volume's own tag format with the s-list version
+  and the 20-byte checksum, an s-list entry and a catalog entry; deletes free every page with
+  a free label. A B-tree change rebuilds the tree into new nodes before freeing the old ones.
+  DiskCopy 4.2 checksums are rewritten. 0x0e volumes stay read-only.
+- Lisa: a structural reader. When the MDDF, s-list and catalog parse, listing and reading go
+  through them: exact file sizes (LEOF, not whole blocks), real B-tree folders, and file maps
+  instead of tag scans. Raw ProFile dumps are mapped through the Lisa 5:1 interleave and the
+  mapping is checked against every in-use page label. The tag view stays as the fallback.
+
+### Fixed
+- Lisa: floppy relative-page numbers are 16 bits (were masked to 11).
+- Lisa: Widget-order 20-byte tags (file ID at bytes 2-3) are recognised.
+
+## 0.2.8
+
+### Fixed
+- Lisa: deleted files are no longer listed as live `file-XXXX` entries. Deleting a file frees
+  its blocks but leaves their tags, which the reader rebuilt files from; on ProFile volumes a
+  file with no name whose blocks are all free in the allocation bitmap (or whose tags name a
+  page past it) is now deleted: hidden, shown as `file-XXXX [deleted]` with "show deleted",
+  and not counted as used space.
+- Lisa: files no longer lose their first 240 bytes on flat-catalog volumes (`0x0e`, `0x0f`).
+  The "label" that was stripped is not there on any version checked (Lisa OS 1.0, 2.0, 3.x):
+  file data starts at byte 0 of block 0.
+
 ## 0.2.7
 
 ### Added

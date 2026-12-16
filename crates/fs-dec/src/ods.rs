@@ -1,4 +1,5 @@
-//! OpenVMS Files-11 On-Disk Structure, levels 2 and 5 (ODS-2 / ODS-5): read-only browse + extract.
+//! OpenVMS Files-11 On-Disk Structure, levels 2 and 5 (ODS-2 / ODS-5): browse + extract, and
+//! editing on ODS-2.
 //!
 //! Layout (all fields little-endian, 512-byte logical blocks):
 //! - The **home block** at LBN 1 (`hm2$`) carries `DECFILE11B` at 0x1F0, the structure level at 0x0C
@@ -19,9 +20,21 @@
 //! **Names.** The newest version of `NAME.EXT` lists as `NAME.EXT`, older ones as `NAME.EXT;N`;
 //! a name with no type drops its trailing dot; directories drop their `.DIR`.
 //!
-//! **Limits.** Read-only. Files are extracted as stored, so record-format files (variable-length,
-//! VFC) keep their record-length words. Volume sets (relative volume numbers above 1) and ODS-5
-//! symbolic links are not followed.
+//! **Editing** (ODS-2, `write.rs`) works the way the file system does: a new file takes a free
+//! header slot from the index-file bitmap (set bit = in use) inside INDEXF.SYS's allocation, its
+//! sequence number one past what a deleted header there left, and whole clusters from the storage
+//! bitmap (set bit = free), one run if there is one. Its header is a fresh `fh2$` block (ident at
+//! 0x50, map at 0xC8, no ACL) with the parent directory as backlink and `highwater` = `hiblk + 1`.
+//! New files are Stream_LF with carriage-return carriage control; directories are contiguous,
+//! variable-length, no-span files of sorted records (names upper-cased, versions highest first,
+//! each block ended by `0xFFFF`), rewritten whole and moved to a longer run when they outgrow
+//! theirs. A deleted header has its file number and checksum cleared and its index bit freed.
+//! Names follow ODS-2: 39 characters, a dot, 39 more, from `A-Z 0-9 $ _ -`.
+//!
+//! **Limits.** Files are extracted as stored, so record-format files (variable-length, VFC) keep
+//! their record-length words. Volume sets (relative volume numbers above 1) and ODS-5 symbolic
+//! links are not followed. ODS-5 volumes are read-only; editing doesn't grow INDEXF.SYS, write
+//! extension headers, or update disk quotas (`DISKQUOTA REBUILD` fixes a volume that has them).
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -66,12 +79,13 @@ fn word_sum(b: &[u8], words: usize) -> u16 {
     (0..words).fold(0u16, |acc, i| acc.wrapping_add(u16le(b, i * 2)))
 }
 
-/// Seconds since 1970 for a VMS quadword time, if it is set and after 1970.
+/// Seconds since 1970 (UTC) for a VMS quadword time, which is this host's wall clock, if set.
 fn vms_time_to_unix(t: u64) -> Option<u64> {
     if t == 0 {
         return None;
     }
-    (t / 10_000_000).checked_sub(VMS_EPOCH_TO_UNIX_SECS)
+    let local = (t / 10_000_000).checked_sub(VMS_EPOCH_TO_UNIX_SECS)?;
+    u64::try_from(local as i64 - disk_core::times::utc_offset_at(local)).ok()
 }
 
 /// The parsed home block fields the reader needs.
@@ -85,6 +99,10 @@ pub struct HomeBlock {
     pub ibmaplbn: u32,
     pub ibmapsize: u32,
     pub maxfiles: u32,
+    /// Files reserved for the volume structure (`hm2$w_resfiles`).
+    pub resfiles: u32,
+    /// Default file protection (`hm2$w_fileprot`).
+    pub fileprot: u16,
     pub volume_name: String,
 }
 
@@ -124,6 +142,8 @@ impl HomeBlock {
             ibmaplbn,
             ibmapsize,
             maxfiles: u32le(b, 0x1C),
+            resfiles: u16le(b, 0x22) as u32,
+            fileprot: u16le(b, 0x36),
             volume_name,
         })
     }
@@ -335,7 +355,7 @@ fn protection_string(p: u16) -> String {
     )
 }
 
-/// A read-only Files-11 ODS-2 / ODS-5 volume.
+/// A Files-11 ODS-2 / ODS-5 volume.
 pub struct OdsFilesystem<R> {
     reader: R,
     offset: u64,
@@ -701,6 +721,8 @@ impl<R: Read + Seek + Send> Filesystem for OdsFilesystem<R> {
         Some(self.home.cluster as u64 * BLOCK64)
     }
 }
+
+mod write;
 
 #[cfg(test)]
 mod tests;

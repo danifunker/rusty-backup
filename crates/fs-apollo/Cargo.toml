@@ -1,11 +1,11 @@
 [package]
 name = "fs-apollo"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Read Apollo Domain/OS (Aegis, SR10) disk volumes"
+description = "Read and edit Apollo Domain/OS (Aegis, SR10) disk volumes"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["filesystem", "apollo", "domain-os", "retro", "disk-image"]

@@ -3,6 +3,10 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.1
+
+Depends on `part-tables` 0.3 (its `ApolloDiskLabel` gained a field); no change here.
+
 ## 0.1.0
 
 First release. Moved out of rusty-backup's `src/partition/sgi_hdd_builder.rs`

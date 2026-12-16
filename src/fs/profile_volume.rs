@@ -4,16 +4,19 @@
 //! an MFS or HFS volume behind its boot area, in the Lisa driver's 5:1 interleaved order; GEMDOS
 //! (GEM on the Lisa) leaves a FAT12 volume without its boot sector, which is synthesized (see
 //! `dsk_apple::profile`). A boot-only disk (BLU, the Selector) opens as the carve view of its data.
-//! The image itself stays whole, tags and all, for backup; only browsing goes through the view.
+//! The image itself stays whole, tags and all, for backup; browsing and editing go through the view,
+//! and an edit rewrites only data bytes, never a tag.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use dsk_apple::profile::{
     detect_raw_profile, gemdos_boot_sector, ProfileDataReader, Sector0Overlay,
 };
 use fs_unix::sysv;
 
-use super::{open_filesystem, Filesystem, FilesystemError};
+use super::{
+    open_editable_filesystem, open_filesystem, EditableFilesystem, Filesystem, FilesystemError,
+};
 
 /// How far into the data a volume may start, in 512-byte blocks.
 const SCAN_BLOCKS: u64 = 8192;
@@ -87,5 +90,31 @@ pub fn open<R: Read + Seek + Send + 'static>(
             view(false),
             0,
         )?)),
+    }
+}
+
+/// [`open`] for editing: the same view, written through with every tag left alone.
+pub fn open_editable<R: Read + Write + Seek + Send + 'static>(
+    reader: R,
+) -> Result<Box<dyn EditableFilesystem>, FilesystemError> {
+    let reader: Box<dyn crate::rbformats::ReadWriteSeek> = Box::new(reader);
+    let (vol, mut reader) =
+        locate(reader).ok_or_else(|| FilesystemError::Parse("not a raw ProFile image".into()))?;
+    let layout = detect_raw_profile(&mut reader)
+        .ok_or_else(|| FilesystemError::Parse("not a raw ProFile image".into()))?;
+    let view = |interleaved| -> Box<dyn crate::rbformats::ReadWriteSeek> {
+        Box::new(ProfileDataReader::new(reader, layout, interleaved))
+    };
+    match vol {
+        ProfileVolume::Unix(off) => open_editable_filesystem(view(false), off, 0, None),
+        ProfileVolume::Mac(off) => open_editable_filesystem(view(true), off, 0, None),
+        ProfileVolume::Gemdos(bs) => {
+            let fat: Box<dyn crate::rbformats::ReadWriteSeek> =
+                Box::new(Sector0Overlay::new(view(false), *bs));
+            open_editable_filesystem(fat, 0, 0, None)
+        }
+        ProfileVolume::Unknown => Err(FilesystemError::Unsupported(
+            "this ProFile holds boot blocks only; there is no volume to edit".into(),
+        )),
     }
 }
