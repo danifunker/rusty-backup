@@ -453,6 +453,26 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
     /// Set or clear `n` clusters from `first`, keeping each SBM page's XOR word.
     fn sbm_mark(&mut self, first: u64, n: u64, used: bool) -> Result<(), FilesystemError> {
         let sbm = self.edit_state()?.sbm.clone();
+        // Check the whole run first, so a bad bit stops the change before any page is written.
+        let mut c = first;
+        while c < first + n {
+            let pno = c / SBM_BITS;
+            let blk = map_page(&sbm, pno).ok_or_else(|| {
+                FilesystemError::InvalidData(format!("SBM page {pno} not mapped"))
+            })?;
+            let pg = self.page_at(blk)?;
+            while c < first + n && c / SBM_BITS == pno {
+                let bit = c % SBM_BITS;
+                let v = u32le(&pg, 8 + (bit / 32) as usize * 4);
+                if (v & 1 << (bit % 32) != 0) == used {
+                    return Err(FilesystemError::InvalidData(format!(
+                        "storage cluster {c} is already {}",
+                        if used { "allocated" } else { "free" }
+                    )));
+                }
+                c += 1;
+            }
+        }
         let mut c = first;
         while c < first + n {
             let pno = c / SBM_BITS;
@@ -781,10 +801,18 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
             i = end - 1;
             cap = XTRA_DESCS;
         }
-        let ids: Vec<McellId> = groups
-            .iter()
-            .map(|_| self.alloc_mcell())
-            .collect::<Result<_, _>>()?;
+        let mut ids: Vec<McellId> = Vec::with_capacity(groups.len());
+        for _ in &groups {
+            match self.alloc_mcell() {
+                Ok(id) => ids.push(id),
+                Err(e) => {
+                    for id in ids {
+                        let _ = self.free_mcell(id);
+                    }
+                    return Err(e);
+                }
+            }
+        }
         for (k, g) in groups.iter().enumerate() {
             let next = ids.get(k + 1).copied();
             let mut d = vec![0u8; if !v4 && k == 0 { SHADOW_LEN } else { XTRA_LEN }];
@@ -994,17 +1022,25 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
             };
             let mut pg = self.page_at(blk)?;
             let last = u32le(&pg, DIR_TRAILER) as usize;
+            if last >= DIR_TRAILER {
+                return Err(FilesystemError::InvalidData(format!(
+                    "directory page {p}: last entry offset {last:#x}"
+                )));
+            }
             let mut o = 0usize;
             while o <= last {
                 let size = u16le(&pg, o + 4) as usize;
-                if size < 12 {
-                    break;
+                if size < 12 || o + size > PAGE || (o == last) != (o + size == PAGE) {
+                    return Err(FilesystemError::InvalidData(format!(
+                        "directory page {p}: malformed entry at {o:#x}"
+                    )));
                 }
                 let room = if o == last { size - 12 } else { size };
                 if u32le(&pg, o) == 0 && room >= need {
                     let rest = room - need;
                     let mine = if rest >= DIR_MIN_FREE { need } else { size };
-                    pg[o..o + mine.min(size)].fill(0);
+                    // The last entry's size covers the page trailer, which must stay.
+                    pg[o..o + mine.min(room)].fill(0);
                     let e = dir_entry(tag, name, mine);
                     pg[o..o + need].copy_from_slice(&e[..need]);
                     put16(&mut pg, o + 4, mine as u16);
@@ -1076,13 +1112,20 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
             .ok_or_else(|| FilesystemError::InvalidData("directory page not mapped".into()))?;
         let mut pg = self.page_at(blk)?;
         let last = u32le(&pg, DIR_TRAILER) as usize;
+        let size = u16le(&pg, at + 4) as usize;
+        if last >= DIR_TRAILER || at > last || size < 12 || at + size > PAGE {
+            return Err(FilesystemError::InvalidData(format!(
+                "directory page {page}: malformed entry at {at:#x}"
+            )));
+        }
         put32(&mut pg, at, 0);
         let start = at - at % DIR_BLOCK;
         let mut prev = None;
         let mut o = start;
         while o < at {
             let s = u16le(&pg, o + 4) as usize;
-            if s < 12 {
+            if s < 12 || o + s > at {
+                prev = None;
                 break;
             }
             prev = Some(o);
@@ -1242,13 +1285,85 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
         };
         let parent_tag = self.tag_of(set, dir)?;
         let runs = self.alloc_pages(pages as u32, is_dir)?;
-        let primary = self.alloc_mcell()?;
-        let second = if is_dir {
-            Some(self.alloc_mcell()?)
-        } else {
-            None
-        };
-        let tag = self.alloc_tag(set, primary)?;
+        let mut cells = Vec::new();
+        let mut tag = None;
+        let made = (|| {
+            cells.push(self.alloc_mcell()?);
+            if is_dir {
+                cells.push(self.alloc_mcell()?);
+            }
+            tag = Some(self.alloc_tag(set, cells[0])?);
+            self.fill_new(
+                set,
+                dir,
+                name,
+                mode,
+                &fsx,
+                set_tag,
+                &inherit,
+                parent_tag,
+                owner,
+                &pino,
+                data,
+                &runs,
+                &cells,
+                tag.expect("set above"),
+                len,
+            )
+        })();
+        if let Err(e) = made {
+            // Give back everything the create took, newest first; a failure here is reported as e.
+            if let Some(t) = tag {
+                if let Ok((next, chain)) = self.file_mcells(cells[0]) {
+                    for id in next.into_iter().chain(chain) {
+                        if !cells.contains(&id) {
+                            let _ = self.free_mcell(id);
+                        }
+                    }
+                }
+                let _ = self.free_tag(set, t.0);
+            }
+            for id in cells.into_iter().rev() {
+                let _ = self.free_mcell(id);
+            }
+            let _ = self.free_runs(&runs);
+            self.cache.clear();
+            return Err(e);
+        }
+        let (uid, gid) = made.expect("checked above");
+        if is_dir {
+            self.edit_stat(pid, |st| put32(st, 76, u32le(st, 76) + 1))?;
+        }
+        self.quota(set, uid, gid, pages as i64 * BLKS_PER_PAGE as i64, 1)?;
+        self.cache.clear();
+        let list = self.list_directory(parent)?;
+        list.into_iter()
+            .find(|e| e.name == name)
+            .ok_or_else(|| FilesystemError::NotFound(name.into()))
+    }
+
+    /// Write a new object's mcells, extents and pages, then name it in `dir`: `(uid, gid)`.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_new(
+        &mut self,
+        set: usize,
+        dir: u32,
+        name: &str,
+        mode: u32,
+        fsx: &Fileset,
+        set_tag: (u32, u32),
+        inherit: &[u8],
+        parent_tag: (u32, u32),
+        owner: (Option<u32>, Option<u32>),
+        pino: &Inode,
+        data: Option<(&mut dyn Read, u64)>,
+        runs: &[Run],
+        cells: &[McellId],
+        tag: (u32, u32),
+        len: u64,
+    ) -> Result<(u32, u32), FilesystemError> {
+        let is_dir = mode & S_IFMT == S_IFDIR;
+        let (primary, second) = (cells[0], cells.get(1).copied());
 
         let mut attr = vec![0u8; ATTR_LEN];
         put32(&mut attr, 0, 3);
@@ -1258,7 +1373,7 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
             put32(&mut attr, 28, 2);
             put32(&mut attr, 32, 1);
         } else {
-            attr[28..28 + INHERIT_LEN].copy_from_slice(&inherit);
+            attr[28..28 + INHERIT_LEN].copy_from_slice(inherit);
         }
         let mut xt = vec![0u8; XTNTS_LEN];
         put32(&mut xt, 20, BLKS_PER_PAGE as u32);
@@ -1290,10 +1405,10 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
         );
         self.put_mcell(primary, &cell)?;
         if let Some(sid) = second {
-            let c = build_cell(None, 1, tag, set_tag, &[(BSR_BF_INHERIT_ATTR, &inherit)]);
+            let c = build_cell(None, 1, tag, set_tag, &[(BSR_BF_INHERIT_ATTR, inherit)]);
             self.put_mcell(sid, &c)?;
         }
-        self.set_extents(primary, tag, set_tag, &runs)?;
+        self.set_extents(primary, tag, set_tag, runs)?;
 
         if is_dir {
             let mut pg = empty_dir_page();
@@ -1308,7 +1423,7 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
         } else if let Some((src, n)) = data {
             let mut buf = vec![0u8; PAGE];
             let mut left = n;
-            for r in &runs {
+            for r in runs {
                 for k in 0..r.pages {
                     let take = left.min(PAGE64) as usize;
                     buf.fill(0);
@@ -1320,15 +1435,7 @@ impl<R: Read + Write + Seek + Send> AdvfsFilesystem<R> {
             }
         }
         self.dir_insert(set, dir, name, tag)?;
-        if is_dir {
-            self.edit_stat(pid, |st| put32(st, 76, u32le(st, 76) + 1))?;
-        }
-        self.quota(set, uid, gid, pages as i64 * BLKS_PER_PAGE as i64, 1)?;
-        self.cache.clear();
-        let list = self.list_directory(parent)?;
-        list.into_iter()
-            .find(|e| e.name == name)
-            .ok_or_else(|| FilesystemError::NotFound(name.into()))
+        Ok((uid, gid))
     }
 }
 
@@ -1500,11 +1607,13 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for AdvfsFilesystem<R> {
             put32(st, 16, gid);
             Self::touch(st, false);
         })?;
-        let blocks = runs_of(&ino.map)
+        let mut blocks = runs_of(&ino.map)
             .iter()
             .map(|r| r.pages as i64)
             .sum::<i64>()
             * BLKS_PER_PAGE as i64;
+        // Delete refunds the frag with the pages, so the owner change moves it too.
+        blocks += ino.frag_kb as i64 * 2;
         self.quota(set, ino.uid, ino.gid, -blocks, -1)?;
         self.quota(set, uid, gid, blocks, 1)?;
         self.cache.clear();
