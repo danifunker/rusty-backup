@@ -251,3 +251,46 @@ fn interior_pages_and_stale_hints() {
         Some("VTOC hint names another object")
     );
 }
+
+/// The same volume as a header-keeping controller stores it: a 32-byte header per 1024 bytes.
+fn with_headers(flat: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, sector) in flat.chunks(1024).enumerate() {
+        let mut hdr = [0u8; 32];
+        put32(&mut hdr, 28, (i / 4) as u32);
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(sector);
+    }
+    out
+}
+
+#[test]
+fn reads_through_sector_headers() {
+    let img = with_headers(&sample_lv());
+    assert_eq!(
+        probe_layout(&mut Cursor::new(img.clone()), 0),
+        Some((4096, 32))
+    );
+    let mut fs = DomainFilesystem::open(Cursor::new(img), 0).expect("open");
+    let mut flat = open();
+    let root = fs.root().unwrap();
+    let list = fs.list_directory(&root).unwrap();
+    let flat_root = flat.root().unwrap();
+    let flat_list = flat.list_directory(&flat_root).unwrap();
+    let names = |l: &[FileEntry]| {
+        l.iter()
+            .map(|e| (e.name.clone(), e.size))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&list), names(&flat_list));
+    for e in list.iter().filter(|e| e.is_file()) {
+        assert_eq!(
+            fs.read_file(e, usize::MAX).unwrap(),
+            flat.read_file(e, usize::MAX).unwrap()
+        );
+    }
+    assert_eq!(
+        block_pos(100, 2, 4096, 32, 1025),
+        100 + 8 * 1056 + 1056 + 32 + 1
+    );
+}
