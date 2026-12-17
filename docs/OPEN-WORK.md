@@ -315,6 +315,17 @@ folder of tape files.
 
 ---
 
+### 3.7 NTFS fsck — from v1 to Windows-written volumes
+
+The v1 checker (`crates/fs-pc/src/ntfs_fsck.rs`) is trustworthy only on volumes
+our formatter wrote. [`ntfs_fsck_plan.md`](ntfs_fsck_plan.md) has the phases and
+the fixture list. Phase 0 (in progress, 2026-12-17): `scripts/ntfs-chkdsk.ps1`
+(host chkdsk, read-only attach) and `scripts/ntfs-fixtures.ps1` (Windows 11
+fixtures with verdicts) are written; neither has run elevated yet, and the
+fixtures are not in the corpus. Phase 1 fixes the v1 gaps: per-cluster
+`HashMap` memory, the `$ATTRIBUTE_LIST` gate on bitmap repair, and clearing
+VolumeDirty without checking `$LogFile`.
+
 ## 4. Clonezilla import — remaining gaps
 
 GPT support shipped. The remaining gaps are LVM and RAID. Both are real

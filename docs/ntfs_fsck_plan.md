@@ -1,0 +1,117 @@
+# NTFS fsck: plan and fixtures
+
+`crates/fs-pc/src/ntfs_fsck.rs` is a working v1: it reconciles `$Bitmap` against
+an MFT walk, resyncs `$MFTMirr` and the backup boot sector, and clears the
+VolumeDirty flag. This plan takes it from "clean on volumes we formatted" to
+"trustworthy on a disk real Windows wrote". Windows `chkdsk` is the arbiter
+throughout; `docs/fsck.md` has the shared fsck architecture.
+
+## Phases
+
+| Phase | Scope | Repairs |
+|---|---|---|
+| 0 | Oracle and fixtures: `scripts/ntfs-chkdsk.ps1` (host `chkdsk`, read-only mount), `scripts/ntfs-fixtures.ps1` (Windows-written volumes), the crate's `chkdsk` test made to run and to fail loudly | none |
+| 1 | Fix v1: cluster ownership in two bitsets instead of a per-cluster `HashMap`; lift the `$ATTRIBUTE_LIST` gate (the walk already visits extension records); follow `$MFT`'s own attribute list; read the `$LogFile` restart area and refuse to clear VolumeDirty unless the log is clean and the volume is not hibernated | existing four, made safe |
+| 2 | Per-record checks: fixups / USA, `FILE` vs `BAAD`, bytes-in-use, attribute bounds and end marker, unique instance ids, non-resident size invariants, run-list length vs allocated size, extension records' base reference, `$MFT:$BITMAP` vs IN_USE | `$MFT:$BITMAP` rebuild |
+| 3 | Index checks: every `$I30` entry names a live record with a matching sequence number and `$FILE_NAME`; collation order (via `$UpCase`); INDX fixups; index `$BITMAP`; orphans; hard-link counts | report-only first; dangling entries later through edit mode's B-tree code |
+| 4 | Optional: `$Secure` (`$SDS` / `$SII` / `$SDH`), `$UpCase` sanity, `$Extend` indexes (`$ObjId`, `$Reparse`, `$Quota`) | report-only |
+
+Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
+(`chkdsk /r`).
+
+## Fixtures
+
+Every fixture carries its `chkdsk` verdict, recorded once by
+`scripts/ntfs-chkdsk.ps1` and stored beside it, so a test compares our verdict
+with Windows' without needing Windows. Corpus fixtures go through the catalogue
+(`regression-tests/FIXTURES.md`); only tiny ones are committed under `tests/fixtures/`.
+
+### Have
+
+| Id | What | Used by |
+|---|---|---|
+| `test_ntfs.img.zst` (repo) | Our formatter, NTFS 3.1, tiny | crate unit tests |
+| `fs.ntfs.base.hd` | Same volume, corpus copy | Win7 `chkdsk` oracle |
+| `fs.ntfs.nt4-alpha-wks.hd`, `fs.ntfs.nt4-ppc.hd`, `fs.ntfs.nt4-tse-wtsrv.hd` | Real NT 4.0, NTFS 1.2 | 1.2 regression in every phase |
+| `fmt.gho.ntfs-compressed.hd` | NTFS inside a Ghost image | not usable for fsck (no raw volume) |
+
+### Installed-system disks on hand (local corpus only: full Windows installs, not redistributable)
+
+Checked read-only with v1 fsck on 2026-12-17. Every one carries `$ATTRIBUTE_LIST`,
+so v1 refuses to offer bitmap repair on all of them.
+
+| Proposed id | Volume | v1 fsck | Covers |
+|---|---|---|---|
+| `fs.ntfs.w2k-as.hd` | Windows 2000 Advanced Server, NTFS 3.0, 50 GB, 3.1 GB used | clean | C `w2k-basic` |
+| `fs.ntfs.w2k-srv-ntfs12.hd` | Windows 2000 Server, but the volume is NTFS 1.2, 10 GB | 37 clusters `BitmapUsedButFree` | Phase 1: real damage or our false positive; chkdsk decides |
+| `fs.ntfs.w2k3-std.hd` | Server 2003 (NT 5.2), NTFS 3.1, `$LogFile` 1.1, 20 GB | clean | C `xp-basic` (same NTFS and log versions as XP) |
+| `fs.ntfs.win10-x86.hd` | Windows 10, NTFS 3.1, `$LogFile` 2.0, 60 GB, 181k files | clean, 20 s, 221 MB peak | real 2.0 log; memory evidence for Phase 1. Not hibernated (no `hiberfil.sys`) |
+| (Win7 VM disk) | qcow2 overlay; rb-cli cannot open it alone | - | C `win7-*` once its base is unpacked |
+
+### A. Windows-written clean volumes (`scripts/ntfs-fixtures.ps1`, Windows 11)
+
+| Id | Content | Phase |
+|---|---|---|
+| `fs.ntfs.win11-basic.hd` | 64 MB, 4 KiB clusters, a small tree | 0 (baseline), all |
+| `fs.ntfs.win11-c512.hd` | 512 B clusters | 1, 2 |
+| `fs.ntfs.win11-c64k.hd` | 64 KiB clusters | 1, 2 |
+| `fs.ntfs.win11-attrlist.hd` | A file with 300 hard links and two interleaved, heavily fragmented files: both force `$ATTRIBUTE_LIST` | 1, 2, 3 |
+| `fs.ntfs.win11-mftfrag.hd` | `$MFT` grown into hundreds of 64 KiB holes, best effort at an `$MFT` with its own attribute list | 1 |
+| `fs.ntfs.win11-features.hd` | Compressed and sparse files, alternate streams, junction, symlink, hard links, object ids, `$UsnJrnl`, quota tracking, 8.3 names, Unicode names, resident / non-resident / empty files | 2, 3, 4 |
+| `fs.ntfs.win11-bigdir.hd` | 8000 entries in one directory (a multi-level `$I30` B-tree) | 3 |
+
+### B. Volume states (same script)
+
+| Id | State | Phase |
+|---|---|---|
+| `fs.ntfs.win11-dirty.hd` | `fsutil dirty set`, then a clean detach: dirty bit set, `$LogFile` clean | 1 (safe to clear) |
+| `fs.ntfs.win11-unclean.hd` | Raw disk read while files are being written: `$LogFile` not clean | 1 (must refuse) |
+| `fs.ntfs.win11-dirty-unclean.hd` | Both | 1 (must refuse) |
+
+### C. Older Windows (a VM; Windows 11 cannot write these)
+
+Windows 8 and later write `$LogFile` 2.0; Windows 2000, XP and 7 write 1.1. The
+Phase 1 log check must read both.
+
+| Id | Source | Phase |
+|---|---|---|
+| `fs.ntfs.win7-features.hd` | The Win7 emulator (`regression-tests/oracles/win7`): a populated volume, clean shutdown | 1, 2, 3 |
+| `fs.ntfs.win7-unclean.hd` | The same, VM reset mid-write | 1 |
+| `fs.ntfs.xp-basic.hd` | Windows XP in 86Box or QEMU: NTFS 3.1 as XP leaves it | 1, 2 |
+| `fs.ntfs.w2k-basic.hd` | Windows 2000: NTFS 3.0 | 1, 2 (optional) |
+| `fs.ntfs.win10-hibernated.hd` | A data disk left by Fast Startup | 1 (optional, must refuse) |
+
+### D. Damaged volumes (made by a Rust helper from A, one per check)
+
+Each is a deterministic mutation of a clean fixture with its `chkdsk` verdict
+recorded. They are built in the phase that adds the check, not up front.
+
+- **Phase 1:** leaked cluster; used-but-free cluster; two files sharing a run;
+  a run past the volume end; `$MFTMirr` mismatch; backup boot mismatch.
+- **Phase 2:** bad USA / fixup; `BAAD` record; bytes-in-use past the record;
+  attribute overrunning the record; duplicate instance id; `$MFT:$BITMAP` bit
+  clear for a used record and set for a free one; extension record with a wrong
+  base reference; data size above allocated size; initialized size above data
+  size; run list shorter than the allocated size.
+- **Phase 3:** index entry naming a free record; sequence-number mismatch;
+  index key differing from the record's `$FILE_NAME`; entries out of order; INDX
+  block with a bad fixup; index `$BITMAP` off by one block; file missing from its
+  parent's index; wrong link count.
+- **Phase 4:** security id with no `$SDS` entry; `$SII` / `$SDH` disagreeing;
+  altered `$UpCase`.
+
+### E. Scale (generated on demand, never stored)
+
+A 100 GB+ volume from `rb-cli new volume ntfs` on a sparse target (Linux; Windows
+files are not sparse by default), to prove the Phase 1 memory bound.
+
+## Running the Phase 0 tools
+
+Both scripts need an elevated PowerShell 7 prompt (VHD attach requires it).
+
+    pwsh -File scripts/ntfs-chkdsk.ps1 -Image vol.img           # 0 clean, 1 problems, 2 harness error
+    pwsh -File scripts/ntfs-fixtures.ps1 -OutDir C:\Temp\ntfs-fx   # sets A and B, with verdicts
+
+The crate test `oracle_chkdsk_agrees_after_repair` and its control run only with
+`RB_CHKDSK_ORACLE=1`; with it set, a harness that cannot run is a failure, not a
+skip. `chkdsk` output is matched in English, so run them on an English Windows.

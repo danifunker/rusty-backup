@@ -691,166 +691,68 @@ mod tests {
         assert!(!r2.warnings.iter().any(|w| w.code == "VolumeDirty"));
     }
 
-    // ---- Oracle cross-check against Windows `chkdsk`. ----
-    //
-    // `chkdsk` needs a mounted volume with a drive letter; we mount the raw
-    // image via `Mount-DiskImage` (works on fixed VHD only, so we wrap the raw
-    // image in a fixed VHD footer at test time). Gated to Windows.
+    // ---- Oracle: Windows chkdsk via scripts/ntfs-chkdsk.ps1 (docs/ntfs_fsck_plan.md). ----
+
+    /// Mark one free cluster allocated in `$Bitmap`: a leak both our fsck and chkdsk report.
+    fn leak_one_cluster(img: &mut Img) {
+        let (g, mut bm) = read_bitmap(img);
+        let free = (0..g.total_clusters)
+            .find(|&c| (c / 8) < bm.len() as u64 && bm[(c / 8) as usize] & (1 << (c % 8)) == 0)
+            .expect("a free cluster");
+        bm[(free / 8) as usize] |= 1 << (free % 8);
+        write_bitmap(img, &bm);
+    }
+
+    /// Some(true) when chkdsk finds the volume clean; None when the oracle is not opted in.
+    /// Opt in with RB_CHKDSK_ORACLE=1 from an elevated prompt; once in, a harness error fails.
     #[cfg(windows)]
-    #[test]
-    fn oracle_chkdsk_agrees_after_repair() {
+    fn chkdsk_says_clean(img: &Img) -> Option<bool> {
         use std::process::Command;
         use std::sync::atomic::{AtomicU32, Ordering};
         static NONCE: AtomicU32 = AtomicU32::new(0);
 
-        // Corrupt a bitmap bit, repair with our code, then run chkdsk /f on
-        // the mounted image. Exit code 0 means the volume is fully clean.
-        let mut img = load();
-        let (g, mut bm) = read_bitmap(&mut img);
-        let leaked = (0..g.total_clusters)
-            .find(|&c| {
-                let byte = (c / 8) as usize;
-                let off = (c % 8) as u8;
-                byte < bm.len() && bm[byte] & (1 << off) == 0
-            })
-            .unwrap();
-        let byte = (leaked / 8) as usize;
-        let off = (leaked % 8) as u8;
-        bm[byte] |= 1 << off;
-        write_bitmap(&mut img, &bm);
-        run_repair(&mut img);
-
+        if std::env::var_os("RB_CHKDSK_ORACLE").is_none() {
+            eprintln!("skipping: set RB_CHKDSK_ORACLE=1 in an elevated prompt to run chkdsk");
+            return None;
+        }
         let n = NONCE.fetch_add(1, Ordering::Relaxed);
-        let img_path = std::env::temp_dir().join(format!("rb_ntfs_{}_{n}.img", std::process::id()));
-        let vhd_path = std::env::temp_dir().join(format!("rb_ntfs_{}_{n}.vhd", std::process::id()));
-        std::fs::write(&img_path, img.get_ref()).unwrap();
-
-        // Build a fixed VHD by copying the raw image and appending a 512-byte
-        // fixed-VHD footer with a valid checksum. Mount-DiskImage refuses raw
-        // .img, but a fixed VHD is just image bytes + footer.
-        let raw = std::fs::read(&img_path).unwrap();
-        let footer = fixed_vhd_footer(raw.len() as u64);
-        let mut wrapped = raw;
-        wrapped.extend_from_slice(&footer);
-        std::fs::write(&vhd_path, &wrapped).unwrap();
-
-        // Try to mount; if elevation / VHDs aren't available, skip.
-        let mount = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "$m = Mount-DiskImage -ImagePath '{}' -PassThru -ErrorAction Stop; \
-                     ($m | Get-Disk | Get-Partition | Where-Object DriveLetter | \
-                     Select-Object -First 1 -ExpandProperty DriveLetter)",
-                    vhd_path.display()
-                ),
-            ])
+        let path = std::env::temp_dir().join(format!("rb_ntfs_{}_{n}.img", std::process::id()));
+        std::fs::write(&path, img.get_ref()).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/ntfs-chkdsk.ps1");
+        let out = Command::new("pwsh")
+            .args(["-NoProfile", "-File", script, "-Image"])
+            .arg(&path)
             .output();
-        let letter = match mount {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-            _ => {
-                eprintln!("skipping: cannot Mount-DiskImage (likely non-admin or no Hyper-V PS)");
-                let _ = std::fs::remove_file(&img_path);
-                let _ = std::fs::remove_file(&vhd_path);
-                return;
-            }
-        };
-        if letter.is_empty() {
-            eprintln!("skipping: mounted VHD did not expose a drive letter");
-            let _ = Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    &format!("Dismount-DiskImage -ImagePath '{}'", vhd_path.display()),
-                ])
-                .output();
-            let _ = std::fs::remove_file(&img_path);
-            let _ = std::fs::remove_file(&vhd_path);
-            return;
+        let _ = std::fs::remove_file(&path);
+        let out = out.expect("run pwsh (PowerShell 7) for the chkdsk oracle");
+        let text = String::from_utf8_lossy(&out.stdout);
+        match out.status.code() {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => panic!("chkdsk oracle could not run:\n{text}"),
         }
-
-        // Read-only check: chkdsk without /f. Exit 0 == clean.
-        let out = Command::new("chkdsk").arg(format!("{letter}:")).output();
-        let _ = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!("Dismount-DiskImage -ImagePath '{}'", vhd_path.display()),
-            ])
-            .output();
-        let _ = std::fs::remove_file(&img_path);
-        let _ = std::fs::remove_file(&vhd_path);
-
-        let ok = out.map(|o| o.status.success()).unwrap_or(false);
-        assert!(ok, "chkdsk should find our repaired volume clean");
-    }
-
-    /// Build a 512-byte fixed VHD footer for a raw image of `size` bytes.
-    /// The footer is the standard Conner/Connectix "conectix" layout with
-    /// disk_type=2 (fixed) and a valid checksum. Enough for Mount-DiskImage
-    /// to accept the file as a VHD.
-    #[cfg(windows)]
-    fn fixed_vhd_footer(size: u64) -> [u8; 512] {
-        let mut f = [0u8; 512];
-        f[0..8].copy_from_slice(b"conectix");
-        f[8..12].copy_from_slice(&0xFFFFFFFFu32.to_be_bytes()); // features
-        f[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // file format version
-        f[16..24].copy_from_slice(&0xFFFF_FFFF_FFFF_FFFFu64.to_be_bytes()); // data offset (fixed)
-        f[24..28].copy_from_slice(&0u32.to_be_bytes()); // timestamp
-        f[28..32].copy_from_slice(b"rbcp"); // creator app
-        f[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // creator ver
-        f[36..40].copy_from_slice(b"Wi2k"); // creator host os
-        f[40..48].copy_from_slice(&size.to_be_bytes()); // original size
-        f[48..56].copy_from_slice(&size.to_be_bytes()); // current size
-                                                        // CHS geometry: cylinders / heads / sectors_per_track. Compute a
-                                                        // best-effort geometry per the VHD spec (any consistent triple works
-                                                        // for fixed VHDs).
-        let sectors = size / 512;
-        let (cyls, heads, spt) = chs_from_sectors(sectors);
-        f[56..58].copy_from_slice(&cyls.to_be_bytes());
-        f[58] = heads;
-        f[59] = spt;
-        f[60..64].copy_from_slice(&2u32.to_be_bytes()); // disk type = fixed
-                                                        // unique id (16 bytes at 68..84) left zero
-                                                        // saved state (byte 84) left zero
-                                                        // Checksum: ones' complement of the sum of every other byte (bytes
-                                                        // 64..68 held zero during the sum).
-        let mut sum: u32 = 0;
-        for &b in f.iter() {
-            sum = sum.wrapping_add(b as u32);
-        }
-        let cksum = !sum;
-        f[64..68].copy_from_slice(&cksum.to_be_bytes());
-        f
     }
 
     #[cfg(windows)]
-    fn chs_from_sectors(total: u64) -> (u16, u8, u8) {
-        // Per the VHD 1.0 spec's example CHS algorithm. Kept simple; any
-        // consistent triple works for a fixed VHD Mount-DiskImage accepts.
-        let total = total.min(65535 * 16 * 255);
-        let (mut spt, mut heads, mut cyls_times_heads): (u8, u8, u64);
-        if total > 65535 * 16 * 63 {
-            spt = 255;
-            heads = 16;
-            cyls_times_heads = total / spt as u64;
-        } else {
-            spt = 17;
-            cyls_times_heads = total / spt as u64;
-            heads = cyls_times_heads.div_ceil(1024).clamp(4, 16) as u8;
-            if cyls_times_heads >= (heads as u64 * 1024) {
-                spt = 31;
-                heads = 16;
-                cyls_times_heads = total / spt as u64;
-            }
-            if cyls_times_heads >= (heads as u64 * 1024) {
-                spt = 63;
-                heads = 16;
-                cyls_times_heads = total / spt as u64;
-            }
+    #[test]
+    fn oracle_chkdsk_agrees_after_repair() {
+        let mut img = load();
+        leak_one_cluster(&mut img);
+        run_repair(&mut img);
+        if let Some(clean) = chkdsk_says_clean(&img) {
+            assert!(clean, "chkdsk should find our repaired volume clean");
         }
-        let cyls = (cyls_times_heads / heads as u64) as u16;
-        (cyls, heads, spt)
+    }
+
+    // The control: chkdsk must flag the same damage unrepaired, or its "clean" above means nothing.
+    #[cfg(windows)]
+    #[test]
+    fn oracle_chkdsk_control_flags_damage() {
+        let mut img = load();
+        leak_one_cluster(&mut img);
+        assert!(codes(&run_fsck(&mut img)).contains(&"BitmapLeaked".to_string()));
+        if let Some(clean) = chkdsk_says_clean(&img) {
+            assert!(!clean, "chkdsk should flag a leaked cluster");
+        }
     }
 }
