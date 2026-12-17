@@ -3,6 +3,22 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.4
+
+### Added
+- NTFS fsck checks every MFT record (`ntfs_fsck_record`): the update sequence (torn
+  writes), `BAAD` records, header fields (allocated size, bytes in use against the end
+  marker, attribute offset, the 3.1 record number), attribute headers (bounds, type
+  order, names, resident values, unique instance ids below the next-instance counter),
+  run lists (decoding, coverage of the VCN range) and non-resident sizes. A run at LCN -1
+  is sparse: NT 4.0 writes `$BadClus:$Bad` that way.
+- Extension records are checked against their base records' `$ATTRIBUTE_LIST`, both ways.
+- `$MFT:$BITMAP` is reconciled with the records' in-use flags and rebuilt on repair.
+  Records 12 up to the first user record are reserved and left alone: Windows marks
+  12-15 in use and 16-23 free, and older formatters differ.
+- A record that is in use but unreadable, or whose run list is damaged, blocks both
+  bitmap rebuilds, since its clusters are unknown.
+
 ## 0.2.3
 
 ### Fixed

@@ -35,6 +35,18 @@ Open: no log-2.0 volume known to be clean has been read yet (`win11-dirty`
 settles it), and the `$MFT` attribute-list path waits for `win11-mftfrag`.
 chkdsk has not yet judged the NTFS 1.2 disk.
 
+### Phase 2 status (2026-12-17)
+
+Done (fs-pc 0.2.4): every rule in the Phase 2 row, plus extension records both
+ways. On the real disks (Windows 2000 x2, Server 2003, Windows 10: about 220,000
+records) and the NT 4.0 corpus volumes it reports nothing new, so the rules raise
+no false positives on Windows' own output. NT 4.0 writes the sparse `$BadClus:$Bad`
+run as LCN -1 rather than with no offset; the run-list rule accepts both. It also found where our formatter differs from Windows: Windows
+leaves reserved records 12-15 in use and 16-23 free in `$MFT:$BITMAP`, while
+`ntfs_format` marks 12-23 in the bitmap and flags none of them in use. chkdsk has
+accepted that, so the checker exempts the reserved range rather than flag every
+volume we made; matching Windows in the formatter is a separate change.
+
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).
 

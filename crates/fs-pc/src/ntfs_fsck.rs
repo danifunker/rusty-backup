@@ -38,7 +38,10 @@
 
 use std::io::{Read, Seek, Write};
 
-use crate::ntfs::{NtfsFilesystem, NtfsGeom};
+use std::collections::{HashMap, HashSet};
+
+use crate::ntfs::{apply_fixup, NtfsFilesystem, NtfsGeom};
+use crate::ntfs_fsck_record::{attribute_list_refs, check_fixup, check_record, classify, RawState};
 use disk_core::filesystem::{Filesystem, FilesystemError};
 use disk_core::fsck::{FsckIssue, FsckResult, FsckStats, RepairReport};
 
@@ -61,6 +64,50 @@ enum Fix {
     MftMirror,
     /// Clear the `VolumeDirty` bit in `$Volume`'s `$VOLUME_INFORMATION`.
     ClearVolumeDirty,
+    /// Rewrite `$MFT:$BITMAP` from the records' own in-use flags.
+    MftBitmap(Vec<u8>),
+}
+
+/// Per-record findings grouped by code, in the order first seen.
+#[derive(Default)]
+struct FindingLog {
+    order: Vec<&'static str>,
+    by_code: HashMap<&'static str, (u64, Vec<String>)>,
+}
+
+impl FindingLog {
+    fn add(&mut self, code: &'static str, rec: u64, detail: String) {
+        let e = self.by_code.entry(code).or_insert_with(|| {
+            self.order.push(code);
+            (0, Vec::new())
+        });
+        e.0 += 1;
+        if e.1.len() < EXAMPLES {
+            e.1.push(format!("record {rec} ({detail})"));
+        }
+    }
+}
+
+/// What a per-record finding code means, for the report line.
+fn describe(code: &str) -> &'static str {
+    match code {
+        "RecordFixupMismatch" => "a torn write: the update sequence does not match",
+        "RecordBaad" => "marked BAAD by Windows after a torn write",
+        "RecordMissing" => "in use in $MFT:$BITMAP but not a FILE record",
+        "RecordAllocatedSize"
+        | "RecordNumberMismatch"
+        | "RecordBytesInUse"
+        | "RecordAttrOffset" => "a wrong record header field",
+        "RunListMalformed" | "RunListOverrun" | "RunListLength" => "a damaged run list",
+        "AttributeSizes" | "AttributeAllocatedSize" => "inconsistent attribute sizes",
+        "AttributeListMalformed" => "an unreadable $ATTRIBUTE_LIST",
+        "AttributeListDangling" => {
+            "an $ATTRIBUTE_LIST entry naming a record that is not its extension"
+        }
+        "ExtensionRecordOrphan" => "an extension record whose base record is gone",
+        "ExtensionRecordUnlisted" => "an extension record its base's $ATTRIBUTE_LIST does not name",
+        _ => "a damaged attribute header",
+    }
 }
 
 /// What `$LogFile`'s restart area says about the last dismount.
@@ -276,11 +323,66 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     let mut cross_ex: Vec<(u64, u64)> = Vec::new();
     let mut free_ex: Vec<(u64, u64)> = Vec::new();
 
+    // $MFT:$BITMAP marks the records in use; the records' own flags are checked against it.
+    let mft_bitmap = fs.read_mft_bitmap().ok();
+    if mft_bitmap.is_none() {
+        a.warn(
+            "MftBitmapUnreadable",
+            "$MFT's $BITMAP could not be read, so record allocation was not checked".into(),
+        );
+    }
+    let marked = |n: u64| -> Option<bool> {
+        let b = mft_bitmap.as_ref()?.get((n / 8) as usize)?;
+        Some(b & (1u8 << (n % 8)) != 0)
+    };
+    // Records 12 up to the first user record are reserved; formatters disagree on their bits.
+    let reserved = |n: u64| (12..first_user).contains(&n);
+    let mut flags_bm = vec![0u8; (cap as usize).div_ceil(8)];
+    let mut seq = vec![0u16; cap as usize];
+    let mut log = FindingLog::default();
+    // In-use records whose clusters are unknown: unreadable, or with a damaged run list.
+    let mut unknown_in_use = 0u64;
+    let (mut mft_used_free, mut mft_leaked) = (Vec::<u64>::new(), Vec::<u64>::new());
+    let mut extensions: Vec<(u64, u64, u16)> = Vec::new();
+    let mut list_refs: Vec<(u64, u64, u16)> = Vec::new();
+
     for rec_num in 0..cap {
-        let record = match fs.fsck_read_in_use_record(rec_num)? {
-            Some(r) => r,
-            None => continue,
-        };
+        let raw = fs.fsck_read_raw_record(rec_num)?;
+        let in_bitmap = marked(rec_num);
+        let state = classify(&raw);
+        if state != RawState::File {
+            if in_bitmap == Some(true) && !reserved(rec_num) {
+                unknown_in_use += 1;
+                let (code, what) = match state {
+                    RawState::Baad => ("RecordBaad", "BAAD"),
+                    RawState::Empty => ("RecordMissing", "all zeros"),
+                    _ => ("RecordMissing", "no FILE signature"),
+                };
+                log.add(code, rec_num, what.into());
+            }
+            continue;
+        }
+        let flagged = u16::from_le_bytes([raw[0x16], raw[0x17]]) & 0x0001 != 0;
+        if let Err(f) = check_fixup(&raw) {
+            if flagged || in_bitmap == Some(true) {
+                unknown_in_use += 1;
+                log.add(f.code, rec_num, f.detail);
+            }
+            continue;
+        }
+        let mut record = raw;
+        apply_fixup(&mut record)?;
+        if !flagged {
+            if in_bitmap == Some(true) && !reserved(rec_num) {
+                mft_leaked.push(rec_num);
+            }
+            continue;
+        }
+        if in_bitmap == Some(false) && !reserved(rec_num) {
+            mft_used_free.push(rec_num);
+        }
+        flags_bm[(rec_num / 8) as usize] |= 1u8 << (rec_num % 8);
+        seq[rec_num as usize] = u16::from_le_bytes([record[0x10], record[0x11]]);
         a.records_in_use += 1;
 
         let flags = u16::from_le_bytes([record[0x16], record[0x17]]);
@@ -291,6 +393,32 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
             } else {
                 a.files_checked += 1;
             }
+        }
+
+        let found = check_record(&record, rec_num, g.cluster_size);
+        let untraceable = found.iter().any(|f| f.untraceable());
+        for f in found {
+            log.add(f.code, rec_num, f.detail);
+        }
+        let base = u64::from_le_bytes(record[0x20..0x28].try_into().unwrap());
+        if base & 0xFFFF_FFFF_FFFF != 0 {
+            extensions.push((rec_num, base & 0xFFFF_FFFF_FFFF, (base >> 48) as u16));
+        }
+        if untraceable {
+            unknown_in_use += 1;
+            continue;
+        }
+        match fs.fsck_attribute_list(&record) {
+            Ok(Some(al)) => match attribute_list_refs(&al) {
+                Ok(refs) => list_refs.extend(
+                    refs.into_iter()
+                        .filter(|&(r, _)| r != rec_num)
+                        .map(|(r, s)| (rec_num, r, s)),
+                ),
+                Err(f) => log.add(f.code, rec_num, f.detail),
+            },
+            Ok(None) => {}
+            Err(e) => log.add("AttributeListMalformed", rec_num, e.to_string()),
         }
 
         // LCN 0 is a legal run start ($Boot); sparse runs never reach here.
@@ -314,6 +442,87 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
                     }
                 }
             }
+        }
+    }
+
+    // ---- Extension records against their base records' attribute lists. ----
+    let live = |n: u64| n < cap && flags_bm[(n / 8) as usize] & (1u8 << (n % 8)) != 0;
+    let ext_base: HashMap<u64, u64> = extensions.iter().map(|&(r, b, _)| (r, b)).collect();
+    let listed: HashSet<(u64, u64)> = list_refs.iter().map(|&(b, r, _)| (b, r)).collect();
+    for &(rec, base, bseq) in &extensions {
+        if !live(base) || seq[base as usize] != bseq || ext_base.contains_key(&base) {
+            log.add("ExtensionRecordOrphan", rec, format!("base record {base}"));
+        } else if !listed.contains(&(base, rec)) {
+            log.add(
+                "ExtensionRecordUnlisted",
+                rec,
+                format!("base record {base}"),
+            );
+        }
+    }
+    for &(base, rec, rseq) in &list_refs {
+        if !live(rec) || seq[rec as usize] != rseq || ext_base.get(&rec) != Some(&base) {
+            log.add(
+                "AttributeListDangling",
+                base,
+                format!("entry for record {rec}"),
+            );
+        }
+    }
+    for code in &log.order {
+        let (n, ex) = &log.by_code[code];
+        a.err(
+            code,
+            format!(
+                "{n} MFT record(s) with {}, e.g. {}",
+                describe(code),
+                ex.join(", ")
+            ),
+            false,
+        );
+    }
+
+    // ---- $MFT:$BITMAP against the in-use flags. ----
+    // Rebuilding it from the flags would free a record we could not read, so that blocks it.
+    let mft_bitmap_repairable = unknown_in_use == 0;
+    let ex = |v: &[u64]| -> String {
+        let s: Vec<String> = v
+            .iter()
+            .take(EXAMPLES)
+            .map(|r| format!("record {r}"))
+            .collect();
+        s.join(", ")
+    };
+    if !mft_used_free.is_empty() {
+        a.err(
+            "MftBitmapUsedButFree",
+            format!(
+                "{} record(s) in use but marked free in $MFT:$BITMAP, e.g. {}",
+                mft_used_free.len(),
+                ex(&mft_used_free)
+            ),
+            mft_bitmap_repairable,
+        );
+    }
+    if !mft_leaked.is_empty() {
+        a.err(
+            "MftBitmapLeaked",
+            format!(
+                "{} record(s) marked in use in $MFT:$BITMAP but free, e.g. {}",
+                mft_leaked.len(),
+                ex(&mft_leaked)
+            ),
+            mft_bitmap_repairable,
+        );
+    }
+    if mft_bitmap_repairable && (!mft_used_free.is_empty() || !mft_leaked.is_empty()) {
+        if let Some(on_disk_mft) = &mft_bitmap {
+            let mut rebuilt = on_disk_mft.clone();
+            for n in (0..cap.min(rebuilt.len() as u64 * 8)).filter(|&n| !reserved(n)) {
+                let (b, m) = ((n / 8) as usize, 1u8 << (n % 8));
+                rebuilt[b] = (rebuilt[b] & !m) | (flags_bm[b] & m);
+            }
+            a.fixes.push(Fix::MftBitmap(rebuilt));
         }
     }
 
@@ -367,8 +576,8 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     }
     a.bitmap_used_but_free = used_but_free;
     a.bitmap_leaked = leaked;
-    // An unreachable part of the MFT would make every one of its clusters look leaked.
-    let bitmap_repairable = !mft_partial;
+    // Clusters of a record we could not trace would look leaked, so any such record blocks it.
+    let bitmap_repairable = !mft_partial && unknown_in_use == 0;
     if used_but_free > 0 || leaked > 0 {
         if bitmap_repairable {
             // Bits past the volume's last cluster keep their on-disk value.
@@ -548,6 +757,9 @@ pub fn repair_ntfs<R: Read + Write + Seek + Send>(
                 fs.fsck_write_raw(backup_off, &vbr)
                     .map(|_| "rewrote backup boot sector from the VBR".into())
             }
+            Fix::MftBitmap(bytes) => fs
+                .fsck_write_mft_bitmap(bytes)
+                .map(|_| "rebuilt $MFT:$BITMAP from the records' in-use flags".into()),
             Fix::ClearVolumeDirty => {
                 // The $VOLUME_INFORMATION flags live at offset 10 of the value.
                 // Read the record, clear bit 0, write it back through the same
@@ -992,6 +1204,126 @@ mod tests {
         run_repair(&mut img);
         assert!(run_fsck(&mut img).errors.is_empty());
         assert_eq!(read_bitmap(&mut img).1[last] & tail, tail);
+    }
+
+    // ---- Phase 2: per-record damage, $MFT:$BITMAP. ----
+
+    /// Disk offset of MFT record `rec` on a fresh volume, whose MFT is one run.
+    fn record_offset(img: &mut Img, rec: u64) -> u64 {
+        let g = open(img).fsck_geometry();
+        g.partition_offset + g.mft_cluster * g.cluster_size + rec * g.mft_record_size as u64
+    }
+
+    /// Apply `edit` to record `rec` as stored on disk (fixup in place, not applied).
+    fn edit_raw_record(img: &mut Img, rec: u64, edit: impl FnOnce(&mut Vec<u8>)) {
+        let off = record_offset(img, rec);
+        let mut fs = open(img);
+        let mut raw = fs.fsck_read_raw_record(rec).unwrap();
+        edit(&mut raw);
+        fs.fsck_write_raw(off, &raw).unwrap();
+        fs.fsck_flush_writer().unwrap();
+    }
+
+    /// Apply `edit` to the fixed-up record `rec` and write it back with a fresh fixup.
+    fn edit_record(img: &mut Img, rec: u64, edit: impl FnOnce(&mut Vec<u8>)) {
+        let mut fs = open(img);
+        let mut r = fs.fsck_read_in_use_record(rec).unwrap().unwrap();
+        edit(&mut r);
+        fs.write_mft_record(rec, &mut r).unwrap();
+        fs.fsck_flush_writer().unwrap();
+    }
+
+    fn flip_mft_bitmap_bit(img: &mut Img, rec: u64) {
+        let mut fs = open(img);
+        let mut bm = fs.read_mft_bitmap().unwrap();
+        bm[(rec / 8) as usize] ^= 1 << (rec % 8);
+        fs.fsck_write_mft_bitmap(&bm).unwrap();
+        fs.fsck_flush_writer().unwrap();
+    }
+
+    #[test]
+    fn torn_record_is_reported_and_blocks_the_bitmap_rebuild() {
+        let (mut img, _, b) = blank_with_two_files();
+        edit_raw_record(&mut img, b, |r| r[510] ^= 0xFF);
+        leak_one_cluster(&mut img);
+        let r = run_fsck(&mut img);
+        let torn = issue(&r.errors, "RecordFixupMismatch").expect("torn record reported");
+        assert!(
+            torn.message.contains(&format!("record {b}")),
+            "{}",
+            torn.message
+        );
+        // b's clusters are unknown now, so freeing "leaked" clusters could free b's data.
+        assert!(!issue(&r.errors, "BitmapLeaked").unwrap().repairable);
+        assert!(run_repair(&mut img).fixes_applied.is_empty());
+    }
+
+    #[test]
+    fn baad_record_is_reported() {
+        let (mut img, a, _) = blank_with_two_files();
+        edit_raw_record(&mut img, a, |r| r[0..4].copy_from_slice(b"BAAD"));
+        assert!(issue(&run_fsck(&mut img).errors, "RecordBaad").is_some());
+    }
+
+    #[test]
+    fn bad_record_header_is_reported() {
+        let (mut img, a, _) = blank_with_two_files();
+        edit_record(&mut img, a, |r| {
+            let n = u32::from_le_bytes(r[0x18..0x1C].try_into().unwrap()) + 8;
+            r[0x18..0x1C].copy_from_slice(&n.to_le_bytes());
+        });
+        let r = run_fsck(&mut img);
+        let x = issue(&r.errors, "RecordBytesInUse").expect("bytes in use reported");
+        assert!(
+            !x.repairable && x.message.contains(&format!("record {a}")),
+            "{}",
+            x.message
+        );
+    }
+
+    #[test]
+    fn orphan_extension_record_is_reported() {
+        let (mut img, a, b) = blank_with_two_files();
+        // b claims to extend a, but a's (absent) attribute list does not name it.
+        let a_seq = {
+            let mut fs = open(&mut img);
+            let r = fs.fsck_read_in_use_record(a).unwrap().unwrap();
+            u16::from_le_bytes([r[0x10], r[0x11]])
+        };
+        edit_record(&mut img, b, |r| {
+            r[0x20..0x28].copy_from_slice(&(a | (a_seq as u64) << 48).to_le_bytes())
+        });
+        assert!(issue(&run_fsck(&mut img).errors, "ExtensionRecordUnlisted").is_some());
+        edit_record(&mut img, b, |r| {
+            r[0x20..0x28].copy_from_slice(&(a | 0x7777u64 << 48).to_le_bytes())
+        });
+        assert!(issue(&run_fsck(&mut img).errors, "ExtensionRecordOrphan").is_some());
+    }
+
+    #[test]
+    fn mft_bitmap_mismatches_are_repaired() {
+        let (mut img, a, _) = blank_with_two_files();
+        let free = {
+            let mut fs = open(&mut img);
+            (30..64)
+                .find(|&n| fs.fsck_read_in_use_record(n).unwrap().is_none())
+                .unwrap()
+        };
+        flip_mft_bitmap_bit(&mut img, a);
+        flip_mft_bitmap_bit(&mut img, free);
+        let r = run_fsck(&mut img);
+        let used = issue(&r.errors, "MftBitmapUsedButFree").expect("cleared bit reported");
+        let leak = issue(&r.errors, "MftBitmapLeaked").expect("set bit reported");
+        assert!(used.repairable && used.message.contains(&format!("record {a}")));
+        assert!(leak.repairable && leak.message.contains(&format!("record {free}")));
+        let rep = run_repair(&mut img);
+        assert!(
+            rep.fixes_applied.iter().any(|f| f.contains("$MFT:$BITMAP")),
+            "{:?}",
+            rep
+        );
+        let after = run_fsck(&mut img);
+        assert!(after.errors.is_empty(), "{:?}", after.errors);
     }
 
     /// One 4 KiB restart page: system page 4096, restart area at 0x30, log version 1.1.

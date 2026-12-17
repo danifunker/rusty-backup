@@ -199,6 +199,12 @@ verifies:
   divergence → `BackupBootMismatch`.
 - **VolumeDirty flag** — bit 0 of `$Volume`'s `$VOLUME_INFORMATION.flags`;
   warned when set (the bit `chkdsk` sets/reads).
+- **Every MFT record** (`crates/fs-pc/src/ntfs_fsck_record.rs`) — the update
+  sequence, `BAAD`, the header, attribute headers, run lists and sizes, and
+  extension records against their base's `$ATTRIBUTE_LIST`. `$MFT:$BITMAP` is
+  reconciled with the records' in-use flags (reserved records 12 up to the first
+  user record excepted) and rebuilt on repair. A record in use but unreadable
+  blocks both bitmap rebuilds.
 - **`$LogFile` and hibernation** — the restart area with the newest LSN must
   mark the volume clean (no client in use, as Windows 2000 and NT 4.0 leave it,
   or the clean flag, as Server 2003 does), and `hiberfil.sys` must not start

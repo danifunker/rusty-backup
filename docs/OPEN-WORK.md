@@ -324,7 +324,8 @@ chkdsk, read-only attach) and `scripts/ntfs-fixtures.ps1` (Windows 11 fixtures
 with verdicts) are written; neither has run elevated yet, and the fixtures are
 not in the corpus. Phase 1 (2026-12-17, fs-pc 0.2.3) is done but for two
 fixture-gated checks: a clean `$LogFile` 2.0 volume and a fragmented `$MFT`
-(see the plan's Phase 1 status). Next: Phase 2, per-record checks.
+(see the plan's Phase 1 status). Phase 2 (fs-pc 0.2.4): per-record checks and
+`$MFT:$BITMAP` repair, clean on every real disk. Next: Phase 3, index checks.
 
 ## 4. Clonezilla import — remaining gaps
 

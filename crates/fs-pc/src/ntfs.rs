@@ -1334,6 +1334,46 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         out
     }
 
+    /// Read the MFT bitmap ($MFT record 0's $BITMAP attribute).
+    pub(crate) fn read_mft_bitmap(&mut self) -> Result<Vec<u8>, FilesystemError> {
+        let record = self.read_mft_record(0)?;
+        let attrs = parse_mft_attributes(&record, self.mft_record_size);
+        for attr in &attrs {
+            if attr.attr_type == ATTR_BITMAP {
+                return self.read_attribute_data(attr, None);
+            }
+        }
+        Err(FilesystemError::Parse(
+            "$MFT $BITMAP attribute not found".into(),
+        ))
+    }
+
+    /// MFT record `n` as stored: no magic check, no fixup, no cache.
+    pub(crate) fn fsck_read_raw_record(&mut self, n: u64) -> Result<Vec<u8>, FilesystemError> {
+        let mut record = vec![0u8; self.mft_record_size as usize];
+        let logical = n * self.mft_record_size as u64;
+        if self.mft_data_runs.is_empty() {
+            let off = self.cluster_offset(self.mft_cluster) + logical;
+            self.reader.seek(SeekFrom::Start(off))?;
+            self.reader.read_exact(&mut record)?;
+        } else {
+            self.read_mft_bytes(logical, &mut record)?;
+        }
+        Ok(record)
+    }
+
+    /// The `$ATTRIBUTE_LIST` value of a (fixed-up) record, resident or not.
+    pub(crate) fn fsck_attribute_list(
+        &mut self,
+        record: &[u8],
+    ) -> Result<Option<Vec<u8>>, FilesystemError> {
+        let attrs = parse_mft_attributes(record, self.mft_record_size);
+        match attrs.iter().find(|a| a.attr_type == ATTR_ATTRIBUTE_LIST) {
+            Some(a) => self.read_attribute_data(a, None).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// True when `$MFT`'s attribute list could not be followed, so later records are unreachable.
     pub(crate) fn fsck_mft_runs_partial(&self) -> bool {
         self.mft_runs_partial
@@ -2303,20 +2343,6 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             written += chunk;
         }
         Ok(())
-    }
-
-    /// Read the MFT bitmap ($MFT record 0's $BITMAP attribute).
-    fn read_mft_bitmap(&mut self) -> Result<Vec<u8>, FilesystemError> {
-        let record = self.read_mft_record(0)?;
-        let attrs = parse_mft_attributes(&record, self.mft_record_size);
-        for attr in &attrs {
-            if attr.attr_type == ATTR_BITMAP {
-                return self.read_attribute_data(attr, None);
-            }
-        }
-        Err(FilesystemError::Parse(
-            "$MFT $BITMAP attribute not found".into(),
-        ))
     }
 
     /// Write MFT bitmap data back through $MFT's $BITMAP attribute runs.
@@ -3803,6 +3829,11 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     pub(crate) fn fsck_write_volume_bitmap(&mut self, bytes: &[u8]) -> Result<(), FilesystemError> {
         let runs = self.fsck_bitmap_data_runs()?;
         self.write_data_to_runs(&runs, bytes)
+    }
+
+    /// Overwrite `$MFT`'s own `$BITMAP` (one bit per record).
+    pub(crate) fn fsck_write_mft_bitmap(&mut self, bytes: &[u8]) -> Result<(), FilesystemError> {
+        self.write_mft_bitmap(bytes)
     }
 
     /// Flush the underlying writer once at the end of a repair pass.
