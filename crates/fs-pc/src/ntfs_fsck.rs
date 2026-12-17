@@ -2,51 +2,54 @@
 //!
 //! Same `analyze()`-shared-by-check-and-repair shape as `exfat_fsck` /
 //! `ext_fsck`: one pass computes both the read-only [`FsckResult`] and the
-//! concrete fixes the writable path applies. The central structure is the
-//! **volume allocation bitmap** (`$Bitmap`, MFT record 6): one bit per cluster,
-//! `1 = allocated`, reconciled against the actual allocation walked from the
-//! MFT.
+//! concrete fixes the writable path applies. `docs/ntfs_fsck_plan.md` has the
+//! phase plan and the fixtures; `docs/fsck.md` the shared architecture.
 //!
 //! ## What it checks
 //!
-//! - **Volume allocation bitmap** — the in-use cluster set is computed from a
-//!   walk of every in-use MFT record's non-resident data runs (skipping sparse
-//!   / hole runs). `$MFT`, `$Bitmap`, `$Boot`, `$LogFile`, index allocations —
-//!   they are all just records with non-resident `$DATA` / `$INDEX_ALLOCATION`,
-//!   so a straight walk yields the complete allocation. Divergence flagged as
-//!   `BitmapUsedButFree` (cluster claimed by a record but marked free) and
-//!   `BitmapLeaked` (cluster marked allocated but not claimed by anything).
-//! - **$MFTMirr** — the first 4 MFT records (`$MFT`, `$MFTMirr`, `$LogFile`,
-//!   `$Volume`) are mirrored at the LCN in `mft_mirror_cluster`. Compared;
-//!   divergence flagged as `MftMirrorMismatch`.
-//! - **Boot backup sector** — the last sector of the volume is a copy of the
-//!   VBR (sector 0). Compared; divergence flagged as `BackupBootMismatch`.
-//! - **Volume dirty flag** — bit 0 of `$Volume`'s `$VOLUME_INFORMATION.flags`.
-//!   Warned when set (the same bit `chkdsk` sets/reads).
-//! - **`$ATTRIBUTE_LIST`** presence — v1 does not follow attribute lists into
-//!   extension records; volumes with any get an `AttributeListNotTraced`
-//!   warning so the reconciled bitmap is understood as best-effort.
+//! - **Volume allocation bitmap** (`$Bitmap`, record 6): every in-use MFT
+//!   record's non-resident runs are walked into a cluster bitset the size of
+//!   `$Bitmap` itself, so memory is bounded by the bitmap, not the used space.
+//!   Extension records are in-use records like any other and their runs carry
+//!   absolute LCNs, so files with an `$ATTRIBUTE_LIST` are traced in full.
+//!   Divergence is `BitmapUsedButFree` / `BitmapLeaked`; a cluster claimed
+//!   twice is `CrossLinkedClusters`, past the end `OutOfRangeCluster`.
+//! - **`$MFT` reachability**: when `$MFT`'s own attribute list cannot be
+//!   followed, later records are unreachable and the bitmap is not rebuilt.
+//! - **$MFTMirr** against the first 4 MFT records, and the **boot backup**
+//!   (the sector past the volume) against the VBR.
+//! - **Volume dirty flag** (`$VOLUME_INFORMATION` bit 0).
+//! - **`$LogFile` and hibernation**: the restart area with the highest LSN
+//!   must say the volume is clean (no client in use, or the clean flag), and
+//!   `hiberfil.sys` must not hold a hibernation image (`hibr`). Otherwise the
+//!   metadata on disk is not the volume's real state yet: Windows replays the
+//!   log or resumes first. Both are warnings (pending, not damage) that refuse
+//!   every repair (`LogFileNotClean`, `VolumeHibernated`); so does an
+//!   unreadable log. A log filled with 0xFF (fresh, or reset) is clean.
 //!
 //! ## What it repairs
 //!
-//! - **Rebuild $Bitmap** from the walked allocation.
-//! - **Resync $MFTMirr** from the first 4 MFT records.
-//! - **Rewrite the boot backup** from sector 0.
-//! - **Clear VolumeDirty** in `$Volume`'s `$VOLUME_INFORMATION`.
+//! Rebuild `$Bitmap`, resync `$MFTMirr`, rewrite the boot backup, clear
+//! VolumeDirty. All are non-destructive metadata rewrites; MFT records and
+//! indexes are not rewritten (Phase 2 / 3 of the plan).
 //!
-//! All are non-destructive metadata rewrites. No cross-links / MFT-record
-//! rewrites are attempted — those need `chkdsk` on Windows or would risk
-//! wrong-decision damage.
+//! The restart-area fields come from the public NTFS format documentation
+//! (`docs/ntfs_format_cleanroom_notes.md` § License discipline).
 
-use std::collections::HashMap;
 use std::io::{Read, Seek, Write};
 
 use crate::ntfs::{NtfsFilesystem, NtfsGeom};
-use disk_core::filesystem::FilesystemError;
+use disk_core::filesystem::{Filesystem, FilesystemError};
 use disk_core::fsck::{FsckIssue, FsckResult, FsckStats, RepairReport};
 
 /// Bit 0 of the `$VOLUME_INFORMATION` flags word.
 const VOLUME_DIRTY_FLAG: u16 = 0x0001;
+
+/// How many example clusters an error message names.
+const EXAMPLES: usize = 4;
+
+/// Enough of `$LogFile` for both restart pages at any page size NT used (Alpha: 8 KiB).
+const LOGFILE_PREFIX: u64 = 64 * 1024;
 
 /// A concrete repair action.
 enum Fix {
@@ -58,6 +61,104 @@ enum Fix {
     MftMirror,
     /// Clear the `VolumeDirty` bit in `$Volume`'s `$VOLUME_INFORMATION`.
     ClearVolumeDirty,
+}
+
+/// What `$LogFile`'s restart area says about the last dismount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogState {
+    /// A restart area marks the volume clean.
+    Clean,
+    /// The log is 0xFF-filled: nothing to replay.
+    Empty,
+    /// The newest restart area has a client in use and no clean flag.
+    NotClean,
+    /// No restart page could be parsed.
+    Unreadable,
+}
+
+impl LogState {
+    fn as_str(self) -> &'static str {
+        match self {
+            LogState::Clean => "clean",
+            LogState::Empty => "empty",
+            LogState::NotClean => "not-clean",
+            LogState::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// The newest restart area's fields, kept for the fsck stats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RestartArea {
+    pub(crate) version: (i16, i16),
+    pub(crate) lsn: u64,
+    pub(crate) in_use: u16,
+    pub(crate) flags: u16,
+}
+
+impl RestartArea {
+    fn clean(&self) -> bool {
+        self.in_use == 0xFFFF || self.flags & 0x0002 != 0
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "v{}.{} lsn={:#x} client_in_use={:#06x} flags={:#06x}",
+            self.version.0, self.version.1, self.lsn, self.in_use, self.flags
+        )
+    }
+}
+
+/// Read the restart pages at the start of `$LogFile` and decide whether it needs replay.
+pub(crate) fn logfile_state(log: &[u8]) -> (LogState, Option<RestartArea>) {
+    let head = &log[..log.len().min(4096)];
+    if !head.is_empty() && head.iter().all(|&b| b == 0xFF) {
+        return (LogState::Empty, None);
+    }
+    // The second restart page sits one system page in; the first page's header names it.
+    let mut offsets = vec![0usize];
+    if log.len() >= 0x14 && &log[0..4] == b"RSTR" {
+        let sps = u32::from_le_bytes([log[0x10], log[0x11], log[0x12], log[0x13]]) as usize;
+        if sps >= 512 && sps.is_power_of_two() {
+            offsets.push(sps);
+        }
+    }
+    offsets.extend([4096usize, 8192]);
+    let mut best: Option<RestartArea> = None;
+    for off in offsets {
+        if let Some(r) = restart_area(log, off) {
+            if best.map_or(true, |b| r.lsn > b.lsn) {
+                best = Some(r);
+            }
+        }
+    }
+    match best {
+        Some(r) if r.clean() => (LogState::Clean, best),
+        Some(_) => (LogState::NotClean, best),
+        None => (LogState::Unreadable, None),
+    }
+}
+
+/// The restart area of the restart page at `off`, when it is one.
+fn restart_area(log: &[u8], off: usize) -> Option<RestartArea> {
+    let page = log.get(off..)?;
+    if page.len() < 0x20 || &page[0..4] != b"RSTR" {
+        return None;
+    }
+    let ra = u16::from_le_bytes([page[0x18], page[0x19]]) as usize;
+    // The fields read sit inside the first sector, so the fixup array never covers them.
+    if ra < 0x1E || ra % 8 != 0 || ra + 16 > 510 || ra + 16 > page.len() {
+        return None;
+    }
+    Some(RestartArea {
+        version: (
+            i16::from_le_bytes([page[0x1C], page[0x1D]]),
+            i16::from_le_bytes([page[0x1A], page[0x1B]]),
+        ),
+        lsn: u64::from_le_bytes(page[ra..ra + 8].try_into().ok()?),
+        in_use: u16::from_le_bytes([page[ra + 12], page[ra + 13]]),
+        flags: u16::from_le_bytes([page[ra + 14], page[ra + 15]]),
+    })
 }
 
 struct Analysis {
@@ -73,6 +174,9 @@ struct Analysis {
     clusters_used: u64,
     bitmap_used_but_free: u64,
     bitmap_leaked: u64,
+    log_state: LogState,
+    restart: Option<RestartArea>,
+    hibernated: bool,
 }
 
 impl Analysis {
@@ -96,11 +200,43 @@ impl Analysis {
             debug: false,
         });
     }
+
+    /// Withdraw every fix: the on-disk metadata is not the volume's settled state.
+    fn refuse_repairs(&mut self) {
+        self.fixes.clear();
+        for e in &mut self.errors {
+            if e.repairable {
+                e.repairable = false;
+                self.unrepairable += 1;
+            }
+        }
+    }
 }
 
-/// Upper bound on the number of MFT records reachable from `$MFT`'s $DATA.
-fn record_capacity(fs: &NtfsFilesystem<impl Read + Seek>) -> u64 {
-    fs.mft_record_capacity()
+fn list_examples(ex: &[(u64, u64)]) -> String {
+    let parts: Vec<String> = ex
+        .iter()
+        .map(|(lcn, rec)| format!("LCN {lcn} (record {rec})"))
+        .collect();
+    parts.join(", ")
+}
+
+/// True when the root's `hiberfil.sys` starts with a hibernation signature.
+fn is_hibernated<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> bool {
+    let Ok(root) = fs.root() else { return false };
+    let Ok(entries) = fs.list_directory(&root) else {
+        return false;
+    };
+    let Some(hib) = entries
+        .iter()
+        .find(|e| !e.is_directory() && e.name.eq_ignore_ascii_case("hiberfil.sys"))
+    else {
+        return false;
+    };
+    match fs.read_file(hib, 4) {
+        Ok(sig) => sig.eq_ignore_ascii_case(b"hibr"),
+        Err(_) => false,
+    }
 }
 
 /// The shared analysis pass. Read-only.
@@ -118,18 +254,27 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         clusters_used: 0,
         bitmap_used_but_free: 0,
         bitmap_leaked: 0,
+        log_state: LogState::Unreadable,
+        restart: None,
+        hibernated: false,
     };
 
-    // ---- Walk the MFT; mark clusters used by every in-use record. ----
-    // `owner[lcn]` = MFT record that first claimed it, so cross-link surface
-    // messages can name the other party.
-    let cap = record_capacity(fs);
-    let first_user = fs.first_user_record() as u64;
+    // ---- Walk the MFT into a bitset laid out like $Bitmap (bit c%8 of byte c/8). ----
     let total_clusters = g.total_clusters;
-    let mut owner: HashMap<u64, u64> = HashMap::new();
-    let mut attribute_list_seen = false;
+    let on_disk = fs.fsck_read_volume_bitmap()?;
+    let bytes_needed = (total_clusters as usize).div_ceil(8);
+    let mut used = vec![0u8; bytes_needed];
+    let disk_has = |c: u64| -> bool {
+        let b = (c / 8) as usize;
+        b < on_disk.len() && on_disk[b] & (1u8 << (c % 8)) != 0
+    };
+
+    let cap = fs.mft_record_capacity();
+    let first_user = fs.first_user_record() as u64;
     let mut cross_linked = 0u64;
     let mut out_of_range = 0u64;
+    let mut cross_ex: Vec<(u64, u64)> = Vec::new();
+    let mut free_ex: Vec<(u64, u64)> = Vec::new();
 
     for rec_num in 0..cap {
         let record = match fs.fsck_read_in_use_record(rec_num)? {
@@ -139,51 +284,49 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         a.records_in_use += 1;
 
         let flags = u16::from_le_bytes([record[0x16], record[0x17]]);
-        let is_dir = flags & 0x0002 != 0;
         // System records sit below the first user record: 16 on NTFS 1.x, 24 on 3.x.
         if rec_num >= first_user {
-            if is_dir {
+            if flags & 0x0002 != 0 {
                 a.dirs_checked += 1;
             } else {
                 a.files_checked += 1;
             }
         }
 
-        if fs.fsck_record_has_attribute_list(&record) {
-            attribute_list_seen = true;
-        }
-
         // LCN 0 is a legal run start ($Boot); sparse runs never reach here.
         for (lcn, len) in fs.fsck_record_clusters(&record) {
-            if len == 0 {
-                continue;
-            }
             let end = lcn.saturating_add(len);
             if end > total_clusters {
                 out_of_range += 1;
                 continue;
             }
             for c in lcn..end {
-                if let Some(&other) = owner.get(&c) {
-                    if other != rec_num {
-                        cross_linked += 1;
+                let (b, m) = ((c / 8) as usize, 1u8 << (c % 8));
+                if used[b] & m != 0 {
+                    cross_linked += 1;
+                    if cross_ex.len() < EXAMPLES {
+                        cross_ex.push((c, rec_num));
                     }
                 } else {
-                    owner.insert(c, rec_num);
+                    used[b] |= m;
+                    if !disk_has(c) && free_ex.len() < EXAMPLES {
+                        free_ex.push((c, rec_num));
+                    }
                 }
             }
         }
     }
 
-    a.clusters_used = owner.len() as u64;
+    a.clusters_used = used.iter().map(|b| b.count_ones() as u64).sum();
 
-    if attribute_list_seen {
-        a.warn(
-            "AttributeListNotTraced",
-            "one or more MFT records carry a $ATTRIBUTE_LIST — v1 fsck does not \
-             follow it into extension records, so the reconciled bitmap is a \
-             lower bound on the true allocation"
+    let mft_partial = fs.fsck_mft_runs_partial();
+    if mft_partial {
+        a.err(
+            "MftNotFullyTraced",
+            "$MFT's attribute list could not be followed, so records past its first \
+             fragment were not read"
                 .into(),
+            false,
         );
     }
     if out_of_range > 0 {
@@ -196,65 +339,67 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     if cross_linked > 0 {
         a.err(
             "CrossLinkedClusters",
-            format!("{cross_linked} cluster(s) claimed by more than one MFT record"),
+            format!(
+                "{cross_linked} cluster(s) claimed more than once, e.g. {}",
+                list_examples(&cross_ex)
+            ),
             false,
         );
     }
 
-    // ---- Reconcile against $Bitmap. ----
-    let on_disk = fs.fsck_read_volume_bitmap()?;
-    let bytes_needed = (total_clusters as usize).div_ceil(8);
-    let mut correct = vec![0u8; bytes_needed];
-    for &c in owner.keys() {
-        let byte = (c / 8) as usize;
-        let off = (c % 8) as u8;
-        if byte < correct.len() {
-            correct[byte] |= 1 << off;
-        }
-    }
-
+    // ---- Reconcile against $Bitmap, a byte at a time. ----
     let mut used_but_free = 0u64;
     let mut leaked = 0u64;
-    for c in 0..total_clusters {
-        let byte = (c / 8) as usize;
-        let off = (c % 8) as u8;
-        let disk = byte < on_disk.len() && on_disk[byte] & (1 << off) != 0;
-        let should = owner.contains_key(&c);
-        match (disk, should) {
-            (false, true) => used_but_free += 1,
-            (true, false) => leaked += 1,
-            _ => {}
+    let mut leak_ex: Vec<u64> = Vec::new();
+    for (i, &want) in used.iter().enumerate() {
+        let mask = if i + 1 == bytes_needed && total_clusters % 8 != 0 {
+            (1u8 << (total_clusters % 8)) - 1
+        } else {
+            0xFF
+        };
+        let have = on_disk.get(i).copied().unwrap_or(0) & mask;
+        used_but_free += (want & !have).count_ones() as u64;
+        let leak = have & !want;
+        leaked += leak.count_ones() as u64;
+        if leak != 0 && leak_ex.len() < EXAMPLES {
+            leak_ex.push(i as u64 * 8 + (leak as u32).trailing_zeros() as u64);
         }
     }
     a.bitmap_used_but_free = used_but_free;
     a.bitmap_leaked = leaked;
-    // If we couldn't fully trace the allocation (attribute list), don't offer
-    // to rewrite the bitmap — used-but-free would be spurious for the untraced
-    // fragments. Leaks and errors are still reported.
-    let bitmap_repairable = !attribute_list_seen;
+    // An unreachable part of the MFT would make every one of its clusters look leaked.
+    let bitmap_repairable = !mft_partial;
     if used_but_free > 0 || leaked > 0 {
         if bitmap_repairable {
-            // Preserve any trailing (beyond-cluster_count) bytes so we only
-            // touch the meaningful range.
+            // Bits past the volume's last cluster keep their on-disk value.
             let mut rebuilt = on_disk.clone();
             let valid = bytes_needed.min(rebuilt.len());
-            rebuilt[..valid].copy_from_slice(&correct[..valid]);
+            rebuilt[..valid].copy_from_slice(&used[..valid]);
+            if valid == bytes_needed && total_clusters % 8 != 0 {
+                let tail = !((1u8 << (total_clusters % 8)) - 1);
+                rebuilt[valid - 1] |= on_disk[valid - 1] & tail;
+            }
             a.fixes.push(Fix::Bitmap(rebuilt));
         }
         if used_but_free > 0 {
             a.err(
                 "BitmapUsedButFree",
                 format!(
-                    "{used_but_free} cluster(s) claimed by an MFT record but marked free in $Bitmap"
+                    "{used_but_free} cluster(s) claimed by an MFT record but marked free in \
+                     $Bitmap, e.g. {}",
+                    list_examples(&free_ex)
                 ),
                 bitmap_repairable,
             );
         }
         if leaked > 0 {
+            let ex: Vec<String> = leak_ex.iter().map(|c| format!("LCN {c}")).collect();
             a.err(
                 "BitmapLeaked",
                 format!(
-                    "{leaked} cluster(s) marked allocated in $Bitmap but referenced by nothing"
+                    "{leaked} cluster(s) marked allocated in $Bitmap but referenced by \
+                     nothing, e.g. {}",
+                    ex.join(", ")
                 ),
                 bitmap_repairable,
             );
@@ -274,8 +419,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         a.fixes.push(Fix::MftMirror);
     }
 
-    // ---- Boot backup: at sector index total_sectors (the VBR field excludes
-    // the backup sector, so it sits one past the last addressable sector). ----
+    // ---- Boot backup: one sector past the last one the VBR counts. ----
     let bps = g.bytes_per_sector;
     let vbr = fs.fsck_read_raw(g.partition_offset, bps as usize)?;
     let backup_off = g.partition_offset + g.total_sectors * bps;
@@ -294,9 +438,42 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     if vflags & VOLUME_DIRTY_FLAG != 0 {
         a.warn(
             "VolumeDirty",
-            "VolumeDirty flag is set in $Volume — Windows will run chkdsk on next mount".into(),
+            "VolumeDirty flag is set in $Volume: Windows will run chkdsk on next mount".into(),
         );
         a.fixes.push(Fix::ClearVolumeDirty);
+    }
+
+    // ---- $LogFile and hibernation: repair only a volume Windows left settled. ----
+    (a.log_state, a.restart) = match fs.fsck_logfile_prefix(LOGFILE_PREFIX) {
+        Ok(log) => logfile_state(&log),
+        Err(_) => (LogState::Unreadable, None),
+    };
+    a.hibernated = is_hibernated(fs);
+    // Both are pending states, not damage: Windows settles them on the next mount.
+    if a.hibernated {
+        a.warn(
+            "VolumeHibernated",
+            "hiberfil.sys holds a hibernation image (Fast Startup or hibernate): resume or \
+             fully shut down Windows before repairing"
+                .into(),
+        );
+    }
+    match a.log_state {
+        LogState::Clean | LogState::Empty => {}
+        LogState::NotClean => a.warn(
+            "LogFileNotClean",
+            "$LogFile has transactions to replay (not dismounted cleanly), so the metadata \
+             above may not be final: mount it in Windows before repairing"
+                .into(),
+        ),
+        LogState::Unreadable => a.warn(
+            "LogFileUnreadable",
+            "no $LogFile restart page could be read, so a clean dismount cannot be confirmed"
+                .into(),
+        ),
+    }
+    if a.hibernated || a.log_state == LogState::NotClean || a.log_state == LogState::Unreadable {
+        a.refuse_repairs();
     }
 
     Ok(a)
@@ -316,6 +493,12 @@ fn stats(a: &Analysis) -> FsckStats {
                 a.bitmap_used_but_free.to_string(),
             ),
             ("bitmap_leaked".into(), a.bitmap_leaked.to_string()),
+            ("logfile".into(), a.log_state.as_str().into()),
+            (
+                "logfile_restart".into(),
+                a.restart.map(|r| r.describe()).unwrap_or_default(),
+            ),
+            ("hibernated".into(), a.hibernated.to_string()),
         ],
     }
 }
@@ -689,6 +872,210 @@ mod tests {
         assert!(rep.fixes_applied.iter().any(|f| f.contains("VolumeDirty")));
         let r2 = run_fsck(&mut img);
         assert!(!r2.warnings.iter().any(|w| w.code == "VolumeDirty"));
+    }
+
+    // ---- Phase 1: cross-links, out-of-range runs, $LogFile and hibernation. ----
+
+    /// A fresh 32 MiB volume holding `a.bin` and `b.bin`, 16 KiB each; returns their records.
+    fn blank_with_two_files() -> (Img, u64, u64) {
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem};
+        let mut raw = Cursor::new(Vec::new());
+        crate::ntfs_format::create_blank_ntfs(&mut raw, 32 * 1024 * 1024, 64, Some("P1")).unwrap();
+        let mut img = Cursor::new(raw.into_inner());
+        let mut recs = Vec::new();
+        {
+            let mut fs = open(&mut img);
+            let root = fs.root().unwrap();
+            for (name, fill) in [("a.bin", 0xAAu8), ("b.bin", 0xBB)] {
+                let data = vec![fill; 16384];
+                let e = fs
+                    .create_file(
+                        &root,
+                        name,
+                        &mut &data[..],
+                        16384,
+                        &CreateFileOptions::default(),
+                    )
+                    .unwrap();
+                recs.push(e.location & 0xFFFF_FFFF_FFFF);
+            }
+            fs.sync_metadata().unwrap();
+        }
+        img.set_position(0);
+        (img, recs[0], recs[1])
+    }
+
+    /// First run of record `rec`'s non-resident `$DATA`.
+    fn first_run(img: &mut Img, rec: u64) -> (u64, u64) {
+        let mut fs = open(img);
+        let r = fs.fsck_read_in_use_record(rec).unwrap().unwrap();
+        fs.fsck_record_clusters(&r)[0]
+    }
+
+    /// Point the first run of `rec`'s `$DATA` at `lcn`, in the field width it already has.
+    fn set_first_run_lcn(img: &mut Img, rec: u64, lcn: u64) {
+        let mut fs = open(img);
+        let mut r = fs.fsck_read_in_use_record(rec).unwrap().unwrap();
+        let mut pos = u16::from_le_bytes([r[0x14], r[0x15]]) as usize;
+        loop {
+            let atype = u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap());
+            let alen = u32::from_le_bytes(r[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            assert!(
+                atype != 0xFFFF_FFFF,
+                "no non-resident $DATA in record {rec}"
+            );
+            if atype == 0x80 && r[pos + 8] == 1 {
+                let mp = pos + u16::from_le_bytes([r[pos + 0x20], r[pos + 0x21]]) as usize;
+                let (lb, ob) = ((r[mp] & 0x0F) as usize, (r[mp] >> 4) as usize);
+                assert!(
+                    lcn < 1u64 << (8 * ob - 1),
+                    "LCN {lcn} does not fit {ob} bytes"
+                );
+                r[mp + 1 + lb..mp + 1 + lb + ob].copy_from_slice(&lcn.to_le_bytes()[..ob]);
+                break;
+            }
+            pos += alen;
+        }
+        fs.write_mft_record(rec, &mut r).unwrap();
+        fs.fsck_flush_writer().unwrap();
+    }
+
+    fn issue<'a>(issues: &'a [FsckIssue], code: &str) -> Option<&'a FsckIssue> {
+        issues.iter().find(|i| i.code == code)
+    }
+
+    #[test]
+    fn detects_cross_linked_clusters() {
+        let (mut img, a, b) = blank_with_two_files();
+        assert!(run_fsck(&mut img).errors.is_empty());
+        let (a_lcn, len) = first_run(&mut img, a);
+        set_first_run_lcn(&mut img, b, a_lcn);
+        let r = run_fsck(&mut img);
+        let x = issue(&r.errors, "CrossLinkedClusters").expect("cross-link reported");
+        assert!(!x.repairable);
+        assert!(
+            x.message.starts_with(&format!("{len} cluster(s)")),
+            "{}",
+            x.message
+        );
+        assert!(x.message.contains(&format!("record {b}")), "{}", x.message);
+        // b's own clusters are now claimed by nothing.
+        assert!(issue(&r.errors, "BitmapLeaked").is_some());
+    }
+
+    #[test]
+    fn detects_run_past_volume_end() {
+        let (mut img, _, b) = blank_with_two_files();
+        let total = read_bitmap(&mut img).0.total_clusters;
+        set_first_run_lcn(&mut img, b, total - 2);
+        let r = run_fsck(&mut img);
+        assert!(!issue(&r.errors, "OutOfRangeCluster").unwrap().repairable);
+    }
+
+    #[test]
+    fn bitmap_rebuild_keeps_bits_past_the_last_cluster() {
+        let mut raw = Cursor::new(Vec::new());
+        crate::ntfs_format::create_blank_ntfs(&mut raw, 32 * 1024 * 1024 - 3 * 4096, 64, None)
+            .unwrap();
+        let mut img = Cursor::new(raw.into_inner());
+        run_repair(&mut img);
+        let (g, mut bm) = read_bitmap(&mut img);
+        let (last, tail) = (
+            (g.total_clusters / 8) as usize,
+            !((1u8 << (g.total_clusters % 8)) - 1),
+        );
+        assert_ne!(g.total_clusters % 8, 0, "need a partial last byte");
+        bm[last] |= tail;
+        write_bitmap(&mut img, &bm);
+        assert!(run_fsck(&mut img).errors.is_empty());
+        leak_one_cluster(&mut img);
+        run_repair(&mut img);
+        assert!(run_fsck(&mut img).errors.is_empty());
+        assert_eq!(read_bitmap(&mut img).1[last] & tail, tail);
+    }
+
+    /// One 4 KiB restart page: system page 4096, restart area at 0x30, log version 1.1.
+    fn restart_page(lsn: u64, in_use: u16, flags: u16) -> Vec<u8> {
+        let mut p = vec![0u8; 4096];
+        p[0..4].copy_from_slice(b"RSTR");
+        p[0x10..0x14].copy_from_slice(&4096u32.to_le_bytes());
+        p[0x18..0x1A].copy_from_slice(&0x30u16.to_le_bytes());
+        p[0x1A..0x1C].copy_from_slice(&1i16.to_le_bytes());
+        p[0x1C..0x1E].copy_from_slice(&1i16.to_le_bytes());
+        p[0x30..0x38].copy_from_slice(&lsn.to_le_bytes());
+        p[0x3C..0x3E].copy_from_slice(&in_use.to_le_bytes());
+        p[0x3E..0x40].copy_from_slice(&flags.to_le_bytes());
+        p
+    }
+
+    #[test]
+    fn logfile_state_reads_restart_areas() {
+        let two = |x: Vec<u8>, y: Vec<u8>| [x, y].concat();
+        assert_eq!(logfile_state(&[0xFF; 8192]).0, LogState::Empty);
+        assert_eq!(logfile_state(&[0u8; 8192]).0, LogState::Unreadable);
+        // Windows 2000 / NT 4.0: no client in use. Server 2003: the clean flag.
+        let c = two(restart_page(5, 0xFFFF, 0), restart_page(4, 0, 0));
+        assert_eq!(logfile_state(&c).0, LogState::Clean);
+        let c = two(restart_page(5, 0, 2), restart_page(4, 0, 2));
+        assert_eq!(logfile_state(&c).0, LogState::Clean);
+        // The page with the newer LSN wins, whichever slot it is in.
+        let (st, ra) = logfile_state(&two(restart_page(4, 0xFFFF, 0), restart_page(9, 0, 1)));
+        assert_eq!(st, LogState::NotClean);
+        assert_eq!(ra.unwrap().lsn, 9);
+    }
+
+    /// Overwrite the start of `$LogFile` with two not-clean restart pages.
+    fn make_log_not_clean(img: &mut Img) {
+        let mut fs = open(img);
+        let g = fs.fsck_geometry();
+        let r = fs.fsck_read_in_use_record(2).unwrap().unwrap();
+        let (lcn, _) = fs.fsck_record_clusters(&r)[0];
+        let pages = [restart_page(9, 0, 0), restart_page(8, 0, 0)].concat();
+        fs.fsck_write_raw(g.partition_offset + lcn * g.cluster_size, &pages)
+            .unwrap();
+        fs.fsck_flush_writer().unwrap();
+    }
+
+    #[test]
+    fn unclean_log_refuses_every_repair() {
+        let mut img = load();
+        make_log_not_clean(&mut img);
+        leak_one_cluster(&mut img);
+        let r = run_fsck(&mut img);
+        assert!(issue(&r.warnings, "LogFileNotClean").is_some());
+        assert!(!issue(&r.errors, "BitmapLeaked").unwrap().repairable);
+        assert!(!r.repairable);
+        let rep = run_repair(&mut img);
+        assert!(rep.fixes_applied.is_empty(), "{:?}", rep.fixes_applied);
+        assert!(codes(&run_fsck(&mut img)).contains(&"BitmapLeaked".to_string()));
+    }
+
+    #[test]
+    fn hibernated_volume_refuses_every_repair() {
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem};
+        for (sig, hibernated) in [(b"HIBR", true), (b"wake", false)] {
+            let (mut img, _, _) = blank_with_two_files();
+            {
+                let mut fs = open(&mut img);
+                let root = fs.root().unwrap();
+                let mut data = vec![0u8; 8192];
+                data[..4].copy_from_slice(sig);
+                fs.create_file(
+                    &root,
+                    "hiberfil.sys",
+                    &mut &data[..],
+                    8192,
+                    &CreateFileOptions::default(),
+                )
+                .unwrap();
+                fs.sync_metadata().unwrap();
+            }
+            img.set_position(0);
+            leak_one_cluster(&mut img);
+            let r = run_fsck(&mut img);
+            assert_eq!(issue(&r.warnings, "VolumeHibernated").is_some(), hibernated);
+            assert_eq!(r.repairable, !hibernated);
+        }
     }
 
     // ---- Oracle: Windows chkdsk via scripts/ntfs-chkdsk.ps1 (docs/ntfs_fsck_plan.md). ----

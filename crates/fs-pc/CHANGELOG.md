@@ -3,6 +3,26 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.3
+
+### Fixed
+- NTFS fsck offers bitmap repair on volumes with `$ATTRIBUTE_LIST`, which is every real
+  Windows volume: extension records were always walked, so the `AttributeListNotTraced`
+  gate only hid a complete result. The warning is gone.
+- NTFS fsck memory is bounded by `$Bitmap`: the cluster walk is a bitset, not a map with
+  an entry per used cluster (221 MB on a Windows 10 volume, now 2 MB).
+- The reader follows `$MFT`'s own `$ATTRIBUTE_LIST`, so records past a heavily
+  fragmented MFT's first run list are reachable; fsck reports `MftNotFullyTraced` and
+  withholds bitmap repair when the list cannot be followed.
+- A bitmap rebuild keeps the bits past the volume's last cluster.
+
+### Added
+- NTFS fsck reads `$LogFile`'s restart area and `hiberfil.sys`. A volume with
+  transactions to replay (`LogFileNotClean`) or a hibernation image (`VolumeHibernated`)
+  gets a warning and no repairs, since its metadata is not final until Windows mounts it.
+- Error messages name example clusters and the records claiming them; stats carry
+  `logfile`, `logfile_restart` and `hibernated`.
+
 ## 0.2.2
 
 ### Added

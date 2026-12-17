@@ -18,6 +18,7 @@ use disk_core::filesystem::{
 const NTFS_BLOCK_SIZE: usize = 512;
 
 // Well-known MFT record numbers
+const MFT_RECORD_LOGFILE: u64 = 2;
 const MFT_RECORD_VOLUME: u64 = 3;
 const MFT_RECORD_ROOT: u64 = 5;
 const MFT_RECORD_BITMAP: u64 = 6;
@@ -449,6 +450,8 @@ pub struct NtfsFilesystem<R> {
     /// runs so a fragmented MFT is read correctly instead of assuming the
     /// whole table is one contiguous run starting at `mft_cluster`.
     mft_data_runs: Vec<DataRun>,
+    /// `$MFT` has an `$ATTRIBUTE_LIST` whose later `$DATA` fragments could not be gathered.
+    mft_runs_partial: bool,
 }
 
 impl<R: Read + Seek> NtfsFilesystem<R> {
@@ -479,6 +482,7 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             used_bytes: 0,
             mft_cache: HashMap::new(),
             mft_data_runs: Vec::new(),
+            mft_runs_partial: false,
         };
 
         // Load the $MFT's own data runs (record 0) so reads of high record
@@ -486,6 +490,7 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         // the first fragment at `mft_cluster`, so this initial read uses the
         // contiguous fallback (mft_data_runs is still empty here).
         fs.mft_data_runs = fs.read_mft_self_data_runs().unwrap_or_default();
+        fs.load_mft_attrlist_runs();
 
         // Read NTFS version from $Volume (MFT record #3)
         fs.ntfs_version = fs.read_ntfs_version().unwrap_or((0, 0));
@@ -590,6 +595,29 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         self.mft_cache.insert(record_number, record.clone());
 
         Ok(record)
+    }
+
+    /// A heavily fragmented `$MFT` spills its run list into extension records through an
+    /// `$ATTRIBUTE_LIST`; those records sit in the first fragment, so the first runs reach them.
+    fn load_mft_attrlist_runs(&mut self) {
+        let has_list = self
+            .read_mft_record(0)
+            .map(|r| {
+                parse_mft_attributes(&r, self.mft_record_size)
+                    .iter()
+                    .any(|a| a.attr_type == ATTR_ATTRIBUTE_LIST)
+            })
+            .unwrap_or(false);
+        if !has_list {
+            return;
+        }
+        match self.collect_attrlist_data(0) {
+            Ok(Some((runs, _))) if !runs.is_empty() => {
+                self.mft_cache.clear();
+                self.mft_data_runs = runs;
+            }
+            _ => self.mft_runs_partial = true,
+        }
     }
 
     /// Parse the $MFT's own non-resident $DATA runs from record 0 so that
@@ -1306,13 +1334,20 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         out
     }
 
-    /// True when the record has a non-null `$ATTRIBUTE_LIST` (0x20) attribute.
-    /// v1 fsck surfaces these as "not fully traced" rather than following the
-    /// list into extension records.
-    pub(crate) fn fsck_record_has_attribute_list(&self, record: &[u8]) -> bool {
-        parse_mft_attributes(record, self.mft_record_size)
-            .iter()
-            .any(|a| a.attr_type == ATTR_ATTRIBUTE_LIST)
+    /// True when `$MFT`'s attribute list could not be followed, so later records are unreachable.
+    pub(crate) fn fsck_mft_runs_partial(&self) -> bool {
+        self.mft_runs_partial
+    }
+
+    /// The first `n` bytes of `$LogFile`'s data: its two restart pages.
+    pub(crate) fn fsck_logfile_prefix(&mut self, n: u64) -> Result<Vec<u8>, FilesystemError> {
+        let record = self.read_mft_record(MFT_RECORD_LOGFILE)?;
+        let attrs = parse_mft_attributes(&record, self.mft_record_size);
+        // $LogFile carries a single, unnamed $DATA.
+        match attrs.iter().find(|a| a.attr_type == ATTR_DATA) {
+            Some(a) => self.read_attribute_data(a, Some(n)),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Read `$Bitmap`'s $DATA (MFT record 6) — the volume allocation bitmap.
@@ -2229,7 +2264,7 @@ fn build_index_entry(child_mft_ref: u64, child_seq: u16, file_name_attr: &[u8]) 
 
 impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// Write an MFT record back to disk with fixup applied.
-    fn write_mft_record(
+    pub(crate) fn write_mft_record(
         &mut self,
         record_number: u64,
         record: &mut [u8],

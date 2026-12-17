@@ -16,6 +16,25 @@ throughout; `docs/fsck.md` has the shared fsck architecture.
 | 3 | Index checks: every `$I30` entry names a live record with a matching sequence number and `$FILE_NAME`; collation order (via `$UpCase`); INDX fixups; index `$BITMAP`; orphans; hard-link counts | report-only first; dangling entries later through edit mode's B-tree code |
 | 4 | Optional: `$Secure` (`$SDS` / `$SII` / `$SDH`), `$UpCase` sanity, `$Extend` indexes (`$ObjId`, `$Reparse`, `$Quota`) | report-only |
 
+### Phase 1 status (2026-12-17)
+
+Done: the bitset walk (Windows 10, 4.3M used clusters: 2 MB of bitmaps where the
+`HashMap` peaked at 221 MB), the attribute-list gate lifted, `$MFT`'s own
+attribute list followed by the reader, and the `$LogFile` / hibernation guard.
+Error messages name example clusters and records. On the real disks:
+
+| Volume | Log restart area | Result |
+|---|---|---|
+| Win2000 AS, Server 2003 | no client in use / clean flag | clean; bitmap matches the walk exactly |
+| NT 4.0 TSE, NT 4.0 PowerPC | no client in use | clean |
+| Win2000 Server (NTFS 1.2) | client 0, flags 0x0001 | `LogFileNotClean`; the 37 used-but-free clusters are all `\WINNT\system32\config\system`, a hive written at power-off |
+| NT 4.0 Alpha | client 0, flags 0 | `LogFileNotClean` |
+| Windows 10 (log 2.0) | client 0, flags 0 | `LogFileNotClean`; plausible (a VMware lock sits beside the disk) |
+
+Open: no log-2.0 volume known to be clean has been read yet (`win11-dirty`
+settles it), and the `$MFT` attribute-list path waits for `win11-mftfrag`.
+chkdsk has not yet judged the NTFS 1.2 disk.
+
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).
 

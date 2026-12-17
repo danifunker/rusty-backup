@@ -173,7 +173,7 @@ reports the issues but declines to rewrite (run `e2fsck`). Verified against
 
 ## Check phases (NTFS example)
 
-`src/fs/ntfs_fsck.rs` reconciles NTFS's **allocation bitmap** (`$Bitmap`, MFT
+`crates/fs-pc/src/ntfs_fsck.rs` reconciles NTFS's **allocation bitmap** (`$Bitmap`, MFT
 record 6) against the actual allocation walked from the MFT — the NTFS analogue
 of exFAT's directory-tree bitmap reconciliation, but simpler in shape: on NTFS
 every metadata file (`$MFT`, `$LogFile`, `$Boot`, `$Bitmap` itself, index
@@ -186,7 +186,7 @@ The in-use cluster set is computed from:
 
 | Source | Clusters marked in use |
 |--------|-----------------------|
-| MFT walk (records `0..mft_record_capacity()`) | every non-resident data-run cluster on every record whose header IN_USE flag is set; sparse runs (LCN 0) are skipped, and $ATTRIBUTE_LIST-spilled fragments are surfaced as a warning rather than mis-traced |
+| MFT walk (records `0..mft_record_capacity()`) | every non-resident data-run cluster on every record whose header IN_USE flag is set, into a bitset laid out like `$Bitmap` (memory bounded by the bitmap, not by used space); sparse runs are skipped. Extension records are in-use records too, so `$ATTRIBUTE_LIST` files are traced in full. A cluster claimed twice is `CrossLinkedClusters`, a run past the end `OutOfRangeCluster` |
 
 Compared against `$Bitmap`, divergence flags `BitmapUsedButFree` (record claims
 a cluster the bitmap marks free) and `BitmapLeaked` (bitmap marks a cluster
@@ -199,13 +199,20 @@ verifies:
   divergence → `BackupBootMismatch`.
 - **VolumeDirty flag** — bit 0 of `$Volume`'s `$VOLUME_INFORMATION.flags`;
   warned when set (the bit `chkdsk` sets/reads).
+- **`$LogFile` and hibernation** — the restart area with the newest LSN must
+  mark the volume clean (no client in use, as Windows 2000 and NT 4.0 leave it,
+  or the clean flag, as Server 2003 does), and `hiberfil.sys` must not start
+  with `hibr`. Otherwise `LogFileNotClean` / `VolumeHibernated` are warned
+  (pending, not damage) and every repair is refused: the metadata is not final
+  until Windows replays the log or resumes.
 
 Repair rebuilds `$Bitmap` from the walked allocation, resyncs `$MFTMirr` from
 the current first-4 MFT records, rewrites the backup boot sector from sector 0,
 and clears VolumeDirty. All are non-destructive metadata rewrites — no MFT
 record rewrites, no cross-link resolution (those are surfaced-only). Verified
-against Windows `chkdsk` via a Mount-DiskImage'd fixed-VHD wrap of the image
-(the oracle test is `#[cfg(windows)]` and skips gracefully without admin).
+against Windows `chkdsk` through `scripts/ntfs-chkdsk.ps1` (the oracle tests
+run with `RB_CHKDSK_ORACLE=1` from an elevated prompt). The plan for the next
+checks is `docs/ntfs_fsck_plan.md`.
 
 ## Check phases (QNX 2 example)
 
