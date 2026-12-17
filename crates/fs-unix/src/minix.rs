@@ -537,11 +537,11 @@ impl<R: Read + Seek> MinixFilesystem<R> {
         needed: usize,
     ) -> Result<Vec<u32>, FilesystemError> {
         let mut out = Vec::with_capacity(needed);
-        for i in 0..DIRECT_ZONES {
+        for &z in &inode.zones[..DIRECT_ZONES] {
             if out.len() >= needed {
                 break;
             }
-            out.push(inode.zones[i]);
+            out.push(z);
         }
         // Slot 7 = single indirect, 8 = double, 9 = triple (V2/V3 only).
         let indirect_slots = self.sb.zones_per_inode();
@@ -678,9 +678,9 @@ impl<R: Read + Seek> MinixFilesystem<R> {
         inode: &MinixInode,
     ) -> Result<Vec<u32>, FilesystemError> {
         let mut out = Vec::new();
-        for i in 0..DIRECT_ZONES {
-            if inode.zones[i] != 0 {
-                out.push(inode.zones[i]);
+        for &z in &inode.zones[..DIRECT_ZONES] {
+            if z != 0 {
+                out.push(z);
             }
         }
         let per_inode = self.sb.zones_per_inode();
@@ -1169,9 +1169,9 @@ impl<R: Read + Write + Seek> MinixFilesystem<R> {
 
     /// Free every data zone and indirect block an inode references.
     fn free_inode_zones(&mut self, inode: &MinixInode) -> Result<(), FilesystemError> {
-        for i in 0..DIRECT_ZONES {
-            if inode.zones[i] != 0 {
-                self.free_zone(inode.zones[i])?;
+        for &z in &inode.zones[..DIRECT_ZONES] {
+            if z != 0 {
+                self.free_zone(z)?;
             }
         }
         let per_inode = self.sb.zones_per_inode();

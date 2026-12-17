@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "fs-xfs"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "byteorder",
  "crc32c",

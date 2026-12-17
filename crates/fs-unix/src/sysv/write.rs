@@ -115,8 +115,8 @@ impl<R: Read + Write + Seek + Send> SysvFilesystem<R> {
             }
             let st = self.state()?;
             st.nfree = n;
-            for i in 0..NICFREE {
-                st.free[i] = if i < n {
+            for (i, slot) in st.free[..NICFREE].iter_mut().enumerate() {
+                *slot = if i < n {
                     rd32(&chain, cc + 4 * i, be)
                 } else {
                     0
@@ -155,8 +155,8 @@ impl<R: Read + Write + Seek + Send> SysvFilesystem<R> {
             } else {
                 wr32(&mut chain, 0, st.nfree as u32, be);
             }
-            for i in 0..NICFREE {
-                wr32(&mut chain, cc + 4 * i, st.free[i], be);
+            for (i, &f) in st.free[..NICFREE].iter().enumerate() {
+                wr32(&mut chain, cc + 4 * i, f, be);
             }
             st.nfree = 0;
             self.write_block(b, &chain)?;
@@ -319,8 +319,8 @@ impl<R: Read + Write + Seek + Send> SysvFilesystem<R> {
     }
 
     fn free_blocks_of(&mut self, ino: &Inode) -> Result<(), FilesystemError> {
-        for k in 0..10 {
-            self.free_tree(ino.addr[k], 0)?;
+        for &a in &ino.addr[..10] {
+            self.free_tree(a, 0)?;
         }
         for level in 1..=3u32 {
             self.free_tree(ino.addr[9 + level as usize], level)?;

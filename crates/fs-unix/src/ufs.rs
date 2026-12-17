@@ -4867,12 +4867,8 @@ mod tests {
         assert_eq!(inode.nlink, 3);
         // Single 1-fragment direct pointer to the dir block (frag 41).
         assert_eq!(inode.direct[0], 41);
-        for i in 1..UFS_NDADDR {
-            assert_eq!(inode.direct[i], 0);
-        }
-        for i in 0..UFS_NIADDR {
-            assert_eq!(inode.indirect[i], 0);
-        }
+        assert!(inode.direct[1..UFS_NDADDR].iter().all(|&d| d == 0));
+        assert!(inode.indirect[..UFS_NIADDR].iter().all(|&d| d == 0));
         // Root dir holds exactly one fragment (512 bytes).
         assert_eq!(inode.size, 512);
     }

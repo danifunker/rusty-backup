@@ -177,9 +177,9 @@ impl<'a> BitmapReader<'a> {
         let remaining_bits = (self.bit_count % 8) as u32;
 
         // Scan full bytes
-        for i in 0..full_bytes {
-            if self.data[i] != 0xFF {
-                let bit = self.data[i].trailing_ones();
+        for (i, &byte) in self.data[..full_bytes].iter().enumerate() {
+            if byte != 0xFF {
+                let bit = byte.trailing_ones();
                 return Some(i as u64 * 8 + bit as u64);
             }
         }
