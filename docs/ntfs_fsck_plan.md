@@ -92,8 +92,8 @@ regression corpus check as before. The Windows 10 disk has exactly 452,434 names
   the Windows 10 disk, 1717 of its 7434 files with an `$ATTRIBUTE_LIST` (all in the
   component store) count more links than names, 3341 in all, though no entry is
   missing. Neither `$TXF_DATA` nor the namespaces explain it, and the log is not
-  clean. chkdsk accepts a count above the names (set D), so this is only the warning
-  `LinkCountAboveNames`.
+  clean. chkdsk accepts a count unlike the names (set D), so this is only the warning
+  `LinkCount`.
 - **Our edit code's collation.** Inserting `ßa.txt` beside `st.txt` put them in
   Rust's `to_uppercase()` order, not `$UpCase` order, so the check reported
   `IndexOrder` on our own output. Fixed in fs-pc 0.2.7: edits collate through the
@@ -132,16 +132,17 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
 - **Our formatter was wrong.** Every fresh 3.x volume failed with "Security descriptor for
   file 5 is missing or invalid": the root had both security id 0x100 and its own
   `$SECURITY_DESCRIPTOR`. Windows never writes both, so the root now has id 0, and fsck
-  reports the pair as `SecurityIdBeside`. chkdsk has yet to pass a volume from the fixed
-  formatter.
+  reports the pair as `SecurityIdBeside` (chkdsk agrees, `bad-secid-beside`). With that
+  fixed, chkdsk got as far as `$SII` and `$SDH`: their roots said one cluster per index
+  block at any cluster size, where Windows writes 8 at 512 B and 64 KiB. Fixed, and checked
+  in every index root. chkdsk has yet to pass a volume with both fixes.
 - **`$UpCase:$Info`.** chkdsk rejects a missing stream and a wrong checksum, which also
   explains its complaint on `win11-unclean`. Our built-in table and checksum equal Windows
   11's, so a volume with that table is checked without knowing the algorithm: a wrong
   checksum is `UpCaseBad`, a missing stream the warning `UpCaseInfoMissing` (Windows 7 and
   older write none).
-- **Accepted by chkdsk, so warnings for us:** a link count above the names, with or
-  without an `$ATTRIBUTE_LIST` (`LinkCountAboveNames`), and an owner id `$Quota` lacks
-  (`QuotaOwnerUnknown`). A count below the names is still an error, not yet judged.
+- **Accepted by chkdsk, so warnings for us:** a link count above or below the names
+  (`LinkCount`), and an owner id `$Quota` lacks (`QuotaOwnerUnknown`).
 - It reports every other image in set D, as we do.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
@@ -232,10 +233,10 @@ our fsck says of each. Phases 1-3 have crate tests for the list below but no ima
 | `fs.ntfs.bad-upcase-badinfo.hd` | a byte of `$UpCase:$Info` | `UpCaseBad` |
 | `fs.ntfs.bad-sysname.hd` | record 7 named `$Bopt` | `SystemRecordName` |
 | `fs.ntfs.bad-sysflag.hd` | `$Extend` without its directory flag | `SystemRecordFlags` |
-| `fs.ntfs.odd-links.hd` | a link count one too high | `LinkCountAboveNames` (warning) |
-| `fs.ntfs.bad-links-low.hd` (not judged yet) | a link count one too low | `LinkCount` |
-| `fs.ntfs.bad-secid-beside.hd` (not judged yet) | a security id beside a descriptor | `SecurityIdBeside` |
-| `fs.ntfs.odd-links-attrlist.hd` | the same on a file with an `$ATTRIBUTE_LIST` | `LinkCountAboveNames` (warning) |
+| `fs.ntfs.odd-links.hd` | a link count one too high | `LinkCount` (warning) |
+| `fs.ntfs.odd-links-low.hd` | a link count one too low | `LinkCount` (warning) |
+| `fs.ntfs.bad-secid-beside.hd` | a security id beside a descriptor | `SecurityIdBeside` |
+| `fs.ntfs.odd-links-attrlist.hd` | the same on a file with an `$ATTRIBUTE_LIST` | `LinkCount` (warning) |
 
 - **Phase 1:** leaked cluster; used-but-free cluster; two files sharing a run;
   a run past the volume end; `$MFTMirr` mismatch; backup boot mismatch.

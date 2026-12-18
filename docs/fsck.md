@@ -208,8 +208,8 @@ verifies:
   `$I30` B-tree is walked in order: INDX fixups, VCNs, node headers, balanced
   leaves, the index `$BITMAP`, collation order through the volume's `$UpCase`,
   and each entry against a live record with the same sequence and a matching
-  `$FILE_NAME`. Every name must be indexed once, and a link count below
-  the names (DOS names included) is an error, one above them a warning. Report-only.
+  `$FILE_NAME`. Every name must be indexed once, and a link count
+  unlike the names (DOS names included) is a warning, as chkdsk accepts it. Report-only.
 - **System files** (`crates/fs-pc/src/ntfs_fsck_system.rs`) — records 0-11
   carry the names, parent and directory flag their numbers require; `$UpCase`
   is sane and matches its `$Info` checksum; `$Secure`'s `$SDS` entries match their headers, hashes and mirror,

@@ -18,8 +18,8 @@
 //!   `$FILE_NAME` attributes; no name is indexed twice.
 //! - **Names and links**: every `$FILE_NAME` is indexed in its parent, and the record's
 //!   link count equals its `$FILE_NAME` attributes, DOS names included (Windows counts a
-//!   Win32 name and its 8.3 alias as two). A count above the names is
-//!   only a warning: chkdsk accepts it, and the Windows 10 disk has 1717 such files.
+//!   Win32 name and its 8.3 alias as two). A difference is only a
+//!   warning: chkdsk accepts it either way, and the Windows 10 disk has 1717 such files.
 //!
 //! Memory is two `u16` per MFT record plus one hash entry per name; the tree walk holds
 //! one block per level. Everything here is report-only: fixing an index goes through
@@ -227,6 +227,21 @@ pub(crate) fn joined_stream(pieces: &[&Attr]) -> Option<(u64, Vec<DataRun>)> {
     Some((size, parts.into_iter().flat_map(|p| p.2).collect()))
 }
 
+/// The fault in an `$INDEX_ROOT`'s clusters-per-block byte: sectors when a cluster is larger.
+pub(crate) fn bad_clusters_per_block(
+    root: &[u8],
+    bytes_per_sector: u64,
+    cluster: u64,
+) -> Option<String> {
+    let block = u32_at(root, 8) as u64;
+    let want = if block >= cluster {
+        block / cluster
+    } else {
+        block / bytes_per_sector
+    };
+    (root[12] as u64 != want).then(|| format!("{} clusters per block, expected {want}", root[12]))
+}
+
 /// What the MFT walk learned that the index checks need.
 pub(crate) struct IndexScan {
     links: Vec<u16>,
@@ -237,8 +252,8 @@ pub(crate) struct IndexScan {
     dirs: Vec<u64>,
     /// Index entries read, for the stats.
     pub(crate) entries: u64,
-    /// Files with more links than names: count, example records.
-    pub(crate) links_above: (u64, Vec<u64>),
+    /// Files whose link count differs from their names: count, examples.
+    pub(crate) link_mismatch: (u64, Vec<String>),
 }
 
 pub(crate) fn bit(set: &[u8], n: u64) -> bool {
@@ -263,7 +278,7 @@ impl IndexScan {
             hashes: HashMap::new(),
             dirs: Vec::new(),
             entries: 0,
-            links_above: (0, Vec::new()),
+            link_mismatch: (0, Vec::new()),
         }
     }
 
@@ -338,7 +353,7 @@ impl IndexScan {
             w.run(parts)?;
         }
         self.unindexed_names(fs, report)?;
-        self.link_counts(live, is_ext, report);
+        self.link_counts(live, is_ext);
         Ok(upcase.is_some())
     }
 
@@ -395,29 +410,19 @@ impl IndexScan {
         Ok("a name held in an extension record".into())
     }
 
-    fn link_counts(
-        &mut self,
-        live: &dyn Fn(u64) -> bool,
-        is_ext: &dyn Fn(u64) -> bool,
-        report: &mut Report,
-    ) {
+    fn link_counts(&mut self, live: &dyn Fn(u64) -> bool, is_ext: &dyn Fn(u64) -> bool) {
         for n in 0..self.links.len() as u64 {
             if !bit(&self.noted, n) || bit(&self.damaged, n) || !live(n) || is_ext(n) {
                 continue;
             }
             let (have, want) = (self.links[n as usize], self.names[n as usize]);
-            // chkdsk accepts a count above the names, so that is only a warning.
-            if have > want {
-                self.links_above.0 += 1;
-                if self.links_above.1.len() < 4 {
-                    self.links_above.1.push(n);
+            if have != want {
+                self.link_mismatch.0 += 1;
+                if self.link_mismatch.1.len() < 4 {
+                    self.link_mismatch
+                        .1
+                        .push(format!("record {n} (header says {have}, {want} name(s))"));
                 }
-            } else if have != want {
-                report(
-                    "LinkCount",
-                    n,
-                    format!("header says {have}, {want} name(s)"),
-                );
             }
         }
     }
@@ -504,6 +509,10 @@ impl<'a, 'r, R: Read + Seek + Send> DirWalk<'a, 'r, R> {
             return Ok(());
         }
         self.block_size = bs;
+        let sector = self.fs.fsck_geometry().bytes_per_sector;
+        if let Some(d) = bad_clusters_per_block(&root, sector, self.cluster) {
+            self.bad("IndexRootBad", d);
+        }
         let (eo, used, flags) = (
             u32_at(&root, 16) as usize,
             u32_at(&root, 20) as usize,
@@ -895,15 +904,16 @@ mod tests {
     }
 
     #[test]
-    fn wrong_link_count() {
+    fn link_count_differing_from_the_names_is_a_warning() {
         let (mut img, a, b) = two_files();
         edit_record(&mut img, a, |r| r[0x12] = 2);
-        assert!(
-            codes(&mut img).is_empty(),
-            "chkdsk accepts a count above the names"
-        );
         edit_record(&mut img, b, |r| r[0x12] = 0);
-        assert_eq!(codes(&mut img), ["LinkCount"]);
+        assert!(codes(&mut img).is_empty(), "chkdsk accepts both");
+        let mut fs = NtfsFilesystem::open(&mut img, 0).unwrap();
+        let r = fsck_ntfs(&mut fs).unwrap();
+        assert_eq!(r.warnings.len(), 1);
+        assert_eq!(r.warnings[0].code, "LinkCount");
+        assert!(r.warnings[0].message.starts_with("2 file(s)"));
     }
 
     #[test]

@@ -162,6 +162,14 @@ expect_exit = 0
 stdout_contains = ["[UpCaseInfoMissing]"]
 stdout_not_contains = ["ERROR"]
 
+[[case]]
+id = "fsck.ntfs.bad-secid-beside"
+fixture = "fs.ntfs.bad-secid-beside.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SecurityIdBeside]"]
+
 # Changes chkdsk accepts, so ours are warnings.
 
 [[case]]
@@ -179,7 +187,7 @@ fixture = "fs.ntfs.odd-links.hd"
 [[case.step]]
 args = ["fsck", "{fixture}@1", "--checkonly"]
 expect_exit = 0
-stdout_contains = ["[LinkCountAboveNames]"]
+stdout_contains = ["[LinkCount]"]
 stdout_not_contains = ["ERROR"]
 
 [[case]]
@@ -188,7 +196,16 @@ fixture = "fs.ntfs.odd-links-attrlist.hd"
 [[case.step]]
 args = ["fsck", "{fixture}@1", "--checkonly"]
 expect_exit = 0
-stdout_contains = ["[LinkCountAboveNames]"]
+stdout_contains = ["[LinkCount]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.odd-links-low"
+fixture = "fs.ntfs.odd-links-low.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LinkCount]"]
 stdout_not_contains = ["ERROR"]
 
 # Volume states: dirty, and read raw while Windows still had them mounted.

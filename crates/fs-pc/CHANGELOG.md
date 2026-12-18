@@ -13,13 +13,16 @@ All notable changes to this crate are documented here. This project follows
   object ids, reparse tags and owner ids. All report-only.
 
 ### Changed
-- NTFS fsck warns, instead of reporting an error, when a link count is above the file's
-  names: chkdsk accepts it.
+- NTFS fsck warns, instead of reporting an error, when a link count differs from the file's
+  names: chkdsk accepts it. This replaces `LinkCountAboveNames`.
 
 ### Fixed
 - The NTFS 3.1 formatter gave the root directory both a security id and its own
   `$SECURITY_DESCRIPTOR`, so chkdsk called the root's descriptor "missing or invalid" on
   every new volume. The root now has id 0, as Windows writes it.
+- It also gave `$Secure`'s `$SII` and `$SDH` one cluster per index block at every cluster
+  size, right only for 4 KiB clusters; chkdsk reported both indexes at 512 bytes. fsck checks
+  the field in every index root.
 
 ## 0.2.7
 

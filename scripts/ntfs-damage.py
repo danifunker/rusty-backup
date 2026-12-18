@@ -285,7 +285,7 @@ KINDS = {
     "sysname": ("features", system_name, "Record 7 named $Bopt, in the record and the root index."),
     "sysflag": ("features", extend_flag, "$Extend without its directory flag."),
     "odd-links": ("features", link_count("data.bin"), "A link count one above the file's names."),
-    "links-low": ("features", link_count("a.txt", -1), "A link count one below the file's names."),
+    "odd-links-low": ("features", link_count("a.txt", -1), "A link count one below the file's names."),
     "secid-beside": ("features", own_descriptor, "A file with a security id and its own descriptor."),
     "odd-links-attrlist": (
         "attrlist",

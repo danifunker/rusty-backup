@@ -128,7 +128,6 @@ fn describe(code: &str) -> &'static str {
         "IndexKeyMismatch" => "an $I30 entry matching none of the record's $FILE_NAMEs",
         "IndexEntryDuplicate" => "a name indexed twice",
         "FileNotIndexed" => "a $FILE_NAME missing from its parent directory's index",
-        "LinkCount" => "a link count that differs from its names",
         "SystemRecordFree" => "a system file that is not in use",
         "SystemRecordName" => "a system record not named as its number requires",
         "SystemRecordParent" => "a system file outside the root directory",
@@ -544,13 +543,13 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         for (code, message) in std::mem::take(&mut system.warnings) {
             a.warn(code, message);
         }
-        let (above, ex) = &index.links_above;
-        if *above > 0 {
-            let ex: Vec<String> = ex.iter().map(|r| format!("record {r}")).collect();
+        let (links, ex) = &index.link_mismatch;
+        if *links > 0 {
             a.warn(
-                "LinkCountAboveNames",
+                "LinkCount",
                 format!(
-                    "{above} file(s) count more links than names, e.g. {}: chkdsk accepts this",
+                    "{links} file(s) with a link count that differs from their names, e.g. {}: \
+                     chkdsk accepts this",
                     ex.join(", ")
                 ),
             );

@@ -545,6 +545,13 @@ fn index_root_header(geo: &NtfsGeometry, node_flags: u32, used_after_hdr: u32) -
     v
 }
 
+/// A captured `$Secure` `$INDEX_ROOT` value with this geometry's clusters-per-block byte.
+fn view_index_root(geo: &NtfsGeometry, captured: &[u8]) -> Vec<u8> {
+    let mut v = captured.to_vec();
+    v[12] = geo.idxroot_clusters_per_block();
+    v
+}
+
 /// Root directory `$INDEX_ROOT` value: a "large" index whose single entry is the
 /// end marker pointing at the `$INDEX_ALLOCATION` INDX block at VCN 0.
 fn root_index_root(geo: &NtfsGeometry) -> Vec<u8> {
@@ -1469,8 +1476,20 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
                 2,
                 0,
             ),
-            resident_attr(0x90, "$SDH", SECURE_SDH_IDXROOT, 3, false),
-            resident_attr(0x90, "$SII", SECURE_SII_IDXROOT, 4, false),
+            resident_attr(
+                0x90,
+                "$SDH",
+                &view_index_root(&geo, SECURE_SDH_IDXROOT),
+                3,
+                false,
+            ),
+            resident_attr(
+                0x90,
+                "$SII",
+                &view_index_root(&geo, SECURE_SII_IDXROOT),
+                4,
+                false,
+            ),
         ],
     ));
     // 10: $UpCase

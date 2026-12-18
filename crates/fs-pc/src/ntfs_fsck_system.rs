@@ -30,8 +30,9 @@ use std::io::{Read, Seek};
 
 use crate::ntfs::{apply_fixup, idx_vcn_to_stream_offset, DataRun, NtfsFilesystem};
 use crate::ntfs_fsck_index::{
-    attrs, bit, joined_stream, key_name, read_record, read_stream, read_upcase, record_attrs,
-    set_bit, show, u16_at, u32_at, u64_at, utf16, Attr, Report, REF_MASK,
+    attrs, bad_clusters_per_block, bit, joined_stream, key_name, read_record, read_stream,
+    read_upcase, record_attrs, set_bit, show, u16_at, u32_at, u64_at, utf16, Attr, Report,
+    REF_MASK,
 };
 use crate::ntfs_fsck_record::check_fixup;
 use crate::ntfs_tables::{UPCASE, UPCASE_INFO};
@@ -740,6 +741,10 @@ impl<R: Read + Seek + Send> ViewWalk<'_, '_, R> {
             return Ok(());
         }
         (self.collation, self.bs) = (u32_at(root, 4), bs);
+        let sector = self.fs.fsck_geometry().bytes_per_sector;
+        if let Some(d) = bad_clusters_per_block(root, sector, self.cluster) {
+            self.bad(d);
+        }
         let (es, ee) = (
             16 + u32_at(root, 16) as usize,
             16 + u32_at(root, 20) as usize,
@@ -928,6 +933,7 @@ fn hex(k: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ntfs_format::{create_ntfs, NtfsFormatParams, NtfsGeometry};
     use crate::ntfs_fsck::fsck_ntfs;
     use disk_core::entry::FileEntry;
     use disk_core::filesystem::{CreateFileOptions, EditableFilesystem, Filesystem};
@@ -1264,6 +1270,36 @@ mod tests {
         });
         assert_eq!(codes(&mut img), Vec::<String>::new());
         assert_eq!(warnings(&mut img), ["UpCaseInfoMissing"]);
+    }
+
+    #[test]
+    fn index_roots_give_clusters_per_block_at_every_cluster_size() {
+        // 4 KiB blocks: 8 x 512 B clusters, one 4 KiB cluster, or 8 sectors of a 64 KiB one.
+        for (cluster, want) in [(512u64, 8u8), (4096, 1), (65536, 8)] {
+            let mut img = Cursor::new(Vec::new());
+            let params = NtfsFormatParams {
+                total_size: 64 << 20,
+                geometry: NtfsGeometry::with_cluster_size(cluster as u32, 512).unwrap(),
+                mft_records_hint: 64,
+                label: None,
+            };
+            create_ntfs(&mut img, &params).unwrap();
+            assert_eq!(codes(&mut img), Vec::<String>::new(), "cluster {cluster}");
+            let mut fs = NtfsFilesystem::open(&mut img, 0).unwrap();
+            let rec = fs.fsck_read_in_use_record(9).unwrap().unwrap();
+            for name in ["$SII", "$SDH"] {
+                assert_eq!(
+                    rec[value_at(&rec, 0x90, name) + 12],
+                    want,
+                    "{name}, cluster {cluster}"
+                );
+            }
+            edit_record(&mut img, 9, |r| {
+                let v = value_at(r, 0x90, "$SII");
+                r[v + 12] = 3;
+            });
+            assert_eq!(codes(&mut img), ["ViewIndexBad"]);
+        }
     }
 
     #[test]
