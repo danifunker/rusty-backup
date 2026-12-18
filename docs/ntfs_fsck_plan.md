@@ -69,8 +69,9 @@ read-only calls both "problems" (`$UpCase` on one, system file names on the othe
 Our fsck aborted on the first, assuming at least 64 MFT records; it now checks what
 `$MFT` maps, reports `LogFileNotClean` on both and refuses to repair either. The
 fixtures test a crash before the first flush, not a volume whose metadata is final
-but whose log is not; `win11-unclean-flushed` (added 2026-12-18, not yet run) covers
-that: it flushes the volume cache before the raw read.
+but whose log is not; `win11-unclean-flushed` (2026-12-18) covers that: it flushes
+the volume cache before the raw read. chkdsk calls it clean, and our fsck reports only
+`LogFileNotClean` (no metadata finding, so nothing to repair and the image is untouched).
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).
