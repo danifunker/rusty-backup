@@ -22,6 +22,9 @@ const MFT_RECORD_LOGFILE: u64 = 2;
 const MFT_RECORD_VOLUME: u64 = 3;
 const MFT_RECORD_ROOT: u64 = 5;
 const MFT_RECORD_BITMAP: u64 = 6;
+const MFT_RECORD_UPCASE: u64 = 10;
+/// `$UpCase` maps all 65536 UTF-16 code units, two bytes each.
+const UPCASE_BYTES: usize = 131072;
 
 // Attribute type codes
 const ATTR_ATTRIBUTE_LIST: u32 = 0x20;
@@ -452,6 +455,8 @@ pub struct NtfsFilesystem<R> {
     mft_data_runs: Vec<DataRun>,
     /// `$MFT` has an `$ATTRIBUTE_LIST` whose later `$DATA` fragments could not be gathered.
     mft_runs_partial: bool,
+    /// `$UpCase`, read before the first index edit; `$I30` entries collate through it.
+    upcase: Option<Vec<u16>>,
 }
 
 impl<R: Read + Seek> NtfsFilesystem<R> {
@@ -483,6 +488,7 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             mft_cache: HashMap::new(),
             mft_data_runs: Vec::new(),
             mft_runs_partial: false,
+            upcase: None,
         };
 
         // Load the $MFT's own data runs (record 0) so reads of high record
@@ -3054,6 +3060,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         parent_record_num: u64,
         entry_bytes: &[u8],
     ) -> Result<(), FilesystemError> {
+        self.ensure_upcase();
         let mut record = self.read_mft_record(parent_record_num)?;
         let record_size = self.mft_record_size;
 
@@ -3371,7 +3378,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         record: &[u8],
         stream: &[u8],
         block_size: u32,
-        name_upper: &str,
+        key: &[u16],
     ) -> Result<(Vec<(Option<u64>, usize)>, u64), FilesystemError> {
         let mut path: Vec<(Option<u64>, usize)> = Vec::new();
         let mut node: Option<u64> = None;
@@ -3403,7 +3410,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                 })?;
                 return Ok((path, leaf));
             }
-            let (off, vcn) = route_in_entries(&entries, name_upper)?;
+            let (off, vcn) = route_in_entries(&entries, key, |e| self.collation_key(e))?;
             let child = self.vcn_to_block_index(vcn, block_size)?;
             path.push((node, off));
             node = Some(child);
@@ -3424,8 +3431,9 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         let block_size = root.block_size;
         let mut stream = self.read_i30_allocation(record)?;
 
-        let name_upper = extract_name_from_index_entry(entry_bytes).to_uppercase();
-        let (mut path, leaf) = self.descend_to_leaf(record, &stream, block_size, &name_upper)?;
+        self.ensure_upcase();
+        let key = self.collation_key(entry_bytes);
+        let (mut path, leaf) = self.descend_to_leaf(record, &stream, block_size, &key)?;
 
         let mut pending: Vec<u8> = entry_bytes.to_vec();
         let mut target: Option<u64> = Some(leaf);
@@ -3542,10 +3550,50 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     }
 
     /// Find the sorted insertion position in an index entry list.
+    /// Read `$UpCase` once; the formatter's table stands in when the volume's cannot be read.
+    fn ensure_upcase(&mut self) {
+        if self.upcase.is_some() {
+            return;
+        }
+        let read = self
+            .read_mft_record(MFT_RECORD_UPCASE)
+            .ok()
+            .and_then(|rec| {
+                // Attributes sort by name, so the unnamed $DATA comes before $UpCase:$Info.
+                let attrs = parse_mft_attributes(&rec, self.mft_record_size);
+                let data = attrs.into_iter().find(|a| a.attr_type == ATTR_DATA)?;
+                self.read_attribute_data(&data, Some(UPCASE_BYTES as u64))
+                    .ok()
+            });
+        let bytes = match read {
+            Some(b) if b.len() >= UPCASE_BYTES => b,
+            _ => crate::ntfs_tables::UPCASE.to_vec(),
+        };
+        self.upcase = Some(utf16_units(&bytes[..UPCASE_BYTES]));
+    }
+
+    /// An index entry's name folded through `$UpCase`: the key `$I30` collates by.
+    fn collation_key(&self, entry: &[u8]) -> Vec<u16> {
+        let fold = |c: u16| match &self.upcase {
+            Some(t) => t[c as usize],
+            None => {
+                let i = 2 * c as usize;
+                u16::from_le_bytes([
+                    crate::ntfs_tables::UPCASE[i],
+                    crate::ntfs_tables::UPCASE[i + 1],
+                ])
+            }
+        };
+        index_entry_name_units(entry)
+            .into_iter()
+            .map(fold)
+            .collect()
+    }
+
     /// Returns byte offset within the entries data where the new entry should go
     /// (before the end sentinel).
     fn find_index_insert_position(&self, entries_data: &[u8], new_entry: &[u8]) -> usize {
-        let new_name = extract_name_from_index_entry(new_entry);
+        let new_key = self.collation_key(new_entry);
         let mut pos = 0;
 
         while pos + 16 <= entries_data.len() {
@@ -3567,9 +3615,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                 return pos;
             }
 
-            // Compare names for sorted insertion
-            let existing_name = extract_name_from_index_entry(&entries_data[pos..pos + entry_len]);
-            if new_name.to_uppercase() < existing_name.to_uppercase() {
+            if new_key < self.collation_key(&entries_data[pos..pos + entry_len]) {
                 return pos;
             }
 
@@ -3585,6 +3631,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         parent_record_num: u64,
         name: &str,
     ) -> Result<(), FilesystemError> {
+        self.ensure_upcase();
         let mut record = self.read_mft_record(parent_record_num)?;
 
         let Some(root) = parse_root_node(&record, self.index_record_size) else {
@@ -3872,6 +3919,24 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         self.reader.flush()?;
         Ok(())
     }
+}
+
+/// The UTF-16 code units of an index entry's name, as stored.
+fn index_entry_name_units(entry: &[u8]) -> Vec<u16> {
+    let Some(content) = entry.get(16..).filter(|c| c.len() >= 66) else {
+        return Vec::new();
+    };
+    let n = content[64] as usize;
+    content
+        .get(66..66 + 2 * n)
+        .map(utf16_units)
+        .unwrap_or_default()
+}
+
+fn utf16_units(b: &[u8]) -> Vec<u16> {
+    b.chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect()
 }
 
 /// Extract the UTF-16LE name from an index entry's $FILE_NAME content.
@@ -4333,15 +4398,16 @@ fn set_entry_sub_vcn_at(buf: &mut [u8], abs_off: usize, vcn: u64) -> Result<(), 
     Ok(())
 }
 
-/// Pick the child to follow for `name_upper`: (entry offset, sub-node VCN).
-fn route_in_entries(region: &[u8], name_upper: &str) -> Result<(usize, u64), FilesystemError> {
+/// Pick the child to follow for `key`: (entry offset, sub-node VCN).
+fn route_in_entries(
+    region: &[u8],
+    key: &[u16],
+    collate: impl Fn(&[u8]) -> Vec<u16>,
+) -> Result<(usize, u64), FilesystemError> {
     for (off, len, flags) in walk_index_entries(region) {
         let is_end = flags & INDEX_ENTRY_END != 0;
-        if !is_end {
-            let entry_name = extract_name_from_index_entry(&region[off..off + len]).to_uppercase();
-            if name_upper >= entry_name.as_str() {
-                continue;
-            }
+        if !is_end && key >= collate(&region[off..off + len]).as_slice() {
+            continue;
         }
         let vcn = entry_sub_vcn(&region[off..off + len]).ok_or_else(|| {
             FilesystemError::Parse("internal index node entry has no sub-node VCN".into())
@@ -5992,6 +6058,17 @@ mod tests {
             .collect()
     }
 
+    /// `name` folded through the formatter's `$UpCase`, as the index collates it.
+    fn upcase_for_test(name: &str) -> String {
+        let t = utf16_units(crate::ntfs_tables::UPCASE);
+        String::from_utf16_lossy(
+            &name
+                .encode_utf16()
+                .map(|c| t[c as usize])
+                .collect::<Vec<_>>(),
+        )
+    }
+
     /// Recursively assert a node's entries are sorted, bounded, and that child
     /// pointers match the node kind; collects visited blocks and entry refs.
     #[allow(clippy::too_many_arguments)]
@@ -6021,7 +6098,7 @@ mod tests {
                 saw_end = true;
                 None
             } else {
-                let name = extract_name_from_index_entry(entry).to_uppercase();
+                let name = upcase_for_test(&extract_name_from_index_entry(entry));
                 if let Some(p) = &prev {
                     assert!(p.as_str() < name.as_str(), "sorted order: {p} !< {name}");
                 }

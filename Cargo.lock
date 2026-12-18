@@ -2550,7 +2550,7 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "byteorder",

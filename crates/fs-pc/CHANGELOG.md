@@ -3,6 +3,14 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.7
+
+### Fixed
+- NTFS edits order directory index entries through the volume's `$UpCase`, as Windows
+  collates them, instead of Rust's `to_uppercase()`. The two differ for names such as
+  `ßa.txt` (Rust folds `ß` to `SS`, `$UpCase` leaves it), which landed before
+  `st.txt` where Windows looks for it after. Found by the 0.2.6 index check.
+
 ## 0.2.6
 
 ### Added

@@ -330,11 +330,8 @@ records 12-23 as Server 2003 does (fs-pc 0.2.5; chkdsk check pending). Phase 3 (
 report-only; open is chkdsk's verdict on `LinkCountAboveNames`.
 Next: Phase 4.
 
-**Edit-mode collation bug (found by Phase 3).** `ntfs.rs` orders `$I30` entries with
-Rust's `to_uppercase()`, not the volume's `$UpCase`, so `ßa.txt` lands before
-`st.txt` (Windows puts it after). Windows searches the B-tree in its own order and
-can miss such a file. Fix: compare through `$UpCase` in `find_index_insert_position`,
-`route_in_entries` and `insert_into_large_index`.
+The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
+through the volume's `$UpCase`); chkdsk has not yet judged an edited volume.
 
 ## 4. Clonezilla import — remaining gaps
 

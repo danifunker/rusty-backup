@@ -862,6 +862,28 @@ mod tests {
         assert_eq!(entries, "132");
     }
 
+    /// Names whose Rust `to_uppercase()` order differs from `$UpCase` order.
+    fn awkward(i: usize) -> String {
+        let lead = [
+            "\u{df}", "s", "S", "\u{149}", "\u{3c2}", "t", "\u{fb00}", "e",
+        ][i % 8];
+        format!("{lead}{i:03}-awkward.txt")
+    }
+
+    #[test]
+    fn our_edits_collate_by_upcase() {
+        let (mut img, _) = volume(&["st.txt".into(), "\u{df}a.txt".into()]);
+        assert!(codes(&mut img).is_empty());
+        // Enough names for a multi-level tree, so inserts also route through internal nodes.
+        let names: Vec<String> = (0..400).map(awkward).collect();
+        let (mut img, _) = volume(&names);
+        let mut fs = NtfsFilesystem::open(&mut img, 0).unwrap();
+        let r = fsck_ntfs(&mut fs).unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let root = fs.root().unwrap();
+        assert_eq!(fs.list_directory(&root).unwrap().len(), 400);
+    }
+
     #[test]
     fn wrong_link_count() {
         let (mut img, a, _) = two_files();
