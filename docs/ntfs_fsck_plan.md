@@ -61,7 +61,15 @@ Windows 11's clean log 2.0 reads as clean, and `$MFT`'s attribute list is follow
 `win11-mftfrag` also caught a false positive: Windows put `$MFT`'s extension records
 at 15 and 16 (reusing a reserved record), and their base reference names record 0. The
 cross-check masked the sequence off and took that for "no base", so `$MFT`'s attribute
-list looked dangling. Fixed in 0.2.5. The unclean fixtures are still to be built.
+list looked dangling. Fixed in 0.2.5.
+
+The unclean fixtures caught Windows before its lazy writer had flushed even the
+format: `$MFT` maps 16 records, `$UpCase` is unwritten and the root is empty. chkdsk
+read-only calls both "problems" (`$UpCase` on one, system file names on the other).
+Our fsck aborted on the first, assuming at least 64 MFT records; it now checks what
+`$MFT` maps, reports `LogFileNotClean` on both and refuses to repair either. The
+fixtures test a crash before the first flush, not a volume whose metadata is final
+but whose log is not.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).

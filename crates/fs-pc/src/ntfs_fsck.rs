@@ -316,7 +316,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         b < on_disk.len() && on_disk[b] & (1u8 << (c % 8)) != 0
     };
 
-    let cap = fs.mft_record_capacity();
+    let cap = fs.fsck_mft_records();
     let first_user = fs.first_user_record() as u64;
     let mut cross_linked = 0u64;
     let mut out_of_range = 0u64;
@@ -1238,6 +1238,28 @@ mod tests {
         bm[(rec / 8) as usize] ^= 1 << (rec % 8);
         fs.fsck_write_mft_bitmap(&bm).unwrap();
         fs.fsck_flush_writer().unwrap();
+    }
+
+    #[test]
+    fn mft_mapping_only_sixteen_records_is_checked_not_refused() {
+        // A raw read taken mid-format, as win11-unclean is, has $MFT mapping 16 records.
+        let (mut img, _, _) = blank_with_two_files();
+        let clusters = {
+            let fs = open(&mut img);
+            16 * 1024 / fs.fsck_geometry().cluster_size
+        };
+        edit_record(&mut img, 0, |r| {
+            let mut pos = u16::from_le_bytes([r[0x14], r[0x15]]) as usize;
+            while u32::from_le_bytes(r[pos..pos + 4].try_into().unwrap()) != 0x80 {
+                pos += u32::from_le_bytes(r[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            }
+            let mp = pos + u16::from_le_bytes([r[pos + 0x20], r[pos + 0x21]]) as usize;
+            let lb = (r[mp] & 0x0F) as usize;
+            let len = clusters.to_le_bytes();
+            r[mp + 1..mp + 1 + lb].copy_from_slice(&len[..lb]);
+        });
+        let r = run_fsck(&mut img);
+        assert!(!r.errors.is_empty(), "the shortened $MFT leaves findings");
     }
 
     #[test]

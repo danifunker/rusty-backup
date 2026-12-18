@@ -540,6 +540,15 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         (clusters * self.cluster_size / self.mft_record_size as u64).max(64)
     }
 
+    /// Records `$MFT`'s run list maps, with no floor: a torn volume's `$MFT` may map only 16.
+    pub(crate) fn fsck_mft_records(&self) -> u64 {
+        if self.mft_data_runs.is_empty() || self.mft_record_size == 0 {
+            return self.mft_record_capacity();
+        }
+        let clusters: u64 = self.mft_data_runs.iter().map(|r| r.length).sum();
+        clusters * self.cluster_size / self.mft_record_size as u64
+    }
+
     /// Bytes per sector of the source volume. Used by the defragmenting clone
     /// so the repacked target inherits the source geometry rather than forcing
     /// a fixed sector size.

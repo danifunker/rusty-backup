@@ -165,7 +165,7 @@ try {
     Write-Output $body
     $scanned = $r.Text -match 'Windows has (scanned|checked) the file system'
     if ($r.Code -eq 0 -and $r.Text -match 'found no problems') { Write-Result 0 'RESULT: clean' $body }
-    if ($scanned -or $r.Text -match '(?i)found (problems|errors)|corrupt') { Write-Result 1 'RESULT: problems' $body }
+    if ($scanned -or $r.Text -match '(?i)found (problems|errors)|errors found|corrupt|cannot continue in read-only mode') { Write-Result 1 'RESULT: problems' $body }
     Write-Result 2 "RESULT: error chkdsk exit $($r.Code) with unrecognised output" $body
 } catch {
     Write-Result 2 "RESULT: error $($_.Exception.Message)" ''

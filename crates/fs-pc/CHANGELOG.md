@@ -13,6 +13,8 @@ All notable changes to this crate are documented here. This project follows
 - NTFS fsck recognises extension records of `$MFT` itself: their base reference names
   record 0 with a non-zero sequence, which the cross-check took for "no base" and so
   reported `$MFT`'s attribute list as dangling on every volume whose `$MFT` fragments.
+- NTFS fsck reads only the MFT records `$MFT`'s run list maps. It used to assume at least
+  64 and abort on a volume caught mid-format, whose `$MFT` maps 16.
 - NTFS fsck checks records 12-23 like any other. A volume from an older formatter
   reports `MftBitmapLeaked` for them, and a repair clears the bits.
 
