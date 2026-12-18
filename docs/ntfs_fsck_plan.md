@@ -99,7 +99,7 @@ so v1 refuses to offer bitmap repair on all of them.
 | Id | State | Phase |
 |---|---|---|
 | `fs.ntfs.win11-dirty.hd` | `fsutil dirty set`, then a clean detach: dirty bit set, `$LogFile` clean | 1 (safe to clear) |
-| `fs.ntfs.win11-unclean.hd` | Raw disk read while files are being written: `$LogFile` not clean | 1 (must refuse) |
+| `fs.ntfs.win11-unclean.hd` | Raw disk read while still mounted, with a write open: `$LogFile` not clean | 1 (must refuse) |
 | `fs.ntfs.win11-dirty-unclean.hd` | Both | 1 (must refuse) |
 
 ### C. Older Windows (a VM; Windows 11 cannot write these)

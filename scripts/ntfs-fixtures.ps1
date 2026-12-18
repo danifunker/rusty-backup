@@ -4,11 +4,12 @@
 #
 # Usage (elevated PowerShell 7):
 #   pwsh -File scripts/ntfs-fixtures.ps1 [-OutDir <dir>] [-Only win11-basic,win11-dirty] [-Compress]
+# -Only rebuilds the named fixtures and keeps the other rows in verdicts.tsv.
 #
 # Each fixture is a fixed VHD made by diskpart (MBR, one NTFS partition at 1 MiB),
 # filled through a folder mount (no drive letter), detached, and saved as a raw
 # whole-disk image `<id>.img` (open it as `<id>.img@1`). The "unclean" states are
-# instead a raw read of the attached disk while files are being written, so
+# instead a raw read of the attached disk while it is mounted and a write is open, so
 # `$LogFile` is left as a crash would leave it. scripts/ntfs-chkdsk.ps1 then
 # records chkdsk's verdict in `<id>.chkdsk.txt` and `verdicts.tsv`.
 #
@@ -47,9 +48,22 @@ function Invoke-Diskpart([string[]] $lines) {
     if ($LASTEXITCODE -ne 0) { throw "diskpart failed:`n$out" }
 }
 
+# A step that fails would leave a fixture that does not test what its name says, so stop.
 function Invoke-Fsutil([string[]] $argv) {
     $out = & fsutil.exe @argv 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { Write-Warning "fsutil $($argv -join ' ') failed: $out" }
+    if ($LASTEXITCODE -ne 0) { throw "fsutil $($argv -join ' ') failed: $out" }
+    $out
+}
+
+# Volume-wide fsutil verbs refuse a folder mount, so lend the volume a drive letter for $body.
+function Invoke-OnVolume([string] $m, [scriptblock] $body) {
+    $part = Get-Partition | Where-Object { $_.AccessPaths -contains "$m\" }
+    if (-not $part) { throw "no partition is mounted at $m" }
+    $part | Add-PartitionAccessPath -AssignDriveLetter
+    $part = Get-Partition -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber
+    if (-not $part.DriveLetter) { throw "Windows gave the volume at $m no drive letter" }
+    $vol = "$($part.DriveLetter):"
+    try { & $body $vol } finally { $part | Remove-PartitionAccessPath -AccessPath "$vol\" }
 }
 
 # Deterministic bytes, so a rebuilt fixture differs only where Windows varies.
@@ -118,10 +132,12 @@ function Add-MftFrag([string] $m) {
 }
 
 function Add-Features([string] $m) {
-    $vol = "$m\"
-    Invoke-Fsutil @('8dot3name', 'set', $vol, '0')
-    Invoke-Fsutil @('quota', 'track', $vol)
-    Invoke-Fsutil @('usn', 'createjournal', 'm=4194304', 'a=1048576', $vol)
+    Invoke-OnVolume $m {
+        param($vol)
+        Invoke-Fsutil @('8dot3name', 'set', $vol, '0') | Out-Null
+        Invoke-Fsutil @('quota', 'track', $vol) | Out-Null
+        Invoke-Fsutil @('usn', 'createjournal', 'm=4194304', 'a=1048576', $vol) | Out-Null
+    }
     Add-Basic $m
 
     New-Dir "$m\compressed"
@@ -131,7 +147,7 @@ function Add-Features([string] $m) {
 
     $sp = "$m\sparse.bin"
     [IO.File]::Create($sp).Dispose()
-    Invoke-Fsutil @('sparse', 'setflag', $sp)
+    Invoke-Fsutil @('sparse', 'setflag', $sp) | Out-Null
     $fs = [IO.FileStream]::new($sp, 'Open', 'Write')
     try {
         $blk = New-Object byte[] 4096
@@ -149,7 +165,7 @@ function Add-Features([string] $m) {
     New-Item -ItemType Junction -Path "$m\junction" -Target "$m\dir1" | Out-Null
     New-Item -ItemType SymbolicLink -Path "$m\symlink.txt" -Target "$m\dir1\a.txt" | Out-Null
     foreach ($i in 1..3) { New-Item -ItemType HardLink -Path "$m\dir1\link$i.txt" -Target "$m\dir1\a.txt" | Out-Null }
-    Invoke-Fsutil @('objectid', 'create', "$m\dir1\a.txt")
+    Invoke-Fsutil @('objectid', 'create', "$m\dir1\a.txt") | Out-Null
 
     # Non-ASCII names built from code points so this file stays ASCII.
     $u1 = 'Unicode-' + [string]::new([char[]](0x00DC, 0x00F1, 0x00EF, 0x00E7, 0x00F8, 0x0064, 0x00E9)) + '.txt'
@@ -174,7 +190,13 @@ function Add-BigDir([string] $m) {
     }
 }
 
-function Set-Dirty([string] $m) { Invoke-Fsutil @('dirty', 'set', "$m\") }
+function Set-Dirty([string] $m) {
+    Invoke-OnVolume $m {
+        param($vol)
+        Invoke-Fsutil @('dirty', 'set', $vol) | Out-Null
+        if ((Invoke-Fsutil @('dirty', 'query', $vol)) -notmatch 'is Dirty') { throw "$vol did not stay dirty" }
+    }
+}
 
 # ---- the set ---------------------------------------------------------------
 
@@ -191,37 +213,29 @@ $Fixtures = @(
     @{ Id = 'win11-dirty-unclean'; Mb = 64;  Unit = '4096'; Fill = { param($m) Add-Basic $m; Set-Dirty $m }; Expect = 'record'; Snapshot = $true; Notes = 'VolumeDirty set and $LogFile not clean.' }
 )
 
-# Read the attached disk raw while a background job keeps writing, as a crash would leave it.
+# Read the attached disk raw while it is still mounted and a write is open, as a crash would leave it.
 function Save-Snapshot([string] $vhd, [string] $mnt, [string] $img) {
-    $job = Start-Job -ArgumentList $mnt -ScriptBlock {
-        param($d)
-        New-Item -ItemType Directory -Force -Path "$d\churn" | Out-Null
-        $buf = New-Object byte[] 20000
-        for ($i = 0; $true; $i++) {
-            [IO.File]::WriteAllBytes("$d\churn\w$i.bin", $buf)
-            if ($i -ge 5) { Remove-Item -LiteralPath "$d\churn\w$($i - 5).bin" -ErrorAction SilentlyContinue }
-        }
+    New-Dir "$mnt\churn"
+    $buf = New-Object byte[] 20000
+    for ($i = 0; $i -lt 40; $i++) {
+        [IO.File]::WriteAllBytes("$mnt\churn\w$i.bin", $buf)
+        if ($i -ge 5) { Remove-Item -LiteralPath "$mnt\churn\w$($i - 5).bin" }
     }
+    $open = [IO.File]::Open("$mnt\churn\open.bin", 'Create', 'Write', 'ReadWrite')
     try {
-        $deadline = (Get-Date).AddSeconds(30)
-        while (-not (Test-Path "$mnt\churn\w20.bin")) {
-            if ((Get-Date) -gt $deadline) { throw 'the writer job never started writing' }
-            Start-Sleep -Milliseconds 200
-        }
+        $open.Write($buf, 0, $buf.Length)
         $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
         $in = [IO.FileStream]::new("\\.\PhysicalDrive$($disk.Number)", 'Open', 'Read', 'ReadWrite', 1MB)
         $out = [IO.File]::Create($img)
         try {
-            $buf = New-Object byte[] (1MB)
+            $chunk = New-Object byte[] (1MB)
             for ($left = [long]$disk.Size; $left -gt 0; $left -= $got) {
-                $got = $in.Read($buf, 0, [int][Math]::Min($buf.Length, $left))
+                $got = $in.Read($chunk, 0, [int][Math]::Min($chunk.Length, $left))
                 if ($got -le 0) { throw "short read on PhysicalDrive$($disk.Number)" }
-                $out.Write($buf, 0, $got)
+                $out.Write($chunk, 0, $got)
             }
         } finally { $in.Dispose(); $out.Dispose() }
-    } finally {
-        Stop-Job $job; Remove-Job $job -Force
-    }
+    } finally { $open.Dispose() }
 }
 
 function New-Fixture($fx) {
@@ -275,18 +289,32 @@ function New-Fixture($fx) {
     return @{ Verdict = (@($fid, $fx.Expect, ($res -replace '^RESULT: ', ''), $code) -join "`t"); Row = $cat }
 }
 
+# `pwsh -File` hands `-Only a,b` over as one string.
+$Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$unknown = $Only | Where-Object { $_ -notin $Fixtures.Id }
+if ($unknown) { Write-Error "no fixture named $($unknown -join ', ')"; exit 2 }
 $selected = if ($Only) { $Fixtures | Where-Object { $Only -contains $_.Id } } else { $Fixtures }
-if (-not $selected) { Write-Error "no fixture matches -Only $($Only -join ',')"; exit 2 }
 
-$verdicts = @("id`texpect`tchkdsk`texit")
-$rows = @()
+# Rows from earlier runs are kept, so -Only rebuilds a few fixtures without losing the rest.
+$VerdictFile = Join-Path $OutDir 'verdicts.tsv'
+$RowFile = Join-Path $OutDir 'catalogue-rows.tsv'
+function Read-Rows([string] $path, [int] $skip) {
+    $map = [ordered]@{}
+    if (Test-Path $path) {
+        Get-Content $path | Select-Object -Skip $skip | Where-Object { $_ } | ForEach-Object { $map[($_ -split "`t")[0]] = $_ }
+    }
+    $map
+}
+$verdicts = Read-Rows $VerdictFile 1
+$rows = Read-Rows $RowFile 0
 foreach ($fx in $selected) {
     $r = New-Fixture $fx
-    $verdicts += $r.Verdict
-    $rows += $r.Row
+    $id = "fs.ntfs.$($fx.Id).hd"
+    $verdicts[$id] = $r.Verdict
+    $rows[$id] = $r.Row
+    Set-Content -Path $VerdictFile -Value (@("id`texpect`tchkdsk`texit") + @($verdicts.Values)) -Encoding utf8
+    Set-Content -Path $RowFile -Value @($rows.Values) -Encoding utf8
 }
-Set-Content -Path (Join-Path $OutDir 'verdicts.tsv') -Value $verdicts -Encoding utf8
-Set-Content -Path (Join-Path $OutDir 'catalogue-rows.tsv') -Value $rows -Encoding utf8
 Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "Done: $OutDir"
-$verdicts | ForEach-Object { Write-Host "  $_" }
+Get-Content $VerdictFile | ForEach-Object { Write-Host "  $_" }
