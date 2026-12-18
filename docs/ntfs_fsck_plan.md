@@ -69,7 +69,8 @@ read-only calls both "problems" (`$UpCase` on one, system file names on the othe
 Our fsck aborted on the first, assuming at least 64 MFT records; it now checks what
 `$MFT` maps, reports `LogFileNotClean` on both and refuses to repair either. The
 fixtures test a crash before the first flush, not a volume whose metadata is final
-but whose log is not.
+but whose log is not; `win11-unclean-flushed` (added 2026-12-18, not yet run) covers
+that: it flushes the volume cache before the raw read.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).
@@ -122,6 +123,7 @@ so v1 refuses to offer bitmap repair on all of them.
 | `fs.ntfs.win11-dirty.hd` | `fsutil dirty set`, then a clean detach: dirty bit set, `$LogFile` clean | 1 (safe to clear) |
 | `fs.ntfs.win11-unclean.hd` | Raw disk read while still mounted, with a write open: `$LogFile` not clean | 1 (must refuse) |
 | `fs.ntfs.win11-dirty-unclean.hd` | Both | 1 (must refuse) |
+| `fs.ntfs.win11-unclean-flushed.hd` | As unclean, but the volume cache is flushed first: final metadata, `$LogFile` not clean | 1 (must refuse; otherwise clean) |
 
 ### C. Older Windows (a VM; Windows 11 cannot write these)
 

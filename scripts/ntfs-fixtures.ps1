@@ -10,8 +10,8 @@
 # filled through a folder mount (no drive letter), detached, and saved as a raw
 # whole-disk image `<id>.img` (open it as `<id>.img@1`). The "unclean" states are
 # instead a raw read of the attached disk while it is mounted and a write is open, so
-# `$LogFile` is left as a crash would leave it. scripts/ntfs-chkdsk.ps1 then
-# records chkdsk's verdict in `<id>.chkdsk.txt` and `verdicts.tsv`.
+# `$LogFile` is left as a crash would leave it; `win11-unclean-flushed` flushes the volume first.
+# scripts/ntfs-chkdsk.ps1 then records chkdsk's verdict in `<id>.chkdsk.txt` and `verdicts.tsv`.
 #
 # -Compress writes `<id>.img.zst` with Python's zstandard module, and
 # `catalogue-rows.tsv` carries rows in fixture-map.tsv's shape for the corpus.
@@ -211,19 +211,23 @@ $Fixtures = @(
     @{ Id = 'win11-dirty';         Mb = 64;  Unit = '4096'; Fill = { param($m) Add-Basic $m; Set-Dirty $m }; Expect = 'record'; Notes = 'VolumeDirty set, then a clean detach: $LogFile clean.' }
     @{ Id = 'win11-unclean';       Mb = 64;  Unit = '4096'; Fill = { param($m) Add-Basic $m };     Expect = 'record'; Snapshot = $true; Notes = 'Raw disk read mid-write: $LogFile not clean.' }
     @{ Id = 'win11-dirty-unclean'; Mb = 64;  Unit = '4096'; Fill = { param($m) Add-Basic $m; Set-Dirty $m }; Expect = 'record'; Snapshot = $true; Notes = 'VolumeDirty set and $LogFile not clean.' }
+    @{ Id = 'win11-unclean-flushed'; Mb = 64; Unit = '4096'; Fill = { param($m) Add-Basic $m };   Expect = 'record'; Snapshot = $true; Flush = $true; Notes = 'Volume cache flushed, then a flushed write and a raw read while mounted: final metadata, $LogFile not clean.' }
 )
 
 # Read the attached disk raw while it is still mounted and a write is open, as a crash would leave it.
-function Save-Snapshot([string] $vhd, [string] $mnt, [string] $img) {
+# With $flush the volume cache goes to disk first, so only the log separates the image from a clean one.
+function Save-Snapshot([string] $vhd, [string] $mnt, [string] $img, [bool] $flush) {
     New-Dir "$mnt\churn"
     $buf = New-Object byte[] 20000
     for ($i = 0; $i -lt 40; $i++) {
         [IO.File]::WriteAllBytes("$mnt\churn\w$i.bin", $buf)
         if ($i -ge 5) { Remove-Item -LiteralPath "$mnt\churn\w$($i - 5).bin" }
     }
+    if ($flush) { Invoke-OnVolume $mnt { param($vol) Write-VolumeCache -DriveLetter $vol.TrimEnd(':') } }
     $open = [IO.File]::Open("$mnt\churn\open.bin", 'Create', 'Write', 'ReadWrite')
     try {
         $open.Write($buf, 0, $buf.Length)
+        if ($flush) { $open.Flush($true) }
         $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
         $in = [IO.FileStream]::new("\\.\PhysicalDrive$($disk.Number)", 'Open', 'Read', 'ReadWrite', 1MB)
         $out = [IO.File]::Create($img)
@@ -270,7 +274,7 @@ function New-Fixture($fx) {
             "assign mount=`"$mnt`""
         )
         & $fx.Fill $mnt
-        if ($fx.Snapshot) { Save-Snapshot $vhd $mnt $img }
+        if ($fx.Snapshot) { Save-Snapshot $vhd $mnt $img ([bool]$fx.Flush) }
     } finally {
         if ((Test-Path $vhd) -and (Get-DiskImage -ImagePath $vhd).Attached) { Dismount-DiskImage -ImagePath $vhd | Out-Null }
     }
