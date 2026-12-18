@@ -15,7 +15,8 @@
 #
 # -Compress writes `<id>.img.zst` with Python's zstandard module, and
 # `catalogue-rows.tsv` carries rows in fixture-map.tsv's shape for the corpus.
-# Output lands in regression-tests/scratch/ntfs-fixtures by default (gitignored).
+# Output lands in regression-tests/scratch/ntfs-fixtures by default (gitignored),
+# with the run's console output in run.log there.
 
 [CmdletBinding()]
 param(
@@ -37,6 +38,8 @@ if (-not ([Security.Principal.WindowsPrincipal] $who).IsInRole(
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 $Work = Join-Path $OutDir 'work'
+# Everything the run prints, errors included, also lands in run.log for reading afterwards.
+Start-Transcript -Path (Join-Path $OutDir 'run.log') -UseMinimalHeader | Out-Null
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
 # ---- helpers ---------------------------------------------------------------
@@ -323,14 +326,21 @@ function Read-Rows([string] $path, [int] $skip) {
 }
 $verdicts = Read-Rows $VerdictFile 1
 $rows = Read-Rows $RowFile 0
-foreach ($fx in $selected) {
-    $r = New-Fixture $fx
-    $id = "fs.ntfs.$($fx.Id).hd"
-    $verdicts[$id] = $r.Verdict
-    $rows[$id] = $r.Row
-    Set-Content -Path $VerdictFile -Value (@("id`texpect`tchkdsk`texit") + @($verdicts.Values)) -Encoding utf8
-    Set-Content -Path $RowFile -Value @($rows.Values) -Encoding utf8
+try {
+    foreach ($fx in $selected) {
+        $r = New-Fixture $fx
+        $id = "fs.ntfs.$($fx.Id).hd"
+        $verdicts[$id] = $r.Verdict
+        $rows[$id] = $r.Row
+        Set-Content -Path $VerdictFile -Value (@("id`texpect`tchkdsk`texit") + @($verdicts.Values)) -Encoding utf8
+        Set-Content -Path $RowFile -Value @($rows.Values) -Encoding utf8
+    }
+    Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "Done: $OutDir"
+    Get-Content $VerdictFile | ForEach-Object { Write-Host "  $_" }
+} catch {
+    Write-Host "FAILED: $($_.Exception.Message)`n$($_.ScriptStackTrace)"
+    throw
+} finally {
+    Stop-Transcript | Out-Null
 }
-Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
-Write-Host "Done: $OutDir"
-Get-Content $VerdictFile | ForEach-Object { Write-Host "  $_" }
