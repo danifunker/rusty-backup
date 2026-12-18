@@ -7,7 +7,7 @@ by rusty-backup, so a bug in our NTFS code cannot hide itself.
 
     python scripts/ntfs-damage.py [--dir DIR] [--only sds,owner]
 
-Writes DIR/fs.ntfs.bad-<kind>.hd.img and .img.zst, and updates DIR/catalogue-rows.tsv.
+Writes DIR/fs.ntfs.bad-<kind>.hd.img (odd-<kind> where chkdsk accepts it) and .img.zst, and updates DIR/catalogue-rows.tsv.
 DIR defaults to regression-tests/scratch/ntfs-fixtures (gitignored). Record chkdsk's
 verdicts afterwards with scripts/ntfs-chkdsk-all.ps1 (elevated).
 """
@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import pathlib
 import struct
+from concurrent.futures import ThreadPoolExecutor
 
 U16, U32, U64 = "<H", "<I", "<Q"
 
@@ -242,24 +243,40 @@ def system_name(v):
     v.edit_index(5, "$I30", lambda k: k[66:] == old, edit)
 
 
-def link_count(name):
+def own_descriptor(v):
+    """Give data.bin the root's $SECURITY_DESCRIPTOR beside its security id."""
+    n = v.find("data.bin")
+    rec, root = v.record(n), v.record(5)
+    src = v.attr(root, 0x50)
+    attr = root[src.pos : src.pos + src.len]
+    struct.pack_into(U16, attr, 14, get(U16, rec, 0x28))
+    at = next(a.pos for a in v.attrs(rec) if a.type > 0x50)
+    used = get(U32, rec, 0x18)
+    assert used + len(attr) <= v.rs, "no room in the record"
+    rec[at : used + len(attr)] = attr + rec[at:used]
+    struct.pack_into(U32, rec, 0x18, used + len(attr))
+    struct.pack_into(U16, rec, 0x28, get(U16, rec, 0x28) + 1)
+    v.put_record(n, rec)
+
+
+def link_count(name, by=1):
     def damage(v):
         n = v.find(name)
         rec = v.record(n)
-        struct.pack_into(U16, rec, 0x12, get(U16, rec, 0x12) + 1)
+        struct.pack_into(U16, rec, 0x12, get(U16, rec, 0x12) + by)
         v.put_record(n, rec)
 
     return damage
 
 
-# kind: (source fixture, damage, what it is)
+# kind: (source fixture, damage, what it is). chkdsk accepts the odd- ones.
 KINDS = {
     "sds": ("features", sds([0]), "A byte of a descriptor in $Secure:$SDS, first copy only."),
     "sds-both": ("features", sds([0, 0x40000]), "The same byte in both copies of $Secure:$SDS."),
     "sii": ("features", security_index("$SII"), "A $Secure:$SII entry with a wrong $SDS offset."),
     "sdh": ("features", security_index("$SDH"), "A $Secure:$SDH entry with a wrong $SDS offset."),
     "secid": ("features", std_info(0x34, 9999), "A file with a security id $Secure lacks."),
-    "owner": ("features", std_info(0x30, 77777), "A file with an owner id $Quota lacks."),
+    "odd-owner": ("features", std_info(0x30, 77777), "A file with an owner id $Quota lacks."),
     "objid": ("features", flip("a.txt", 0x40, 0xFF), "A file whose object id differs from $ObjId."),
     "reparse": ("features", flip("junction", 0xC0, 0x01), "A reparse tag that differs from $Reparse."),
     "upcase": ("features", upcase_table, "$UpCase maps 'a' to itself."),
@@ -267,11 +284,13 @@ KINDS = {
     "upcase-badinfo": ("features", upcase_info(False), "A byte of $UpCase:$Info's checksum."),
     "sysname": ("features", system_name, "Record 7 named $Bopt, in the record and the root index."),
     "sysflag": ("features", extend_flag, "$Extend without its directory flag."),
-    "links": ("features", link_count("data.bin"), "A link count one above the file's names."),
-    "links-attrlist": (
+    "odd-links": ("features", link_count("data.bin"), "A link count one above the file's names."),
+    "links-low": ("features", link_count("a.txt", -1), "A link count one below the file's names."),
+    "secid-beside": ("features", own_descriptor, "A file with a security id and its own descriptor."),
+    "odd-links-attrlist": (
         "attrlist",
         link_count("target.bin"),
-        "The same on a file with an $ATTRIBUTE_LIST.",
+        "A link count one above the names of a file with an $ATTRIBUTE_LIST.",
     ),
 }
 
@@ -290,22 +309,33 @@ def main():
     if rows_file.exists():
         for line in rows_file.read_text(encoding="utf-8").splitlines():
             rows[line.split("\t")[0]] = line
-    for kind in chosen:
+    verdicts = {}
+    verdict_file = args.dir / "verdicts.tsv"
+    if verdict_file.exists():
+        for line in verdict_file.read_text(encoding="utf-8").splitlines()[1:]:
+            verdicts[line.split("\t")[0]] = line.split("\t")[2]
+    def build(kind):
         source, damage, what = KINDS[kind]
         src = args.dir / f"fs.ntfs.win11-{source}.hd.img"
         v = Volume(src)
         damage(v)
-        fid = f"fs.ntfs.bad-{kind}.hd"
+        fid = f"fs.ntfs.{kind if kind.startswith('odd-') else 'bad-' + kind}.hd"
         raw = bytes(v.d)
         (args.dir / f"{fid}.img").write_bytes(raw)
         packed = zstandard.ZstdCompressor(level=19).compress(raw)
         (args.dir / f"{fid}.img.zst").write_bytes(packed)
-        note = f"win11-{source} with one thing damaged (scripts/ntfs-damage.py): {what} Whole disk, NTFS at @1."
-        rows[fid] = "\t".join(
+        verdict = verdicts.get(fid, "not run")
+        note = f"win11-{source} with one change: {what} chkdsk: {verdict}. Whole disk, NTFS at @1."
+        return fid, what, "\t".join(
             [fid, f"{fid}.img.zst", str(len(packed)), hashlib.sha256(packed).hexdigest(),
-             hashlib.sha256(raw).hexdigest(), "generated-win11", "yes", "no", note]
+             hashlib.sha256(raw).hexdigest(), "generated-win11 + scripts/ntfs-damage.py", "no", "synthetic", note]
         )
-        print(f"{fid}: {what}")
+
+    # zstd releases the GIL; four at a time keeps memory near 1 GB.
+    with ThreadPoolExecutor(4) as pool:
+        for fid, what, row in pool.map(build, chosen):
+            rows[fid] = row
+            print(f"{fid}: {what}")
     rows_file.write_bytes(("\n".join(rows.values()) + "\n").encode("utf-8"))
 
 

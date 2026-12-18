@@ -208,13 +208,13 @@ verifies:
   `$I30` B-tree is walked in order: INDX fixups, VCNs, node headers, balanced
   leaves, the index `$BITMAP`, collation order through the volume's `$UpCase`,
   and each entry against a live record with the same sequence and a matching
-  `$FILE_NAME`. Every name must be indexed once, and the link count must equal
-  the names (DOS names included). Report-only.
+  `$FILE_NAME`. Every name must be indexed once, and a link count below
+  the names (DOS names included) is an error, one above them a warning. Report-only.
 - **System files** (`crates/fs-pc/src/ntfs_fsck_system.rs`) — records 0-11
   carry the names, parent and directory flag their numbers require; `$UpCase`
-  is sane; `$Secure`'s `$SDS` entries match their headers, hashes and mirror,
+  is sane and matches its `$Info` checksum; `$Secure`'s `$SDS` entries match their headers, hashes and mirror,
   `$SII` and `$SDH` index the same descriptors, and every security id a record
-  names is held; `$Extend`'s `$ObjId`, `$Reparse` and `$Quota` indexes agree with
+  names is held, never beside a descriptor of the record's own; `$Extend`'s `$ObjId`, `$Reparse` and `$Quota` indexes agree with
   the records' object ids, reparse tags and owner ids. Report-only.
 - **`$LogFile` and hibernation** — the restart area with the newest LSN must
   mark the volume clean (no client in use, as Windows 2000 and NT 4.0 leave it,

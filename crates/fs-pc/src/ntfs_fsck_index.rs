@@ -18,9 +18,8 @@
 //!   `$FILE_NAME` attributes; no name is indexed twice.
 //! - **Names and links**: every `$FILE_NAME` is indexed in its parent, and the record's
 //!   link count equals its `$FILE_NAME` attributes, DOS names included (Windows counts a
-//!   Win32 name and its 8.3 alias as two). One exception is held back as a warning: on
-//!   the Windows 10 disk 1717 of 7434 files with an `$ATTRIBUTE_LIST` count more links than
-//!   names while every name is indexed once, and chkdsk has not judged that yet.
+//!   Win32 name and its 8.3 alias as two). A count above the names is
+//!   only a warning: chkdsk accepts it, and the Windows 10 disk has 1717 such files.
 //!
 //! Memory is two `u16` per MFT record plus one hash entry per name; the tree walk holds
 //! one block per level. Everything here is report-only: fixing an index goes through
@@ -233,13 +232,12 @@ pub(crate) struct IndexScan {
     links: Vec<u16>,
     names: Vec<u16>,
     noted: Vec<u8>,
-    listed: Vec<u8>,
     damaged: Vec<u8>,
     hashes: HashMap<u64, u64>,
     dirs: Vec<u64>,
     /// Index entries read, for the stats.
     pub(crate) entries: u64,
-    /// Files with an attribute list and more links than names: count, example records.
+    /// Files with more links than names: count, example records.
     pub(crate) links_above: (u64, Vec<u64>),
 }
 
@@ -261,7 +259,6 @@ impl IndexScan {
             links: vec![0; n],
             names: vec![0; n],
             noted: vec![0; n.div_ceil(8)],
-            listed: vec![0; n.div_ceil(8)],
             damaged: vec![0; n.div_ceil(8)],
             hashes: HashMap::new(),
             dirs: Vec::new(),
@@ -289,9 +286,6 @@ impl IndexScan {
             }
         }
         let attrs = attrs(rec);
-        if base.is_none() && attrs.iter().any(|a| a.atype == 0x20) {
-            set_bit(&mut self.listed, n);
-        }
         for a in attrs.iter().filter(|a| a.atype == 0x30 && a.resident()) {
             let Some(key) = a.value() else { continue };
             let Some(h) = name_hash(owner, key) else {
@@ -412,7 +406,8 @@ impl IndexScan {
                 continue;
             }
             let (have, want) = (self.links[n as usize], self.names[n as usize]);
-            if have > want && bit(&self.listed, n) {
+            // chkdsk accepts a count above the names, so that is only a warning.
+            if have > want {
                 self.links_above.0 += 1;
                 if self.links_above.1.len() < 4 {
                     self.links_above.1.push(n);
@@ -901,8 +896,13 @@ mod tests {
 
     #[test]
     fn wrong_link_count() {
-        let (mut img, a, _) = two_files();
-        edit_record(&mut img, a, |r| r[0x12] += 1);
+        let (mut img, a, b) = two_files();
+        edit_record(&mut img, a, |r| r[0x12] = 2);
+        assert!(
+            codes(&mut img).is_empty(),
+            "chkdsk accepts a count above the names"
+        );
+        edit_record(&mut img, b, |r| r[0x12] = 0);
         assert_eq!(codes(&mut img), ["LinkCount"]);
     }
 

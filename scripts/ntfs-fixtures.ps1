@@ -304,7 +304,7 @@ function New-Fixture($fx) {
         $row.relpath = "$fid.img.zst"; $row.bytes = (Get-Item $zst).Length; $row.sha256 = (Get-Sha256 $zst)
     }
     $notes = "$($fx.Notes) chkdsk: $($res -replace '^RESULT: ', ''). Whole disk, NTFS at @1."
-    $cat = @($row.id, $row.relpath, $row.bytes, $row.sha256, $row.inner, 'generated-win11', 'yes', 'no', $notes) -join "`t"
+    $cat = @($row.id, $row.relpath, $row.bytes, $row.sha256, $row.inner, 'generated-win11', 'no', 'synthetic', $notes) -join "`t"
     return @{ Verdict = (@($fid, $fx.Expect, ($res -replace '^RESULT: ', ''), $code) -join "`t"); Row = $cat }
 }
 

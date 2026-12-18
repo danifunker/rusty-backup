@@ -92,9 +92,8 @@ regression corpus check as before. The Windows 10 disk has exactly 452,434 names
   the Windows 10 disk, 1717 of its 7434 files with an `$ATTRIBUTE_LIST` (all in the
   component store) count more links than names, 3341 in all, though no entry is
   missing. Neither `$TXF_DATA` nor the namespaces explain it, and the log is not
-  clean. Until chkdsk judges a volume like it, this is the warning
-  `LinkCountAboveNames`; a fixture would add and remove hard links on a file with an
-  attribute list and record chkdsk's verdict.
+  clean. chkdsk accepts a count above the names (set D), so this is only the warning
+  `LinkCountAboveNames`.
 - **Our edit code's collation.** Inserting `ßa.txt` beside `st.txt` put them in
   Rust's `to_uppercase()` order, not `$UpCase` order, so the check reported
   `IndexOrder` on our own output. Fixed in fs-pc 0.2.7: edits collate through the
@@ -125,11 +124,25 @@ exactly the matching finding, so the `$SDS` hash and the `$R` / `$Q` orders agre
 with Windows' own output. Those copies are now fixtures (set D below). Our formatter
 leaves `$Extend` empty, so the crate tests build its three indexes by hand.
 
-Open: chkdsk calls `win11-unclean`'s uppercase table bad, but its table is
-byte-identical to `win11-basic`'s; the difference is the missing `$UpCase:$Info`
-stream (a crash during format). Windows 7 and older never write `$Info`, so its
-absence is not checked. `bad-upcase-noinfo` and `bad-upcase-badinfo` change only that
-stream on a finished volume, so chkdsk's verdicts on them settle what it looks at.
+### chkdsk on the damaged volumes (2026-12-18)
+
+Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed (fs-pc
+0.2.8):
+
+- **Our formatter was wrong.** Every fresh 3.x volume failed with "Security descriptor for
+  file 5 is missing or invalid": the root had both security id 0x100 and its own
+  `$SECURITY_DESCRIPTOR`. Windows never writes both, so the root now has id 0, and fsck
+  reports the pair as `SecurityIdBeside`. chkdsk has yet to pass a volume from the fixed
+  formatter.
+- **`$UpCase:$Info`.** chkdsk rejects a missing stream and a wrong checksum, which also
+  explains its complaint on `win11-unclean`. Our built-in table and checksum equal Windows
+  11's, so a volume with that table is checked without knowing the algorithm: a wrong
+  checksum is `UpCaseBad`, a missing stream the warning `UpCaseInfoMissing` (Windows 7 and
+  older write none).
+- **Accepted by chkdsk, so warnings for us:** a link count above the names, with or
+  without an `$ATTRIBUTE_LIST` (`LinkCountAboveNames`), and an owner id `$Quota` lacks
+  (`QuotaOwnerUnknown`). A count below the names is still an error, not yet judged.
+- It reports every other image in set D, as we do.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).
@@ -199,7 +212,8 @@ Phase 1 log check must read both.
 
 ### D. Damaged volumes (`scripts/ntfs-damage.py`, from A, one per check)
 
-Each is a deterministic mutation of a clean fixture, made in Python so that our own
+chkdsk rejects the `bad-` ones and accepts the `odd-` ones. Each is a deterministic
+mutation of a clean fixture, made in Python so that our own
 NTFS code has no part in it. `scripts/ntfs-chkdsk-all.ps1` (elevated) records their
 `chkdsk` verdicts, and `regression-tests/cases/tier2/fsck-ntfs-windows.toml` pins what
 our fsck says of each. Phases 1-3 have crate tests for the list below but no images yet.
@@ -210,16 +224,18 @@ our fsck says of each. Phases 1-3 have crate tests for the list below but no ima
 | `fs.ntfs.bad-sds-both.hd` | the same byte in both copies | `SdsBad` |
 | `fs.ntfs.bad-sii.hd`, `fs.ntfs.bad-sdh.hd` | an index entry with a wrong `$SDS` offset | `SiiEntryBad`, `SdhEntryBad` |
 | `fs.ntfs.bad-secid.hd` | a security id `$Secure` lacks | `SecurityIdUnknown` |
-| `fs.ntfs.bad-owner.hd` | an owner id `$Quota` lacks | `QuotaOwnerUnknown` |
+| `fs.ntfs.odd-owner.hd` | an owner id `$Quota` lacks | `QuotaOwnerUnknown` (warning) |
 | `fs.ntfs.bad-objid.hd` | an object id unlike its `$ObjId` entry | `ObjIdEntryBad`, `ObjIdNotIndexed` |
 | `fs.ntfs.bad-reparse.hd` | a reparse tag unlike its `$Reparse` entry | `ReparseEntryBad`, `ReparseNotIndexed` |
 | `fs.ntfs.bad-upcase.hd` | `$UpCase` maps `a` to itself | `UpCaseBad` |
-| `fs.ntfs.bad-upcase-noinfo.hd` | no `$UpCase:$Info` | none yet |
-| `fs.ntfs.bad-upcase-badinfo.hd` | a byte of `$UpCase:$Info` | none yet |
+| `fs.ntfs.bad-upcase-noinfo.hd` | no `$UpCase:$Info` | `UpCaseInfoMissing` (warning) |
+| `fs.ntfs.bad-upcase-badinfo.hd` | a byte of `$UpCase:$Info` | `UpCaseBad` |
 | `fs.ntfs.bad-sysname.hd` | record 7 named `$Bopt` | `SystemRecordName` |
 | `fs.ntfs.bad-sysflag.hd` | `$Extend` without its directory flag | `SystemRecordFlags` |
-| `fs.ntfs.bad-links.hd` | a link count one too high | `LinkCount` |
-| `fs.ntfs.bad-links-attrlist.hd` | the same on a file with an `$ATTRIBUTE_LIST` | `LinkCountAboveNames` (warning) |
+| `fs.ntfs.odd-links.hd` | a link count one too high | `LinkCountAboveNames` (warning) |
+| `fs.ntfs.bad-links-low.hd` (not judged yet) | a link count one too low | `LinkCount` |
+| `fs.ntfs.bad-secid-beside.hd` (not judged yet) | a security id beside a descriptor | `SecurityIdBeside` |
+| `fs.ntfs.odd-links-attrlist.hd` | the same on a file with an `$ATTRIBUTE_LIST` | `LinkCountAboveNames` (warning) |
 
 - **Phase 1:** leaked cluster; used-but-free cluster; two files sharing a run;
   a run past the volume end; `$MFTMirr` mismatch; backup boot mismatch.

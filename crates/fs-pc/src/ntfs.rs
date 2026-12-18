@@ -6961,7 +6961,7 @@ mod tests {
             (v.len(), id)
         }
 
-        // A volume our own formatter wrote: the root carries a real id, so it must be inherited.
+        // A volume our own formatter wrote: the root has its own descriptor, so no id.
         let mut blank = Cursor::new(Vec::new());
         crate::ntfs_format::create_blank_ntfs(&mut blank, 64 * 1024 * 1024, 64, Some("T")).unwrap();
         let mut img = blank.into_inner();
@@ -6969,7 +6969,7 @@ mod tests {
         let root = fs.root().unwrap();
         let (plen, pid) = sec_of(&mut fs, root.location);
         assert_eq!(plen, 72, "formatter writes the NTFS 3.x form");
-        assert_ne!(pid, 0);
+        assert_eq!(pid, 0, "chkdsk rejects an id beside a descriptor");
 
         let data = b"acl inheritance";
         let file = fs

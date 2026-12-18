@@ -106,14 +106,6 @@ expect_exit = 1
 stdout_contains = ["[SecurityIdUnknown]"]
 
 [[case]]
-id = "fsck.ntfs.bad-owner"
-fixture = "fs.ntfs.bad-owner.hd"
-[[case.step]]
-args = ["fsck", "{fixture}@1", "--checkonly"]
-expect_exit = 1
-stdout_contains = ["[QuotaOwnerUnknown]"]
-
-[[case]]
 id = "fsck.ntfs.bad-objid"
 fixture = "fs.ntfs.bad-objid.hd"
 [[case.step]]
@@ -154,9 +146,84 @@ expect_exit = 1
 stdout_contains = ["[SystemRecordFlags]"]
 
 [[case]]
-id = "fsck.ntfs.bad-links"
-fixture = "fs.ntfs.bad-links.hd"
+id = "fsck.ntfs.bad-upcase-badinfo"
+fixture = "fs.ntfs.bad-upcase-badinfo.hd"
 [[case.step]]
 args = ["fsck", "{fixture}@1", "--checkonly"]
 expect_exit = 1
-stdout_contains = ["[LinkCount]"]
+stdout_contains = ["[UpCaseBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-upcase-noinfo"
+fixture = "fs.ntfs.bad-upcase-noinfo.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[UpCaseInfoMissing]"]
+stdout_not_contains = ["ERROR"]
+
+# Changes chkdsk accepts, so ours are warnings.
+
+[[case]]
+id = "fsck.ntfs.odd-owner"
+fixture = "fs.ntfs.odd-owner.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[QuotaOwnerUnknown]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.odd-links"
+fixture = "fs.ntfs.odd-links.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LinkCountAboveNames]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.odd-links-attrlist"
+fixture = "fs.ntfs.odd-links-attrlist.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LinkCountAboveNames]"]
+stdout_not_contains = ["ERROR"]
+
+# Volume states: dirty, and read raw while Windows still had them mounted.
+
+[[case]]
+id = "fsck.ntfs.win11-dirty"
+fixture = "fs.ntfs.win11-dirty.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[VolumeDirty]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.win11-unclean"
+fixture = "fs.ntfs.win11-unclean.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LogFileNotClean]", "[UpCaseInfoMissing]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.win11-unclean-flushed"
+fixture = "fs.ntfs.win11-unclean-flushed.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LogFileNotClean]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.win11-dirty-unclean"
+fixture = "fs.ntfs.win11-dirty-unclean.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SystemRecordName]", "[VolumeDirty]", "[LogFileNotClean]"]

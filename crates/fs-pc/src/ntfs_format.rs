@@ -1355,8 +1355,8 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
             0x03, // in use | directory
             &geo,
             &[
-                // The root is what every created file inherits from, so it needs a real id.
-                resident_attr(0x10, "", &std_info(sys_flags, SECURITY_ID), 0, false),
+                // Id 0: the root has its own descriptor, and chkdsk rejects a record with both.
+                resident_attr(0x10, "", &std_info(sys_flags, 0), 0, false),
                 resident_attr(
                     0x30,
                     "",

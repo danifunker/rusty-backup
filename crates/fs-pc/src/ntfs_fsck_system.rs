@@ -8,11 +8,12 @@
 //!   3.x, `$Quota` on 1.x, where 11 is unnamed), filed in the root, and flagged a directory
 //!   exactly when they are one (the root, and `$Extend` on 3.x).
 //! - **`$UpCase`**: 128 KiB, ASCII mapped as Windows maps it, and every code unit's upper
-//!   case its own upper case.
+//!   case its own upper case. When it is Windows 8 to 11's table, `$Info` must hold its
+//!   checksum; a missing `$Info` is a warning, as Windows 7 and older write none.
 //! - **`$Secure`** (3.x): each `$SDS` entry sits where its header says, hashes as its header
 //!   says, and matches its mirror copy 256 KiB on; `$SII` (by id) and `$SDH` (by hash, id)
 //!   index exactly the same entries, each pointing at its `$SDS` entry; every security id a
-//!   record names is in `$SII`. The hash and layout are those of the public format notes.
+//!   record names is in `$SII`, and no record has both an id and its own descriptor. The hash and layout are those of the public format notes.
 //! - **`$Extend`** (3.x): `$ObjId:$O` and `$Reparse:$R` entries each name a live record
 //!   holding that object id or reparse tag, and every such record is indexed; every owner id
 //!   in `$Quota:$O` and in the records' `$STANDARD_INFORMATION` has a `$Quota:$Q` entry.
@@ -33,6 +34,7 @@ use crate::ntfs_fsck_index::{
     set_bit, show, u16_at, u32_at, u64_at, utf16, Attr, Report, REF_MASK,
 };
 use crate::ntfs_fsck_record::check_fixup;
+use crate::ntfs_tables::{UPCASE, UPCASE_INFO};
 use disk_core::filesystem::FilesystemError;
 
 const ENTRY_NODE: u32 = 0x01;
@@ -77,6 +79,10 @@ pub(crate) struct SystemScan {
     /// Record -> (object id, indexed).
     obj_ids: HashMap<u64, ([u8; 16], bool)>,
     reparse: HashMap<u64, Reparse>,
+    /// Records with both a security id and a `$SECURITY_DESCRIPTOR`.
+    beside: Vec<(u64, u32)>,
+    /// What chkdsk accepts but Windows does not write: (code, message).
+    pub(crate) warnings: Vec<(&'static str, String)>,
     /// `$SII` entries, for the stats.
     pub(crate) descriptors: u64,
 }
@@ -89,6 +95,8 @@ impl SystemScan {
             owners: HashMap::new(),
             obj_ids: HashMap::new(),
             reparse: HashMap::new(),
+            beside: Vec::new(),
+            warnings: Vec::new(),
             descriptors: 0,
         }
     }
@@ -97,6 +105,7 @@ impl SystemScan {
     pub(crate) fn note_record(&mut self, n: u64, rec: &[u8], base: Option<u64>) {
         let owner = base.unwrap_or(n);
         let all = attrs(rec);
+        let own_sd = all.iter().any(|a| a.atype == 0x50);
         for a in all {
             match a.atype {
                 0x10 if a.resident() => {
@@ -110,6 +119,9 @@ impl SystemScan {
                     // Id 0 is none assigned: Windows 2000 writes it on ordinary files.
                     if u32_at(v, 0x34) != 0 {
                         tally(&mut self.sec_ids, u32_at(v, 0x34));
+                        if own_sd {
+                            self.beside.push((owner, u32_at(v, 0x34)));
+                        }
                     }
                     if u32_at(v, 0x30) != 0 {
                         tally(&mut self.owners, u32_at(v, 0x30));
@@ -154,8 +166,12 @@ impl SystemScan {
     ) -> Result<(), FilesystemError> {
         let named = self.system_records(fs, cap, live, report)?;
         check_upcase(fs, report);
+        self.upcase_info(fs, report)?;
         if self.major < 3 {
             return Ok(());
+        }
+        for (rec, id) in std::mem::take(&mut self.beside) {
+            report("SecurityIdBeside", rec, format!("security id {id}"));
         }
         if named.contains(&9) {
             self.secure(fs, report)?;
@@ -235,6 +251,35 @@ impl SystemScan {
             }
         }
         Ok(named)
+    }
+
+    /// `$UpCase:$Info` against the table it sums, when that is Windows 8 to 11's own table.
+    fn upcase_info<R: Read + Seek + Send>(
+        &mut self,
+        fs: &mut NtfsFilesystem<R>,
+        report: &mut Report,
+    ) -> Result<(), FilesystemError> {
+        if read_upcase(fs) != Some(utf16(UPCASE)) {
+            return Ok(());
+        }
+        let Some(rec) = read_record(fs, 10)? else {
+            return Ok(());
+        };
+        let all = attrs(&rec);
+        let info = all
+            .iter()
+            .find(|a| a.atype == 0x80 && a.name == units("$Info"));
+        match info {
+            Some(a) if a.value().and_then(|v| v.get(8..16)) == Some(&UPCASE_INFO[8..16]) => {}
+            Some(_) => report("UpCaseBad", 10, "$Info holds the wrong checksum".into()),
+            None => self.warnings.push((
+                "UpCaseInfoMissing",
+                "$UpCase has no $Info stream: chkdsk on Windows 11 calls the table bad and \
+                 rewrites it"
+                    .into(),
+            )),
+        }
+        Ok(())
     }
 
     fn secure<R: Read + Seek + Send>(
@@ -486,12 +531,15 @@ impl SystemScan {
                 .map(|(&id, &(count, first))| (first, id, count))
                 .collect();
             unknown.sort_unstable();
-            for (first, id, count) in unknown {
-                report(
+            if let Some((first, id, _)) = unknown.first() {
+                let records: u64 = unknown.iter().map(|u| u.2).sum();
+                self.warnings.push((
                     "QuotaOwnerUnknown",
-                    first,
-                    format!("owner id {id}, named by {count} record(s)"),
-                );
+                    format!(
+                        "{records} file(s) with an owner id $Quota:$Q lacks, e.g. record {first} \
+                         (owner id {id}): chkdsk accepts this"
+                    ),
+                ));
             }
         }
         Ok(())
@@ -911,6 +959,12 @@ mod tests {
         r.errors.iter().map(|e| e.code.clone()).collect()
     }
 
+    fn warnings(img: &mut Img) -> Vec<String> {
+        let mut fs = NtfsFilesystem::open(img, 0).unwrap();
+        let r = fsck_ntfs(&mut fs).unwrap();
+        r.warnings.iter().map(|e| e.code.clone()).collect()
+    }
+
     fn edit_record(img: &mut Img, rec: u64, edit: impl FnOnce(&mut Vec<u8>)) {
         let mut fs = NtfsFilesystem::open(img, 0).unwrap();
         let mut r = fs.fsck_read_in_use_record(rec).unwrap().unwrap();
@@ -1017,7 +1071,8 @@ mod tests {
             let v = value_at(r, 0x10, "");
             r[v + 0x34..v + 0x38].copy_from_slice(&9999u32.to_le_bytes());
         });
-        assert_eq!(codes(&mut img), ["SecurityIdUnknown"]);
+        // Our created files carry their own descriptor, so the id is wrong twice over.
+        assert_eq!(codes(&mut img), ["SecurityIdBeside", "SecurityIdUnknown"]);
     }
 
     /// Rewrite the attributes of `rec`, kept in type order with fresh instance ids.
@@ -1184,12 +1239,41 @@ mod tests {
     }
 
     #[test]
-    fn owner_id_without_a_quota_entry() {
-        let edit = |r: &mut Vec<u8>| {
+    fn owner_id_without_a_quota_entry_is_a_warning() {
+        let (mut img, file, ..) = extended();
+        edit_record(&mut img, file, |r| {
             let v = value_at(r, 0x10, "");
             r[v + 0x30..v + 0x34].copy_from_slice(&77777u32.to_le_bytes());
-        };
-        extend_case(|a| a.1, edit, &["QuotaOwnerUnknown"]);
+        });
+        assert_eq!(codes(&mut img), Vec::<String>::new());
+        assert_eq!(warnings(&mut img), ["QuotaOwnerUnknown"]);
+    }
+
+    #[test]
+    fn upcase_info_wrong_or_missing() {
+        let (mut img, _) = volume();
+        edit_record(&mut img, 10, |r| {
+            let v = value_at(r, 0x80, "$Info");
+            r[v + 8] ^= 0xFF;
+        });
+        assert_eq!(codes(&mut img), ["UpCaseBad"]);
+
+        let (mut img, _) = volume();
+        edit_attrs(&mut img, 10, |all| {
+            all.retain(|a| u32_at(a, 0) != 0x80 || a[9] == 0)
+        });
+        assert_eq!(codes(&mut img), Vec::<String>::new());
+        assert_eq!(warnings(&mut img), ["UpCaseInfoMissing"]);
+    }
+
+    #[test]
+    fn security_id_beside_a_descriptor() {
+        let (mut img, _) = volume();
+        edit_record(&mut img, 5, |r| {
+            let v = value_at(r, 0x10, "");
+            r[v + 0x34..v + 0x38].copy_from_slice(&0x100u32.to_le_bytes());
+        });
+        assert_eq!(codes(&mut img), ["SecurityIdBeside"]);
     }
 
     #[test]

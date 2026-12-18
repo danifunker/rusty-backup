@@ -11,7 +11,7 @@
 [CmdletBinding()]
 param(
     [string] $Dir = (Join-Path $PSScriptRoot '..\regression-tests\scratch\ntfs-fixtures'),
-    [string[]] $Filter = @('fs.ntfs.bad-*.img', 'ours-*.img')
+    [string[]] $Filter = @('fs.ntfs.bad-*.img', 'fs.ntfs.odd-*.img', 'ours-*.img')
 )
 
 $ErrorActionPreference = 'Stop'

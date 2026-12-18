@@ -12,6 +12,15 @@ All notable changes to this crate are documented here. This project follows
   id; and `$Extend`'s `$ObjId`, `$Reparse` and `$Quota` indexes against the records'
   object ids, reparse tags and owner ids. All report-only.
 
+### Changed
+- NTFS fsck warns, instead of reporting an error, when a link count is above the file's
+  names: chkdsk accepts it.
+
+### Fixed
+- The NTFS 3.1 formatter gave the root directory both a security id and its own
+  `$SECURITY_DESCRIPTOR`, so chkdsk called the root's descriptor "missing or invalid" on
+  every new volume. The root now has id 0, as Windows writes it.
+
 ## 0.2.7
 
 ### Fixed

@@ -147,7 +147,7 @@ fn describe(code: &str) -> &'static str {
         "ReparseEntryBad" => "a $Reparse entry naming no record with that tag",
         "ReparseNotIndexed" => "a reparse point missing from $Reparse",
         "QuotaEntryBad" => "a $Quota:$O entry naming an owner $Q lacks",
-        "QuotaOwnerUnknown" => "an owner id with no $Quota:$Q entry",
+        "SecurityIdBeside" => "a security id beside its own $SECURITY_DESCRIPTOR",
         _ => "a damaged attribute header",
     }
 }
@@ -541,14 +541,16 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
             log.add(c, r, d)
         })?;
         a.security_descriptors = system.descriptors;
+        for (code, message) in std::mem::take(&mut system.warnings) {
+            a.warn(code, message);
+        }
         let (above, ex) = &index.links_above;
         if *above > 0 {
             let ex: Vec<String> = ex.iter().map(|r| format!("record {r}")).collect();
             a.warn(
                 "LinkCountAboveNames",
                 format!(
-                    "{above} file(s) with an $ATTRIBUTE_LIST count more links than names, e.g. \
-                     {}: seen on a Windows 10 volume, not yet judged by chkdsk",
+                    "{above} file(s) count more links than names, e.g. {}: chkdsk accepts this",
                     ex.join(", ")
                 ),
             );
