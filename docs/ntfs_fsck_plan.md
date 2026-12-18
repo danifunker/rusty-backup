@@ -98,7 +98,8 @@ regression corpus check as before. The Windows 10 disk has exactly 452,434 names
 - **Our edit code's collation.** Inserting `ßa.txt` beside `st.txt` put them in
   Rust's `to_uppercase()` order, not `$UpCase` order, so the check reported
   `IndexOrder` on our own output. Fixed in fs-pc 0.2.7: edits collate through the
-  volume's `$UpCase`, and a 400-name multi-level test checks clean.
+  volume's `$UpCase`, a 400-name multi-level test checks clean, and chkdsk finds a
+  Windows-formatted copy with both names added clean (2026-12-18).
 
 The index walk reads each directory record again and its INDX blocks at random:
 the whole check of the Windows 10 disk takes 41 s over the network share (26 s

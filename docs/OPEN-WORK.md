@@ -331,7 +331,8 @@ report-only; open is chkdsk's verdict on `LinkCountAboveNames`.
 Next: Phase 4.
 
 The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
-through the volume's `$UpCase`); chkdsk has not yet judged an edited volume.
+through the volume's `$UpCase`); chkdsk finds a `win11-basic` copy with `st.txt`
+and `ßa.txt` added clean.
 
 ## 4. Clonezilla import — remaining gaps
 
