@@ -14,7 +14,7 @@ throughout; `docs/fsck.md` has the shared fsck architecture.
 | 1 | Fix v1: cluster ownership in two bitsets instead of a per-cluster `HashMap`; lift the `$ATTRIBUTE_LIST` gate (the walk already visits extension records); follow `$MFT`'s own attribute list; read the `$LogFile` restart area and refuse to clear VolumeDirty unless the log is clean and the volume is not hibernated | existing four, made safe |
 | 2 | Per-record checks: fixups / USA, `FILE` vs `BAAD`, bytes-in-use, attribute bounds and end marker, unique instance ids, non-resident size invariants, run-list length vs allocated size, extension records' base reference, `$MFT:$BITMAP` vs IN_USE | `$MFT:$BITMAP` rebuild |
 | 3 | Index checks: every `$I30` entry names a live record with a matching sequence number and `$FILE_NAME`; collation order (via `$UpCase`); INDX fixups; index `$BITMAP`; orphans; hard-link counts | report-only first; dangling entries later through edit mode's B-tree code |
-| 4 | Optional: `$Secure` (`$SDS` / `$SII` / `$SDH`), `$UpCase` sanity, `$Extend` indexes (`$ObjId`, `$Reparse`, `$Quota`) | report-only |
+| 4 | Optional: `$Secure` (`$SDS` / `$SII` / `$SDH`), `$UpCase` sanity, `$Extend` indexes (`$ObjId`, `$Reparse`, `$Quota`), each system record's name and flags | report-only |
 
 ### Phase 1 status (2026-12-17)
 
@@ -72,6 +72,40 @@ fixtures test a crash before the first flush, not a volume whose metadata is fin
 but whose log is not; `win11-unclean-flushed` (2026-12-18) covers that: it flushes
 the volume cache before the raw read. chkdsk calls it clean, and our fsck reports only
 `LogFileNotClean` (no metadata finding, so nothing to repair and the image is untouched).
+
+### Phase 3 status (2026-12-18)
+
+Done (fs-pc 0.2.6, report-only): `crates/fs-pc/src/ntfs_fsck_index.rs` walks every
+`$I30` B-tree in order and checks the rules in the Phase 3 row. The MFT pass keeps a
+64-bit hash per `$FILE_NAME` (about 450,000 on the Windows 10 disk), so an entry is
+matched to its name without a second record read. Unit tests damage one thing each:
+a link count, a sequence number, an entry naming a free record, a key differing from
+its `$FILE_NAME`, two entries out of order, a name pointing at the wrong parent, a torn
+INDX block, an INDX header with the wrong VCN, and a clear `$BITMAP` bit.
+
+Results: all ten Windows 11 fixtures, Server 2003, both Windows 2000 disks and the
+regression corpus check as before. The Windows 10 disk has exactly 452,434 names and
+452,434 index entries, none misplaced. Two findings:
+
+- **Link counts.** Windows counts every `$FILE_NAME`, a Win32 name and its 8.3 alias
+  as two; that holds on every volume for every file without an attribute list. On
+  the Windows 10 disk, 1717 of its 7434 files with an `$ATTRIBUTE_LIST` (all in the
+  component store) count more links than names, 3341 in all, though no entry is
+  missing. Neither `$TXF_DATA` nor the namespaces explain it, and the log is not
+  clean. Until chkdsk judges a volume like it, this is the warning
+  `LinkCountAboveNames`; a fixture would add and remove hard links on a file with an
+  attribute list and record chkdsk's verdict.
+- **Our edit code's collation.** Inserting `ßa.txt` beside `st.txt` puts them in
+  Rust's `to_uppercase()` order, not `$UpCase` order, so the check reports
+  `IndexOrder` on our own output (`docs/OPEN-WORK.md` §3.7).
+
+The index walk reads each directory record again and its INDX blocks at random:
+the whole check of the Windows 10 disk takes 41 s over the network share (26 s
+before Phase 3), though the first, cold run took 436 s.
+
+`win11-dirty-unclean`'s chkdsk complaint (record 9 named `$Quota` where 3.x expects
+`$Secure`) is a check on which name each system record carries, not an index fault;
+it joins Phase 4.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).

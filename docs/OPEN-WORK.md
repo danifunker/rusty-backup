@@ -326,7 +326,15 @@ not in the corpus. Phase 1 (2026-12-17, fs-pc 0.2.3) is done but for two
 fixture-gated checks: a clean `$LogFile` 2.0 volume and a fragmented `$MFT`
 (see the plan's Phase 1 status). Phase 2 (fs-pc 0.2.4): per-record checks and
 `$MFT:$BITMAP` repair, clean on every real disk. The 3.1 formatter now lays out
-records 12-23 as Server 2003 does (fs-pc 0.2.5; chkdsk check pending). Next: Phase 3, index checks.
+records 12-23 as Server 2003 does (fs-pc 0.2.5; chkdsk check pending). Phase 3 (fs-pc 0.2.6): index checks,
+report-only; open is chkdsk's verdict on `LinkCountAboveNames`.
+Next: Phase 4.
+
+**Edit-mode collation bug (found by Phase 3).** `ntfs.rs` orders `$I30` entries with
+Rust's `to_uppercase()`, not the volume's `$UpCase`, so `ßa.txt` lands before
+`st.txt` (Windows puts it after). Windows searches the B-tree in its own order and
+can miss such a file. Fix: compare through `$UpCase` in `find_index_insert_position`,
+`route_in_entries` and `insert_into_large_index`.
 
 ## 4. Clonezilla import — remaining gaps
 

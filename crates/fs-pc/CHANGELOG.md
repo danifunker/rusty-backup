@@ -3,6 +3,16 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.6
+
+### Added
+- NTFS fsck checks directory indexes (Phase 3 of `docs/ntfs_fsck_plan.md`): each
+  `$I30` B-tree's INDX blocks, balance and `$BITMAP`, entry order under the volume's
+  `$UpCase`, each entry against the record it names, every `$FILE_NAME` indexed
+  once, and link counts. All report-only. Files with an `$ATTRIBUTE_LIST` whose link
+  count is above their names are a warning (`LinkCountAboveNames`), not an error:
+  Windows 10 leaves that on volumes chkdsk has not yet judged.
+
 ## 0.2.5
 
 ### Fixed

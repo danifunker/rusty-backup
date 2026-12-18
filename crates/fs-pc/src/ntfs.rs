@@ -1383,6 +1383,28 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         }
     }
 
+    /// Fill `buf` from byte `off` of a non-resident stream; false when a hole or unmapped VCN is hit.
+    pub(crate) fn fsck_read_stream(
+        &mut self,
+        runs: &[DataRun],
+        off: u64,
+        buf: &mut [u8],
+    ) -> Result<bool, FilesystemError> {
+        let mut got = 0usize;
+        while got < buf.len() {
+            let pos = off + got as u64;
+            let intra = pos % self.cluster_size;
+            let chunk = ((self.cluster_size - intra) as usize).min(buf.len() - got);
+            let Some(disk) = self.resolve_vcn_to_offset(runs, pos / self.cluster_size) else {
+                return Ok(false);
+            };
+            self.reader.seek(SeekFrom::Start(disk + intra))?;
+            self.reader.read_exact(&mut buf[got..got + chunk])?;
+            got += chunk;
+        }
+        Ok(true)
+    }
+
     /// True when `$MFT`'s attribute list could not be followed, so later records are unreachable.
     pub(crate) fn fsck_mft_runs_partial(&self) -> bool {
         self.mft_runs_partial
@@ -2037,7 +2059,7 @@ fn idx_vcn_units_per_block(index_block_size: u32, cluster_size: u64) -> u64 {
 }
 
 /// Byte offset of a sub-node VCN within the $INDEX_ALLOCATION stream.
-fn idx_vcn_to_stream_offset(vcn: u64, index_block_size: u32, cluster_size: u64) -> u64 {
+pub(crate) fn idx_vcn_to_stream_offset(vcn: u64, index_block_size: u32, cluster_size: u64) -> u64 {
     if cluster_size <= index_block_size as u64 {
         vcn * cluster_size
     } else {

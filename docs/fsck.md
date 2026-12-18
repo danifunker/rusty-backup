@@ -204,6 +204,12 @@ verifies:
   extension records against their base's `$ATTRIBUTE_LIST`. `$MFT:$BITMAP` is
   reconciled with the records' in-use flags and rebuilt on repair. A record in use but unreadable
   blocks both bitmap rebuilds.
+- **Directory indexes** (`crates/fs-pc/src/ntfs_fsck_index.rs`) — every
+  `$I30` B-tree is walked in order: INDX fixups, VCNs, node headers, balanced
+  leaves, the index `$BITMAP`, collation order through the volume's `$UpCase`,
+  and each entry against a live record with the same sequence and a matching
+  `$FILE_NAME`. Every name must be indexed once, and the link count must equal
+  the names (DOS names included). Report-only.
 - **`$LogFile` and hibernation** — the restart area with the newest LSN must
   mark the volume clean (no client in use, as Windows 2000 and NT 4.0 leave it,
   or the clean flag, as Server 2003 does), and `hiberfil.sys` must not start

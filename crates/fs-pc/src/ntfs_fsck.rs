@@ -19,6 +19,9 @@
 //! - **$MFTMirr** against the first 4 MFT records, and the **boot backup**
 //!   (the sector past the volume) against the VBR.
 //! - **Volume dirty flag** (`$VOLUME_INFORMATION` bit 0).
+//! - **Directory indexes** (`ntfs_fsck_index`): every `$I30` B-tree walked in
+//!   order against the names the MFT walk collected, and link counts against
+//!   names. Report-only.
 //! - **`$LogFile` and hibernation**: the restart area with the highest LSN
 //!   must say the volume is clean (no client in use, or the clean flag), and
 //!   `hiberfil.sys` must not hold a hibernation image (`hibr`). Otherwise the
@@ -41,6 +44,7 @@ use std::io::{Read, Seek, Write};
 use std::collections::{HashMap, HashSet};
 
 use crate::ntfs::{apply_fixup, NtfsFilesystem, NtfsGeom};
+use crate::ntfs_fsck_index::IndexScan;
 use crate::ntfs_fsck_record::{attribute_list_refs, check_fixup, check_record, classify, RawState};
 use disk_core::filesystem::{Filesystem, FilesystemError};
 use disk_core::fsck::{FsckIssue, FsckResult, FsckStats, RepairReport};
@@ -106,6 +110,22 @@ fn describe(code: &str) -> &'static str {
         }
         "ExtensionRecordOrphan" => "an extension record whose base record is gone",
         "ExtensionRecordUnlisted" => "an extension record its base's $ATTRIBUTE_LIST does not name",
+        "IndexRootMissing" | "IndexRootBad" => "a damaged $I30 $INDEX_ROOT",
+        "IndexBlockBad" | "IndexBlockUnreadable" | "IndexEntryBad" | "IndexUnbalanced" => {
+            "a damaged $I30 index B-tree"
+        }
+        "IndexBlockFixup" => "a torn $I30 INDX block",
+        "IndexBlockReused" => "an $I30 INDX block reached twice",
+        "IndexBitmapBad" | "IndexBitmapClear" | "IndexBitmapLeaked" => {
+            "an $I30 $BITMAP that disagrees with the index"
+        }
+        "IndexOrder" => "$I30 entries out of collation order",
+        "IndexEntryDangling" => "an $I30 entry naming a free or extension record",
+        "IndexEntrySequence" => "an $I30 entry with a stale sequence number",
+        "IndexKeyMismatch" => "an $I30 entry matching none of the record's $FILE_NAMEs",
+        "IndexEntryDuplicate" => "a name indexed twice",
+        "FileNotIndexed" => "a $FILE_NAME missing from its parent directory's index",
+        "LinkCount" => "a link count that differs from its names",
         _ => "a damaged attribute header",
     }
 }
@@ -217,6 +237,7 @@ struct Analysis {
 
     files_checked: u32,
     dirs_checked: u32,
+    index_entries: u64,
     records_in_use: u32,
     clusters_used: u64,
     bitmap_used_but_free: u64,
@@ -297,6 +318,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         fixes: Vec::new(),
         files_checked: 0,
         dirs_checked: 0,
+        index_entries: 0,
         records_in_use: 0,
         clusters_used: 0,
         bitmap_used_but_free: 0,
@@ -343,6 +365,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     let (mut mft_used_free, mut mft_leaked) = (Vec::<u64>::new(), Vec::<u64>::new());
     let mut extensions: Vec<(u64, u64, u16)> = Vec::new();
     let mut list_refs: Vec<(u64, u64, u16)> = Vec::new();
+    let mut index = IndexScan::new(cap);
 
     for rec_num in 0..cap {
         let raw = fs.fsck_read_raw_record(rec_num)?;
@@ -357,6 +380,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
                     _ => ("RecordMissing", "no FILE signature"),
                 };
                 log.add(code, rec_num, what.into());
+                index.mark_damaged(rec_num);
             }
             continue;
         }
@@ -365,6 +389,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
             if flagged || in_bitmap == Some(true) {
                 unknown_in_use += 1;
                 log.add(f.code, rec_num, f.detail);
+                index.mark_damaged(rec_num);
             }
             continue;
         }
@@ -405,8 +430,18 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         }
         if untraceable {
             unknown_in_use += 1;
+            index.mark_damaged(if base != 0 {
+                base & 0xFFFF_FFFF_FFFF
+            } else {
+                rec_num
+            });
             continue;
         }
+        index.note_record(
+            rec_num,
+            &record,
+            (base != 0).then_some(base & 0xFFFF_FFFF_FFFF),
+        );
         match fs.fsck_attribute_list(&record) {
             Ok(Some(al)) => match attribute_list_refs(&al) {
                 Ok(refs) => list_refs.extend(
@@ -465,6 +500,36 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
                 "AttributeListDangling",
                 base,
                 format!("entry for record {rec}"),
+            );
+        }
+    }
+    // ---- Directory indexes, names and link counts (ntfs_fsck_index). ----
+    if fs.fsck_mft_runs_partial() {
+        a.warn(
+            "IndexesUnchecked",
+            "directory indexes were not checked: records past $MFT's first fragment are unread"
+                .into(),
+        );
+    } else {
+        let is_ext = |n: u64| ext_base.contains_key(&n);
+        let ordered = index.check(fs, &seq, &live, &is_ext, &mut |c, r, d| log.add(c, r, d))?;
+        a.index_entries = index.entries;
+        let (above, ex) = &index.links_above;
+        if *above > 0 {
+            let ex: Vec<String> = ex.iter().map(|r| format!("record {r}")).collect();
+            a.warn(
+                "LinkCountAboveNames",
+                format!(
+                    "{above} file(s) with an $ATTRIBUTE_LIST count more links than names, e.g. \
+                     {}: seen on a Windows 10 volume, not yet judged by chkdsk",
+                    ex.join(", ")
+                ),
+            );
+        }
+        if !ordered {
+            a.warn(
+                "IndexOrderUnchecked",
+                "$UpCase could not be read, so index collation order was not checked".into(),
             );
         }
     }
@@ -696,6 +761,7 @@ fn stats(a: &Analysis) -> FsckStats {
             ("total_clusters".into(), a.geom.total_clusters.to_string()),
             ("clusters_used".into(), a.clusters_used.to_string()),
             ("records_in_use".into(), a.records_in_use.to_string()),
+            ("index_entries".into(), a.index_entries.to_string()),
             (
                 "bitmap_used_but_free".into(),
                 a.bitmap_used_but_free.to_string(),
