@@ -1,0 +1,162 @@
+# Tier 2 - NTFS fsck against volumes Windows 11 wrote, clean and known-bad.
+#
+# scripts/ntfs-fixtures.ps1 made the clean ones and scripts/ntfs-damage.py damaged one
+# thing in a copy of each bad one, so neither comes from rusty-backup. chkdsk's verdicts
+# and what each image holds are in docs/ntfs_fsck_plan.md.
+
+[meta]
+tier = 2
+group = "fs.ntfs.fsck"
+description = "fsck is silent on Windows' clean volumes and names the fault on each damaged one."
+
+[[case]]
+id = "fsck.ntfs.win11-basic"
+fixture = "fs.ntfs.win11-basic.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-c512"
+fixture = "fs.ntfs.win11-c512.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-c64k"
+fixture = "fs.ntfs.win11-c64k.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-attrlist"
+fixture = "fs.ntfs.win11-attrlist.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-mftfrag"
+fixture = "fs.ntfs.win11-mftfrag.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-features"
+fixture = "fs.ntfs.win11-features.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-bigdir"
+fixture = "fs.ntfs.win11-bigdir.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.bad-sds"
+fixture = "fs.ntfs.bad-sds.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SdsBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sds-both"
+fixture = "fs.ntfs.bad-sds-both.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SdsBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sii"
+fixture = "fs.ntfs.bad-sii.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SiiEntryBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sdh"
+fixture = "fs.ntfs.bad-sdh.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SdhEntryBad]", "[SecureIndexMismatch]"]
+
+[[case]]
+id = "fsck.ntfs.bad-secid"
+fixture = "fs.ntfs.bad-secid.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SecurityIdUnknown]"]
+
+[[case]]
+id = "fsck.ntfs.bad-owner"
+fixture = "fs.ntfs.bad-owner.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[QuotaOwnerUnknown]"]
+
+[[case]]
+id = "fsck.ntfs.bad-objid"
+fixture = "fs.ntfs.bad-objid.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[ObjIdEntryBad]", "[ObjIdNotIndexed]"]
+
+[[case]]
+id = "fsck.ntfs.bad-reparse"
+fixture = "fs.ntfs.bad-reparse.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[ReparseEntryBad]", "[ReparseNotIndexed]"]
+
+[[case]]
+id = "fsck.ntfs.bad-upcase"
+fixture = "fs.ntfs.bad-upcase.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[UpCaseBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sysname"
+fixture = "fs.ntfs.bad-sysname.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SystemRecordName]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sysflag"
+fixture = "fs.ntfs.bad-sysflag.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SystemRecordFlags]"]
+
+[[case]]
+id = "fsck.ntfs.bad-links"
+fixture = "fs.ntfs.bad-links.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[LinkCount]"]

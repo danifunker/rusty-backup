@@ -122,13 +122,14 @@ now reports record 9 named `$Quota` and record 11 not yet `$Extend`, which is
 chkdsk's complaint. Damaging copies of `win11-features` one thing at a time (a
 descriptor byte, a security id, an object id, a reparse tag, an owner id) raises
 exactly the matching finding, so the `$SDS` hash and the `$R` / `$Q` orders agree
-with Windows' own output. Our formatter leaves `$Extend` empty, so the `$Extend`
-checks are verified only on those damaged Windows copies, with no crate test.
+with Windows' own output. Those copies are now fixtures (set D below). Our formatter
+leaves `$Extend` empty, so the crate tests build its three indexes by hand.
 
 Open: chkdsk calls `win11-unclean`'s uppercase table bad, but its table is
 byte-identical to `win11-basic`'s; the difference is the missing `$UpCase:$Info`
 stream (a crash during format). Windows 7 and older never write `$Info`, so its
-absence is not checked until an older chkdsk judges a volume without it.
+absence is not checked. `bad-upcase-noinfo` and `bad-upcase-badinfo` change only that
+stream on a finished volume, so chkdsk's verdicts on them settle what it looks at.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).
@@ -196,10 +197,29 @@ Phase 1 log check must read both.
 | `fs.ntfs.w2k-basic.hd` | Windows 2000: NTFS 3.0 | 1, 2 (optional) |
 | `fs.ntfs.win10-hibernated.hd` | A data disk left by Fast Startup | 1 (optional, must refuse) |
 
-### D. Damaged volumes (made by a Rust helper from A, one per check)
+### D. Damaged volumes (`scripts/ntfs-damage.py`, from A, one per check)
 
-Each is a deterministic mutation of a clean fixture with its `chkdsk` verdict
-recorded. They are built in the phase that adds the check, not up front.
+Each is a deterministic mutation of a clean fixture, made in Python so that our own
+NTFS code has no part in it. `scripts/ntfs-chkdsk-all.ps1` (elevated) records their
+`chkdsk` verdicts, and `regression-tests/cases/tier2/fsck-ntfs-windows.toml` pins what
+our fsck says of each. Phases 1-3 have crate tests for the list below but no images yet.
+
+| Id | Damage | Our finding |
+|---|---|---|
+| `fs.ntfs.bad-sds.hd` | a descriptor byte in `$SDS`, first copy only | `SdsBad` |
+| `fs.ntfs.bad-sds-both.hd` | the same byte in both copies | `SdsBad` |
+| `fs.ntfs.bad-sii.hd`, `fs.ntfs.bad-sdh.hd` | an index entry with a wrong `$SDS` offset | `SiiEntryBad`, `SdhEntryBad` |
+| `fs.ntfs.bad-secid.hd` | a security id `$Secure` lacks | `SecurityIdUnknown` |
+| `fs.ntfs.bad-owner.hd` | an owner id `$Quota` lacks | `QuotaOwnerUnknown` |
+| `fs.ntfs.bad-objid.hd` | an object id unlike its `$ObjId` entry | `ObjIdEntryBad`, `ObjIdNotIndexed` |
+| `fs.ntfs.bad-reparse.hd` | a reparse tag unlike its `$Reparse` entry | `ReparseEntryBad`, `ReparseNotIndexed` |
+| `fs.ntfs.bad-upcase.hd` | `$UpCase` maps `a` to itself | `UpCaseBad` |
+| `fs.ntfs.bad-upcase-noinfo.hd` | no `$UpCase:$Info` | none yet |
+| `fs.ntfs.bad-upcase-badinfo.hd` | a byte of `$UpCase:$Info` | none yet |
+| `fs.ntfs.bad-sysname.hd` | record 7 named `$Bopt` | `SystemRecordName` |
+| `fs.ntfs.bad-sysflag.hd` | `$Extend` without its directory flag | `SystemRecordFlags` |
+| `fs.ntfs.bad-links.hd` | a link count one too high | `LinkCount` |
+| `fs.ntfs.bad-links-attrlist.hd` | the same on a file with an `$ATTRIBUTE_LIST` | `LinkCountAboveNames` (warning) |
 
 - **Phase 1:** leaked cluster; used-but-free cluster; two files sharing a run;
   a run past the volume end; `$MFTMirr` mismatch; backup boot mismatch.
@@ -213,8 +233,7 @@ recorded. They are built in the phase that adds the check, not up front.
   block with a bad fixup; index `$BITMAP` off by one block; file missing from its
   parent's index; wrong link count.
 - **Phase 4:** security id with no `$SDS` entry; `$SII` / `$SDH` disagreeing;
-  altered `$UpCase`. Covered by crate tests on our volumes and by damaged copies
-  of `win11-features` (2026-12-18); none has a chkdsk verdict yet.
+  altered `$UpCase`. All in the table above, and in crate tests.
 
 ### E. Scale (generated on demand, never stored)
 
@@ -223,9 +242,11 @@ files are not sparse by default), to prove the Phase 1 memory bound.
 
 ## Running the Phase 0 tools
 
-Both scripts need an elevated PowerShell 7 prompt (VHD attach requires it).
+The `.ps1` scripts need an elevated PowerShell 7 prompt (VHD attach requires it).
 
     pwsh -File scripts/ntfs-chkdsk.ps1 -Image vol.img           # 0 clean, 1 problems, 2 harness error
+    python scripts/ntfs-damage.py                               # set D, not elevated
+    pwsh -File scripts/ntfs-chkdsk-all.ps1                      # set D's verdicts
     pwsh -File scripts/ntfs-fixtures.ps1 -OutDir C:\Temp\ntfs-fx   # sets A and B, with verdicts
 
 The crate test `oracle_chkdsk_agrees_after_repair` and its control run only with

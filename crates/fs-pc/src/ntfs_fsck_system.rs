@@ -268,6 +268,11 @@ impl SystemScan {
                 .then(|| (u32_at(d, 0), u32_at(d, 4), u64_at(d, 8), u32_at(d, 16)))
         };
         let mut by_id: HashMap<u32, (u32, u64, u32)> = HashMap::new();
+        // Ids with an entry, even a wrong one: that is reported once, not per record using it.
+        let listed: HashSet<u32> = sii
+            .iter()
+            .filter_map(|e| e.key.get(0..4).map(|k| u32_at(k, 0)))
+            .collect();
         for e in &sii {
             let h = header(&e.data);
             match h {
@@ -327,7 +332,7 @@ impl SystemScan {
         let mut unknown: Vec<(u64, u32, u64)> = self
             .sec_ids
             .iter()
-            .filter(|(id, _)| !by_id.contains_key(*id))
+            .filter(|(id, _)| !listed.contains(*id))
             .map(|(&id, &(count, first))| (first, id, count))
             .collect();
         unknown.sort_unstable();
@@ -876,6 +881,7 @@ fn hex(k: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::ntfs_fsck::fsck_ntfs;
+    use disk_core::entry::FileEntry;
     use disk_core::filesystem::{CreateFileOptions, EditableFilesystem, Filesystem};
     use std::io::Cursor;
 
@@ -1012,6 +1018,196 @@ mod tests {
             r[v + 0x34..v + 0x38].copy_from_slice(&9999u32.to_le_bytes());
         });
         assert_eq!(codes(&mut img), ["SecurityIdUnknown"]);
+    }
+
+    /// Rewrite the attributes of `rec`, kept in type order with fresh instance ids.
+    fn edit_attrs(img: &mut Img, rec: u64, edit: impl FnOnce(&mut Vec<Vec<u8>>)) {
+        edit_record(img, rec, |r| {
+            let mut all: Vec<Vec<u8>> = attrs(r).into_iter().map(|a| a.bytes).collect();
+            edit(&mut all);
+            all.sort_by_key(|a| u32_at(a, 0));
+            let mut pos = u16_at(r, 0x14) as usize;
+            for (i, a) in all.iter_mut().enumerate() {
+                a[14..16].copy_from_slice(&(i as u16).to_le_bytes());
+                r[pos..pos + a.len()].copy_from_slice(a);
+                pos += a.len();
+            }
+            r[pos..pos + 4].copy_from_slice(&[0xFF; 4]);
+            r[0x18..0x1C].copy_from_slice(&(pos as u32 + 8).to_le_bytes());
+            r[0x28..0x2A].copy_from_slice(&(all.len() as u16).to_le_bytes());
+        });
+    }
+
+    fn resident(atype: u32, name: &str, value: &[u8]) -> Vec<u8> {
+        let n16 = units(name);
+        let at = (0x18 + 2 * n16.len()).next_multiple_of(8);
+        let mut a = vec![0u8; (at + value.len()).next_multiple_of(8)];
+        let total = a.len() as u32;
+        a[0..4].copy_from_slice(&atype.to_le_bytes());
+        a[4..8].copy_from_slice(&total.to_le_bytes());
+        a[9] = n16.len() as u8;
+        a[10] = 0x18;
+        a[16..20].copy_from_slice(&(value.len() as u32).to_le_bytes());
+        a[20] = at as u8;
+        for (i, u) in n16.iter().enumerate() {
+            a[0x18 + 2 * i..][..2].copy_from_slice(&u.to_le_bytes());
+        }
+        a[at..at + value.len()].copy_from_slice(value);
+        a
+    }
+
+    /// A resident view index `name` holding `entries` (key, data) in the order given.
+    fn view_root(name: &str, collation: u32, entries: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (key, data) in entries {
+            let doff = 16 + key.len();
+            let mut e = vec![0u8; (doff + data.len()).next_multiple_of(8)];
+            let len = e.len() as u16;
+            for (at, v) in [(0, doff as u16), (2, data.len() as u16), (8, len)] {
+                e[at..at + 2].copy_from_slice(&v.to_le_bytes());
+            }
+            e[10] = key.len() as u8;
+            e[16..doff].copy_from_slice(key);
+            e[doff..doff + data.len()].copy_from_slice(data);
+            body.extend(e);
+        }
+        body.extend([0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 2, 0, 0, 0]);
+        let used = 16 + body.len() as u32;
+        let mut v: Vec<u8> = [0, collation, 4096, 1, 16, used, used, 0]
+            .iter()
+            .flat_map(|w: &u32| w.to_le_bytes())
+            .collect();
+        v.extend(body);
+        resident(0x90, name, &v)
+    }
+
+    const GUID: [u8; 16] = [7; 16];
+    const JUNCTION: u32 = 0xA000_0003;
+    const OWNER: u32 = 0x100;
+
+    /// [`volume`] whose file has an object id, a reparse tag and an owner, all indexed in
+    /// `$Extend` as Windows does. Returns (image, file, `$ObjId`, `$Reparse`, `$Quota`).
+    fn extended() -> (Img, u64, u64, u64, u64) {
+        let (mut img, file) = volume();
+        let mut made = Vec::new();
+        {
+            let mut fs = NtfsFilesystem::open(&mut img, 0).unwrap();
+            let dir = FileEntry::new_directory("$Extend".into(), "/$Extend".into(), 11);
+            let opts = CreateFileOptions::default();
+            for name in ["$ObjId", "$Reparse", "$Quota"] {
+                let e = fs.create_file(&dir, name, &mut &[][..], 0, &opts).unwrap();
+                made.push(e.location & REF_MASK);
+            }
+            fs.sync_metadata().unwrap();
+        }
+        let mut seq = 0u16;
+        edit_attrs(&mut img, file, |all| {
+            all.push(resident(0x40, "", &GUID));
+            let mut junction = JUNCTION.to_le_bytes().to_vec();
+            junction.extend([0; 4]);
+            all.push(resident(0xC0, "", &junction));
+        });
+        edit_record(&mut img, file, |r| {
+            seq = u16_at(r, 0x10);
+            let v = value_at(r, 0x10, "");
+            r[v + 0x30..v + 0x34].copy_from_slice(&OWNER.to_le_bytes());
+        });
+        let link = (file | (seq as u64) << 48).to_le_bytes().to_vec();
+        let mut objid = link.clone();
+        objid.resize(56, 0);
+        let tagged = [&JUNCTION.to_le_bytes()[..], &link].concat();
+        let id = OWNER.to_le_bytes().to_vec();
+        let roots = [
+            vec![view_root("$O", 0x13, &[(GUID.to_vec(), objid)])],
+            vec![view_root("$R", 0x13, &[(tagged, vec![])])],
+            vec![
+                view_root("$O", 0x11, &[(vec![1; 12], id.clone())]),
+                view_root(
+                    "$Q",
+                    0x10,
+                    &[(vec![1, 0, 0, 0], vec![0; 48]), (id, vec![0; 48])],
+                ),
+            ],
+        ];
+        for (rec, views) in made.iter().zip(roots) {
+            edit_attrs(&mut img, *rec, |all| {
+                all.retain(|a| u32_at(a, 0) != 0x80);
+                all.extend(views);
+            });
+        }
+        (img, file, made[0], made[1], made[2])
+    }
+
+    /// Damage [`extended`] with `edit` on one record and compare the codes found.
+    fn extend_case(
+        rec: impl Fn(&(Img, u64, u64, u64, u64)) -> u64,
+        edit: impl FnOnce(&mut Vec<u8>),
+        want: &[&str],
+    ) {
+        let mut all = extended();
+        let n = rec(&all);
+        edit_record(&mut all.0, n, edit);
+        assert_eq!(codes(&mut all.0), want);
+    }
+
+    #[test]
+    fn extend_indexes_that_agree_are_clean() {
+        let mut img = extended().0;
+        assert_eq!(codes(&mut img), Vec::<String>::new());
+    }
+
+    #[test]
+    fn object_id_not_matching_its_index() {
+        let edit = |r: &mut Vec<u8>| {
+            let v = value_at(r, 0x40, "");
+            r[v] ^= 0xFF;
+        };
+        extend_case(|a| a.1, edit, &["ObjIdEntryBad", "ObjIdNotIndexed"]);
+    }
+
+    #[test]
+    fn object_id_entry_with_a_stale_sequence() {
+        let edit = |r: &mut Vec<u8>| {
+            let data = value_at(r, 0x90, "$O") + 32 + 16 + 16;
+            r[data + 6] ^= 1;
+        };
+        extend_case(|a| a.2, edit, &["ObjIdEntryBad", "ObjIdNotIndexed"]);
+    }
+
+    #[test]
+    fn reparse_tag_not_matching_its_index() {
+        let edit = |r: &mut Vec<u8>| {
+            let v = value_at(r, 0xC0, "");
+            r[v] ^= 0x01;
+        };
+        extend_case(|a| a.1, edit, &["ReparseEntryBad", "ReparseNotIndexed"]);
+    }
+
+    #[test]
+    fn owner_id_without_a_quota_entry() {
+        let edit = |r: &mut Vec<u8>| {
+            let v = value_at(r, 0x10, "");
+            r[v + 0x30..v + 0x34].copy_from_slice(&77777u32.to_le_bytes());
+        };
+        extend_case(|a| a.1, edit, &["QuotaOwnerUnknown"]);
+    }
+
+    #[test]
+    fn quota_sid_naming_a_missing_owner() {
+        let edit = |r: &mut Vec<u8>| {
+            let data = value_at(r, 0x90, "$O") + 32 + 16 + 12;
+            r[data] ^= 0x55;
+        };
+        extend_case(|a| a.4, edit, &["QuotaEntryBad"]);
+    }
+
+    #[test]
+    fn quota_entries_out_of_order() {
+        let edit = |r: &mut Vec<u8>| {
+            let first_key = value_at(r, 0x90, "$Q") + 32 + 16;
+            r[first_key + 2] = 1;
+        };
+        extend_case(|a| a.4, edit, &["ViewIndexOrder"]);
     }
 
     #[test]
