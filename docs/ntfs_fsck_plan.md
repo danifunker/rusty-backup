@@ -109,6 +109,27 @@ before Phase 3), though the first, cold run took 436 s.
 `$Secure`) is a check on which name each system record carries, not an index fault;
 it joins Phase 4.
 
+### Phase 4 status (2026-12-18)
+
+Done (fs-pc 0.2.8, report-only): `crates/fs-pc/src/ntfs_fsck_system.rs` checks the
+Phase 4 row. Security id 0 counts as none assigned: Windows 2000 writes it on
+ordinary files with no `$SECURITY_DESCRIPTOR` of their own, and so did our early
+formatter on `$MFT` (the repo's `test_ntfs.img`).
+
+Results: all Windows 11 fixtures, Server 2003, both Windows 2000 disks, the
+Windows 10 disk and the three NT 4.0 volumes report nothing new. `win11-dirty-unclean`
+now reports record 9 named `$Quota` and record 11 not yet `$Extend`, which is
+chkdsk's complaint. Damaging copies of `win11-features` one thing at a time (a
+descriptor byte, a security id, an object id, a reparse tag, an owner id) raises
+exactly the matching finding, so the `$SDS` hash and the `$R` / `$Q` orders agree
+with Windows' own output. Our formatter leaves `$Extend` empty, so the `$Extend`
+checks are verified only on those damaged Windows copies, with no crate test.
+
+Open: chkdsk calls `win11-unclean`'s uppercase table bad, but its table is
+byte-identical to `win11-basic`'s; the difference is the missing `$UpCase:$Info`
+stream (a crash during format). Windows 7 and older never write `$Info`, so its
+absence is not checked until an older chkdsk judges a volume without it.
+
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).
 
@@ -192,7 +213,8 @@ recorded. They are built in the phase that adds the check, not up front.
   block with a bad fixup; index `$BITMAP` off by one block; file missing from its
   parent's index; wrong link count.
 - **Phase 4:** security id with no `$SDS` entry; `$SII` / `$SDH` disagreeing;
-  altered `$UpCase`.
+  altered `$UpCase`. Covered by crate tests on our volumes and by damaged copies
+  of `win11-features` (2026-12-18); none has a chkdsk verdict yet.
 
 ### E. Scale (generated on demand, never stored)
 

@@ -37,7 +37,7 @@ use disk_core::filesystem::FilesystemError;
 
 const ENTRY_NODE: u32 = 0x01;
 const ENTRY_END: u32 = 0x02;
-const REF_MASK: u64 = 0xFFFF_FFFF_FFFF;
+pub(crate) const REF_MASK: u64 = 0xFFFF_FFFF_FFFF;
 /// Set in a name's hash-map value once an index entry has matched it.
 const FOUND: u64 = 1 << 63;
 /// Deeper than any real directory tree: a deeper walk is a cycle the visited set missed.
@@ -45,15 +45,15 @@ const MAX_DEPTH: usize = 32;
 /// `$UpCase` maps all 65536 UTF-16 code units.
 const UPCASE_BYTES: usize = 65536 * 2;
 
-fn u16_at(b: &[u8], o: usize) -> u16 {
+pub(crate) fn u16_at(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
 }
 
-fn u32_at(b: &[u8], o: usize) -> u32 {
+pub(crate) fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
-fn u64_at(b: &[u8], o: usize) -> u64 {
+pub(crate) fn u64_at(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 
@@ -61,18 +61,18 @@ fn u64_at(b: &[u8], o: usize) -> u64 {
 pub(crate) type Report<'a> = dyn FnMut(&'static str, u64, String) + 'a;
 
 /// One attribute of a fixed-up record, copied out.
-struct Attr {
-    atype: u32,
-    name: Vec<u16>,
-    bytes: Vec<u8>,
+pub(crate) struct Attr {
+    pub(crate) atype: u32,
+    pub(crate) name: Vec<u16>,
+    pub(crate) bytes: Vec<u8>,
 }
 
 impl Attr {
-    fn resident(&self) -> bool {
+    pub(crate) fn resident(&self) -> bool {
         self.bytes[8] == 0
     }
 
-    fn value(&self) -> Option<&[u8]> {
+    pub(crate) fn value(&self) -> Option<&[u8]> {
         let (len, off) = (
             u32_at(&self.bytes, 16) as usize,
             u16_at(&self.bytes, 20) as usize,
@@ -81,7 +81,7 @@ impl Attr {
     }
 
     /// (starting VCN, data size, runs) of a non-resident attribute.
-    fn stream(&self) -> Option<(u64, u64, Vec<DataRun>)> {
+    pub(crate) fn stream(&self) -> Option<(u64, u64, Vec<DataRun>)> {
         if self.resident() || self.bytes.len() < 0x40 {
             return None;
         }
@@ -96,7 +96,7 @@ impl Attr {
 }
 
 /// Every attribute up to the end marker, stopping quietly at damage (Phase 2 reports it).
-fn attrs(rec: &[u8]) -> Vec<Attr> {
+pub(crate) fn attrs(rec: &[u8]) -> Vec<Attr> {
     let mut out = Vec::new();
     if rec.len() < 0x30 {
         return out;
@@ -129,18 +129,18 @@ fn attrs(rec: &[u8]) -> Vec<Attr> {
 }
 
 /// The UTF-16 name inside a `$FILE_NAME` value, when the value is long enough to hold it.
-fn key_name(key: &[u8]) -> Option<&[u8]> {
+pub(crate) fn key_name(key: &[u8]) -> Option<&[u8]> {
     let n = *key.get(64)? as usize;
     key.get(66..66 + 2 * n)
 }
 
-fn utf16(b: &[u8]) -> Vec<u16> {
+pub(crate) fn utf16(b: &[u8]) -> Vec<u16> {
     b.chunks_exact(2)
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect()
 }
 
-fn show(b: &[u8]) -> String {
+pub(crate) fn show(b: &[u8]) -> String {
     String::from_utf16_lossy(&utf16(b))
 }
 
@@ -156,7 +156,7 @@ fn name_hash(owner: u64, key: &[u8]) -> Option<u64> {
 }
 
 /// Read a fixed-up record, or `None` when it is not a sound `FILE` record (Phase 2 reports why).
-fn read_record<R: Read + Seek + Send>(
+pub(crate) fn read_record<R: Read + Seek + Send>(
     fs: &mut NtfsFilesystem<R>,
     n: u64,
 ) -> Result<Option<Vec<u8>>, FilesystemError> {
@@ -169,7 +169,7 @@ fn read_record<R: Read + Seek + Send>(
 }
 
 /// The bytes of a non-resident stream's first `len` bytes, or `None` past a hole.
-fn read_stream<R: Read + Seek + Send>(
+pub(crate) fn read_stream<R: Read + Seek + Send>(
     fs: &mut NtfsFilesystem<R>,
     runs: &[DataRun],
     len: usize,
@@ -182,7 +182,7 @@ fn read_stream<R: Read + Seek + Send>(
 }
 
 /// `$UpCase` (record 10), or `None` when it cannot be read whole.
-fn read_upcase<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Option<Vec<u16>> {
+pub(crate) fn read_upcase<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Option<Vec<u16>> {
     let rec = read_record(fs, 10).ok()??;
     let data = attrs(&rec)
         .into_iter()
@@ -192,6 +192,40 @@ fn read_upcase<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Option<Vec<
         return None;
     }
     Some(utf16(&read_stream(fs, &runs, UPCASE_BYTES)?))
+}
+
+/// Every attribute of base record `n`, its extension records' included.
+pub(crate) fn record_attrs<R: Read + Seek + Send>(
+    fs: &mut NtfsFilesystem<R>,
+    n: u64,
+    rec: &[u8],
+) -> Result<Vec<Attr>, FilesystemError> {
+    let mut out = attrs(rec);
+    if let Ok(Some(al)) = fs.fsck_attribute_list(rec) {
+        let mut others: Vec<u64> = attribute_list_refs(&al)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(r, _)| r)
+            .filter(|&r| r != n)
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        for r in others {
+            if let Some(x) = read_record(fs, r)? {
+                out.extend(attrs(&x));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The pieces of one non-resident attribute joined: (data size, runs), from its VCN-0 piece.
+pub(crate) fn joined_stream(pieces: &[&Attr]) -> Option<(u64, Vec<DataRun>)> {
+    let mut parts: Vec<(u64, u64, Vec<DataRun>)> =
+        pieces.iter().filter_map(|a| a.stream()).collect();
+    parts.sort_by_key(|p| p.0);
+    let size = parts.first().filter(|p| p.0 == 0)?.1;
+    Some((size, parts.into_iter().flat_map(|p| p.2).collect()))
 }
 
 /// What the MFT walk learned that the index checks need.
@@ -209,12 +243,12 @@ pub(crate) struct IndexScan {
     pub(crate) links_above: (u64, Vec<u64>),
 }
 
-fn bit(set: &[u8], n: u64) -> bool {
+pub(crate) fn bit(set: &[u8], n: u64) -> bool {
     set.get((n / 8) as usize)
         .is_some_and(|b| b & (1u8 << (n % 8)) != 0)
 }
 
-fn set_bit(set: &mut [u8], n: u64) {
+pub(crate) fn set_bit(set: &mut [u8], n: u64) {
     if let Some(b) = set.get_mut((n / 8) as usize) {
         *b |= 1u8 << (n % 8);
     }
@@ -409,26 +443,7 @@ impl I30 {
         rec: &[u8],
     ) -> Result<Self, FilesystemError> {
         let mut parts = I30::default();
-        let mut holders: Vec<Vec<u8>> = Vec::new();
-        if let Ok(Some(al)) = fs.fsck_attribute_list(rec) {
-            let mut others: Vec<u64> = attribute_list_refs(&al)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(r, _)| r)
-                .filter(|&r| r != dir)
-                .collect();
-            others.sort_unstable();
-            others.dedup();
-            for r in others {
-                if let Some(x) = read_record(fs, r)? {
-                    holders.push(x);
-                }
-            }
-        }
-        for a in std::iter::once(rec)
-            .chain(holders.iter().map(|h| h.as_slice()))
-            .flat_map(attrs)
-        {
+        for a in record_attrs(fs, dir, rec)? {
             if !a.is_i30() {
                 continue;
             }

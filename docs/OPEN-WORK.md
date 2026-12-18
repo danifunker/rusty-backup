@@ -328,7 +328,8 @@ fixture-gated checks: a clean `$LogFile` 2.0 volume and a fragmented `$MFT`
 `$MFT:$BITMAP` repair, clean on every real disk. The 3.1 formatter now lays out
 records 12-23 as Server 2003 does (fs-pc 0.2.5; chkdsk check pending). Phase 3 (fs-pc 0.2.6): index checks,
 report-only; open is chkdsk's verdict on `LinkCountAboveNames`.
-Next: Phase 4.
+Phase 4 (fs-pc 0.2.8): system-file checks, report-only; no false findings on any
+real disk. Open: chkdsk's `$UpCase` complaint on `win11-unclean` (see the plan).
 
 The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
 through the volume's `$UpCase`); chkdsk finds a `win11-basic` copy with `st.txt`

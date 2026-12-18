@@ -3,6 +3,15 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.8
+
+### Added
+- NTFS fsck checks the system files (Phase 4 of `docs/ntfs_fsck_plan.md`): the name,
+  parent and directory flag of records 0-11; `$UpCase`; `$Secure`'s `$SDS` entries
+  (position, hash, mirror), its `$SII` and `$SDH` indexes and every record's security
+  id; and `$Extend`'s `$ObjId`, `$Reparse` and `$Quota` indexes against the records'
+  object ids, reparse tags and owner ids. All report-only.
+
 ## 0.2.7
 
 ### Fixed

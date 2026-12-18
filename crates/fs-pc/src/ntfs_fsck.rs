@@ -22,6 +22,8 @@
 //! - **Directory indexes** (`ntfs_fsck_index`): every `$I30` B-tree walked in
 //!   order against the names the MFT walk collected, and link counts against
 //!   names. Report-only.
+//! - **System files** (`ntfs_fsck_system`): records 0-11, `$UpCase`,
+//!   `$Secure` and the `$Extend` indexes. Report-only.
 //! - **`$LogFile` and hibernation**: the restart area with the highest LSN
 //!   must say the volume is clean (no client in use, or the clean flag), and
 //!   `hiberfil.sys` must not hold a hibernation image (`hibr`). Otherwise the
@@ -46,6 +48,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ntfs::{apply_fixup, NtfsFilesystem, NtfsGeom};
 use crate::ntfs_fsck_index::IndexScan;
 use crate::ntfs_fsck_record::{attribute_list_refs, check_fixup, check_record, classify, RawState};
+use crate::ntfs_fsck_system::SystemScan;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 use disk_core::fsck::{FsckIssue, FsckResult, FsckStats, RepairReport};
 
@@ -126,6 +129,25 @@ fn describe(code: &str) -> &'static str {
         "IndexEntryDuplicate" => "a name indexed twice",
         "FileNotIndexed" => "a $FILE_NAME missing from its parent directory's index",
         "LinkCount" => "a link count that differs from its names",
+        "SystemRecordFree" => "a system file that is not in use",
+        "SystemRecordName" => "a system record not named as its number requires",
+        "SystemRecordParent" => "a system file outside the root directory",
+        "SystemRecordFlags" => "a system record with the wrong directory flag",
+        "UpCaseBad" => "a damaged $UpCase table",
+        "SecureBad" => "a $Secure file missing a stream or index",
+        "SdsBad" => "a damaged $Secure:$SDS stream",
+        "SiiEntryBad" => "a $Secure:$SII entry that disagrees with $SDS",
+        "SdhEntryBad" => "a $Secure:$SDH entry that disagrees with $SII",
+        "SecureIndexMismatch" => "$SII and $SDH indexing different descriptors",
+        "SecurityIdUnknown" => "a security id $Secure does not hold",
+        "ViewIndexBad" => "a damaged system index B-tree",
+        "ViewIndexOrder" => "system index entries out of collation order",
+        "ObjIdEntryBad" => "an $ObjId entry naming no record with that object id",
+        "ObjIdNotIndexed" => "an object id missing from $ObjId",
+        "ReparseEntryBad" => "a $Reparse entry naming no record with that tag",
+        "ReparseNotIndexed" => "a reparse point missing from $Reparse",
+        "QuotaEntryBad" => "a $Quota:$O entry naming an owner $Q lacks",
+        "QuotaOwnerUnknown" => "an owner id with no $Quota:$Q entry",
         _ => "a damaged attribute header",
     }
 }
@@ -238,6 +260,7 @@ struct Analysis {
     files_checked: u32,
     dirs_checked: u32,
     index_entries: u64,
+    security_descriptors: u64,
     records_in_use: u32,
     clusters_used: u64,
     bitmap_used_but_free: u64,
@@ -319,6 +342,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         files_checked: 0,
         dirs_checked: 0,
         index_entries: 0,
+        security_descriptors: 0,
         records_in_use: 0,
         clusters_used: 0,
         bitmap_used_but_free: 0,
@@ -366,6 +390,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     let mut extensions: Vec<(u64, u64, u16)> = Vec::new();
     let mut list_refs: Vec<(u64, u64, u16)> = Vec::new();
     let mut index = IndexScan::new(cap);
+    let mut system = SystemScan::new(fs.ntfs_version().0);
 
     for rec_num in 0..cap {
         let raw = fs.fsck_read_raw_record(rec_num)?;
@@ -437,11 +462,9 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
             });
             continue;
         }
-        index.note_record(
-            rec_num,
-            &record,
-            (base != 0).then_some(base & 0xFFFF_FFFF_FFFF),
-        );
+        let base_rec = (base != 0).then_some(base & 0xFFFF_FFFF_FFFF);
+        index.note_record(rec_num, &record, base_rec);
+        system.note_record(rec_num, &record, base_rec);
         match fs.fsck_attribute_list(&record) {
             Ok(Some(al)) => match attribute_list_refs(&al) {
                 Ok(refs) => list_refs.extend(
@@ -514,6 +537,10 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         let is_ext = |n: u64| ext_base.contains_key(&n);
         let ordered = index.check(fs, &seq, &live, &is_ext, &mut |c, r, d| log.add(c, r, d))?;
         a.index_entries = index.entries;
+        system.check(fs, cap, &seq, &live, &is_ext, &mut |c, r, d| {
+            log.add(c, r, d)
+        })?;
+        a.security_descriptors = system.descriptors;
         let (above, ex) = &index.links_above;
         if *above > 0 {
             let ex: Vec<String> = ex.iter().map(|r| format!("record {r}")).collect();
@@ -762,6 +789,10 @@ fn stats(a: &Analysis) -> FsckStats {
             ("clusters_used".into(), a.clusters_used.to_string()),
             ("records_in_use".into(), a.records_in_use.to_string()),
             ("index_entries".into(), a.index_entries.to_string()),
+            (
+                "security_descriptors".into(),
+                a.security_descriptors.to_string(),
+            ),
             (
                 "bitmap_used_but_free".into(),
                 a.bitmap_used_but_free.to_string(),
