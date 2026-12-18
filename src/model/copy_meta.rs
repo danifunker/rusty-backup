@@ -11,7 +11,10 @@ use disk_core::entry::FileEntry;
 use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions, EditableFilesystem};
 
 use super::edit_queue::PreservedDates;
-use crate::fs::copy::{set_finder_flags, translate_metadata, AttrPolicy};
+use crate::fs::copy::{
+    copied_finder_flags, copy_folder_flags, set_finder_flags, translate_metadata, unregistered,
+    AttrPolicy,
+};
 
 /// Options for a file created on `fs_type` as a copy of `source`, dated by `dates`.
 pub(crate) fn file_options(
@@ -30,7 +33,7 @@ pub(crate) fn file_options(
             }
             // Said even when empty, or a replaced file's flags or comment would fill the gap.
             if caps.type_creator {
-                o.finder_flags = src.finder_flags;
+                o.finder_flags = src.finder_flags.map(unregistered);
             }
             if caps.amiga_metadata && src.amiga_protection.is_some() {
                 o.amiga_comment.get_or_insert_with(String::new);
@@ -75,10 +78,21 @@ pub(crate) fn finish_file(
     source: Option<&FileEntry>,
     dates: Option<&PreservedDates>,
 ) {
-    if let Some(flags) = source.and_then(|s| s.finder_flags).filter(|&f| f != 0) {
+    if let Some(flags) = source.and_then(copied_finder_flags) {
         let _ = set_finder_flags(efs, created, opts, flags);
     }
     stamp_mac_dates(efs, created, dates);
+}
+
+/// The Finder flags of a copied folder, which no create option carries.
+pub(crate) fn finish_folder(
+    efs: &mut dyn EditableFilesystem,
+    created: &FileEntry,
+    source: Option<&FileEntry>,
+) {
+    if let Some(src) = source.filter(|_| Capabilities::infer(efs.fs_type()).type_creator) {
+        copy_folder_flags(efs, created, src);
+    }
 }
 
 /// Write the source's raw `(create, modify, backup)` words; HFS is the only family with them.

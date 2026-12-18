@@ -471,7 +471,7 @@ fn copy_file(
     // non-zero flags. set_finder_info rewrites the whole FInfo, so re-supply
     // the type/creator create_file just wrote. See docs/bug_binhex_finder_flags.md.
     if opts.attrs == AttrPolicy::Preserve && dst_caps.type_creator {
-        if let Some(flags) = src_entry.finder_flags.filter(|&f| f != 0) {
+        if let Some(flags) = copied_finder_flags(src_entry) {
             if let Err(e) = set_finder_flags(dst, &created, &options, flags) {
                 log(&format!(
                     "Warning: could not set Finder flags on {name}: {e}"
@@ -494,6 +494,34 @@ fn copy_file(
     }
     record_dropped(&dropped, &src_entry.path, stats, log);
     Ok(())
+}
+
+/// Finder flag `hasBeenInited`: this volume's desktop database already holds the file's icons.
+const HAS_BEEN_INITED: u16 = 0x0100;
+
+/// Finder `flags` for a copy on another volume. The Finder skips a file marked as registered, so
+/// a copied mark leaves its icons generic there; clearing it makes the Finder read them.
+pub(crate) fn unregistered(flags: u16) -> u16 {
+    flags & !HAS_BEEN_INITED
+}
+
+/// The Finder flags a copy of `source` takes, when there are any.
+pub(crate) fn copied_finder_flags(source: &FileEntry) -> Option<u16> {
+    source.finder_flags.map(unregistered).filter(|&f| f != 0)
+}
+
+/// Stamp `source`'s Finder flags (custom icon, invisible) on the folder created for it. Best
+/// effort, as only HFS and HFS+ folders hold them.
+pub(crate) fn copy_folder_flags(
+    dst: &mut dyn EditableFilesystem,
+    created: &FileEntry,
+    source: &FileEntry,
+) {
+    if let Some(flags) = copied_finder_flags(source) {
+        let mut dinfo = [0u8; 16];
+        dinfo[8..10].copy_from_slice(&flags.to_be_bytes());
+        let _ = dst.set_finder_info(created, dinfo, [0u8; 16]);
+    }
 }
 
 /// Stamp Finder `flags` on a file just created with `options`. `set_finder_info` rewrites the
@@ -689,8 +717,13 @@ fn ensure_directory(
         opts.amiga_comment = src_dir.amiga_comment.clone();
         opts.amiga_dates = src_dir.amiga_date;
     }
-    dst.create_directory(parent, name, &opts)
-        .map_err(|e| anyhow!("create_directory {name}: {e}"))
+    let created = dst
+        .create_directory(parent, name, &opts)
+        .map_err(|e| anyhow!("create_directory {name}: {e}"))?;
+    if dst_caps.type_creator {
+        copy_folder_flags(dst, &created, src_dir);
+    }
+    Ok(created)
 }
 
 /// Resolve the destination name for `desired`, applying the name policy
@@ -1012,6 +1045,81 @@ mod tests {
             Some(0x2000),
             "fdFlags must survive disk-to-disk cp"
         );
+    }
+
+    /// A copy must not say its icons are registered on the new volume, and a folder's custom icon
+    /// needs its flag as well as the `Icon\r` file in it.
+    #[test]
+    fn copied_icons_show_on_hfs_and_hfsplus() {
+        use fs_mac::hfs::{create_blank_hfs, HfsFilesystem};
+        use fs_mac::hfsplus::{create_blank_hfsplus, HfsPlusFilesystem};
+        use std::io::Cursor;
+
+        let hfs = |name: &str| {
+            let img = create_blank_hfs(4 * 1024 * 1024, 512, name).unwrap();
+            HfsFilesystem::open(Cursor::new(img), 0).unwrap()
+        };
+        let info = |kind: &[u8; 8], flags: u16| {
+            let mut f = [0u8; 16];
+            f[..8].copy_from_slice(kind);
+            f[8..10].copy_from_slice(&flags.to_be_bytes());
+            f
+        };
+        let mut src = hfs("Src");
+        let root = src.root().unwrap();
+        let opts = CreateFileOptions {
+            resource_fork: Some(ResourceForkSource::Data(b"icons".to_vec())),
+            ..Default::default()
+        };
+        let folder = src
+            .create_directory(&root, "Games", &CreateDirectoryOptions::default())
+            .unwrap();
+        let efs: &mut dyn EditableFilesystem = &mut src;
+        efs.set_finder_info(&folder, info(&[0; 8], 0x0500), [0; 16])
+            .unwrap();
+        for (name, kind, flags) in [
+            ("Icon\r", b"icon\0\0\0\0", 0x4100u16),
+            ("App", b"APPLGAME", 0x2100),
+        ] {
+            let f = efs
+                .create_file(&folder, name, &mut &[][..], 0, &opts)
+                .unwrap();
+            efs.set_finder_info(&f, info(kind, flags), [0; 16]).unwrap();
+        }
+        let games = src.list_directory(&root).unwrap().remove(0);
+        assert_eq!(games.finder_flags, Some(0x0500), "folder flags are read");
+
+        let plus = create_blank_hfsplus(8 * 1024 * 1024, 4096, "Dst", false);
+        let targets: [Box<dyn EditableFilesystem>; 2] = [
+            Box::new(hfs("Dst")),
+            Box::new(HfsPlusFilesystem::open(Cursor::new(plus), 0).unwrap()),
+        ];
+        for mut dst in targets {
+            let droot = dst.root().unwrap();
+            copy_into(
+                &mut src,
+                &games,
+                &mut *dst,
+                &droot,
+                "Games",
+                &CopyOptions {
+                    recursive: true,
+                    ..Default::default()
+                },
+                &mut CopyStats::default(),
+                &|_| {},
+            )
+            .unwrap();
+            let kind = dst.fs_type().to_string();
+            let copied = dst.list_directory(&droot).unwrap();
+            let copied = copied.iter().find(|e| e.name == "Games").unwrap();
+            assert_eq!(copied.finder_flags, Some(0x0400), "{kind}: custom icon");
+            for f in dst.list_directory(copied).unwrap() {
+                let want = if f.name == "App" { 0x2000 } else { 0x4000 };
+                assert_eq!(f.finder_flags, Some(want), "{kind}: {:?}", f.name);
+                assert_eq!(f.resource_fork_size, Some(5), "{kind}: {:?}", f.name);
+            }
+        }
     }
 
     /// FSX-010: a flattened tree's same-named files all land, later ones under a `_` prefix.

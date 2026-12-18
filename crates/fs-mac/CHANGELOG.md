@@ -3,6 +3,13 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.10
+
+### Fixed
+- HFS and HFS+ folders report their Finder flags (`FileEntry::finder_flags`), and
+  `set_finder_info` writes them on a classic HFS folder as it did on HFS+. Copies lost a
+  folder's custom icon because the flag was never read.
+
 ## 0.2.9
 
 ### Added

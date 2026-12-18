@@ -357,6 +357,8 @@ enum CatalogRecord {
         parent_id: u32,
         /// Catalog dates `(create, modify, backup)` in Mac-epoch seconds.
         dates: (u32, u32, u32),
+        /// Finder flags (DInfo.frFlags): custom icon, invisible.
+        finder_flags: u16,
     },
     File {
         file_id: u32,
@@ -616,6 +618,8 @@ impl<R: Read + Seek> HfsFilesystem<R> {
                             name,
                             parent_id: rec_parent_id,
                             dates,
+                            // DInfo at 22: frRect (8), then frFlags.
+                            finder_flags: BigEndian::read_u16(&dir[30..32]),
                         });
                     }
                     CATALOG_FILE => {
@@ -3265,6 +3269,7 @@ impl<R: Read + Seek + Send> Filesystem for HfsFilesystem<R> {
                     dir_id,
                     name,
                     dates,
+                    finder_flags,
                     ..
                 } => {
                     let path = if entry.path == "/" {
@@ -3273,6 +3278,7 @@ impl<R: Read + Seek + Send> Filesystem for HfsFilesystem<R> {
                         format!("{}/{name}", entry.path)
                     };
                     let mut fe = FileEntry::new_directory(name, path, dir_id as u64);
+                    fe.finder_flags = Some(finder_flags);
                     fe.modified = hfs_common::format_mac_date(dates.1);
                     fe.modified_unix = disk_core::times::mac_local_to_unix(dates.1);
                     fe.mac_dates = Some(dates);
@@ -4056,6 +4062,9 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for HfsFilesystem<R> {
         finfo: [u8; 16],
         fxinfo: [u8; 16],
     ) -> Result<(), FilesystemError> {
+        if entry.is_directory() {
+            return self.set_directory_finder_info(entry, finfo, fxinfo);
+        }
         HfsFilesystem::set_finder_info(self, entry, finfo, fxinfo)
     }
 

@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "fs-mac"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "byteorder",

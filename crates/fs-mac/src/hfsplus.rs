@@ -484,6 +484,8 @@ enum CatalogEntry {
         /// Mac-epoch seconds — the "modification date" the browser and
         /// `tar_export` surface.
         content_mod_date: u32,
+        /// Finder flags (DInfo.frFlags): custom icon, invisible.
+        finder_flags: u16,
         bsd: HfsPlusBsdInfo,
     },
     File {
@@ -1528,6 +1530,7 @@ impl<R: Read + Seek> HfsPlusFilesystem<R> {
                             folder_id,
                             name,
                             content_mod_date,
+                            finder_flags: BigEndian::read_u16(&rec[56..58]),
                             bsd: HfsPlusBsdInfo::parse(rec),
                         });
                     }
@@ -3202,6 +3205,7 @@ impl<R: Read + Seek + Send> Filesystem for HfsPlusFilesystem<R> {
                     folder_id,
                     name,
                     content_mod_date,
+                    finder_flags,
                     bsd,
                 } => {
                     let path = if entry.path == "/" {
@@ -3210,6 +3214,7 @@ impl<R: Read + Seek + Send> Filesystem for HfsPlusFilesystem<R> {
                         format!("{}/{name}", entry.path)
                     };
                     let mut fe = FileEntry::new_directory(name, path, folder_id as u64);
+                    fe.finder_flags = Some(finder_flags);
                     bsd.apply_to(&mut fe);
                     fe.modified = crate::hfs_common::format_mac_date(content_mod_date);
                     fe.modified_unix = crate::hfs_common::mac_date_to_unix(content_mod_date);

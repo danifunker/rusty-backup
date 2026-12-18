@@ -2163,6 +2163,7 @@ fn apply_session(sess: &Session) -> Result<u64> {
                 let created = fs
                     .create_directory(&parent_entry, name, &options)
                     .map_err(|e| anyhow!("create_directory {name}: {e}"))?;
+                copy_meta::finish_folder(&mut *fs, &created, source);
                 new_folders.extend(dates.map(|d| (created, d)));
                 count += 1;
             }

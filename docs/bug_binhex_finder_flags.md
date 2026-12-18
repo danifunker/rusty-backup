@@ -15,6 +15,13 @@ the source flags onto the destination via `set_finder_info` after `create_file`
 — the same path `put-macbinary` uses. Covered by unit tests in `hfs.rs`
 (read surfaces `0x2000`) and `copy.rs` (disk-to-disk `cp` preserves `0x2000`).
 
+Amended 2026-12-18: copying the flags verbatim still lost icons. `hasBeenInited` (0x0100)
+says this volume's desktop database already holds the file's icons, so the Finder never read
+them on the new volume. Every copy (`cp`, the browse view, Commander, remote) now clears it,
+folders carry their flags too (a custom icon needs the folder's `hasCustomIcon` as well as its
+`Icon\r` file), and Commander keeps the flags of imported host files. `put-binhex` and
+`put-macbinary` still write the container's flags as they are; `--clear-inited` clears it.
+
 ## Summary
 
 Copying a classic-Mac file with rb-cli **loses its Finder flags** (`fdFlags`:
