@@ -165,7 +165,7 @@ layout choices; the contiguous layout of the 3.1 formatter is kept.
 | `$AttrDef` | 36000 bytes, identical on all three (`nt4_attrdef.bin`) |
 | `$UpCase` table | NT writes the running build's table: Terminal Server and PowerPC agree, Workstation differs in 39 code points (Georgian, final sigma); the majority table is `nt4_upcase.bin` |
 | `$FILE_NAME` sizes | allocated and real sizes filled in for the metafiles (3.1 leaves them 0) |
-| User files | from record 16 (the MFT bitmap reserves 0-15; 3.x reserves 0-23) |
+| User files | from record 16 (the MFT bitmap reserves 0-15). 3.x puts them from 24 but, as Server 2003 formats it, marks only 0-15 in use: 12-15 like NT's 11-15, 16-23 free (zeroed) and kept for `$MFT`'s own extension records |
 | Boot sector | same BPB as 3.1; media 0xF8; drive 0x80 with the 0x80 signature; MFT and index records 1024 / 4096 bytes. NT wrote 32 sectors/track, 64 heads and the partition's offset as hidden sectors; we write zeros there, as for 3.1 (they only matter to boot code, and the volume does not boot) |
 | `$LogFile` | NT 4.0 wrote restart areas of log version 1.1 (page size = the CPU's: 8 KiB on Alpha, 4 KiB on PowerPC). We write the log 0xFF-filled, as for 3.1: no restart area is better than one naming log records that do not exist. Whether NT 4.0 initialises such a log as XP does is open until a real NT mounts one |
 | Version flags | `$VOLUME_INFORMATION` 1.2, flags 0 (clean) |

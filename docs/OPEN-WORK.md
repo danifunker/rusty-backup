@@ -325,7 +325,8 @@ with verdicts) are written; neither has run elevated yet, and the fixtures are
 not in the corpus. Phase 1 (2026-12-17, fs-pc 0.2.3) is done but for two
 fixture-gated checks: a clean `$LogFile` 2.0 volume and a fragmented `$MFT`
 (see the plan's Phase 1 status). Phase 2 (fs-pc 0.2.4): per-record checks and
-`$MFT:$BITMAP` repair, clean on every real disk. Next: Phase 3, index checks.
+`$MFT:$BITMAP` repair, clean on every real disk. The 3.1 formatter now lays out
+records 12-23 as Server 2003 does (fs-pc 0.2.5; chkdsk check pending). Next: Phase 3, index checks.
 
 ## 4. Clonezilla import — remaining gaps
 

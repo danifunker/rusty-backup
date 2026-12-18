@@ -335,8 +335,6 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         let b = mft_bitmap.as_ref()?.get((n / 8) as usize)?;
         Some(b & (1u8 << (n % 8)) != 0)
     };
-    // Records 12 up to the first user record are reserved; formatters disagree on their bits.
-    let reserved = |n: u64| (12..first_user).contains(&n);
     let mut flags_bm = vec![0u8; (cap as usize).div_ceil(8)];
     let mut seq = vec![0u16; cap as usize];
     let mut log = FindingLog::default();
@@ -351,7 +349,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         let in_bitmap = marked(rec_num);
         let state = classify(&raw);
         if state != RawState::File {
-            if in_bitmap == Some(true) && !reserved(rec_num) {
+            if in_bitmap == Some(true) {
                 unknown_in_use += 1;
                 let (code, what) = match state {
                     RawState::Baad => ("RecordBaad", "BAAD"),
@@ -373,12 +371,12 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         let mut record = raw;
         apply_fixup(&mut record)?;
         if !flagged {
-            if in_bitmap == Some(true) && !reserved(rec_num) {
+            if in_bitmap == Some(true) {
                 mft_leaked.push(rec_num);
             }
             continue;
         }
-        if in_bitmap == Some(false) && !reserved(rec_num) {
+        if in_bitmap == Some(false) {
             mft_used_free.push(rec_num);
         }
         flags_bm[(rec_num / 8) as usize] |= 1u8 << (rec_num % 8);
@@ -518,7 +516,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     if mft_bitmap_repairable && (!mft_used_free.is_empty() || !mft_leaked.is_empty()) {
         if let Some(on_disk_mft) = &mft_bitmap {
             let mut rebuilt = on_disk_mft.clone();
-            for n in (0..cap.min(rebuilt.len() as u64 * 8)).filter(|&n| !reserved(n)) {
+            for n in 0..cap.min(rebuilt.len() as u64 * 8) {
                 let (b, m) = ((n / 8) as usize, 1u8 << (n % 8));
                 rebuilt[b] = (rebuilt[b] & !m) | (flags_bm[b] & m);
             }

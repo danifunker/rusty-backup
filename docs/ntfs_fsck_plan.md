@@ -41,11 +41,14 @@ Done (fs-pc 0.2.4): every rule in the Phase 2 row, plus extension records both
 ways. On the real disks (Windows 2000 x2, Server 2003, Windows 10: about 220,000
 records) and the NT 4.0 corpus volumes it reports nothing new, so the rules raise
 no false positives on Windows' own output. NT 4.0 writes the sparse `$BadClus:$Bad`
-run as LCN -1 rather than with no offset; the run-list rule accepts both. It also found where our formatter differs from Windows: Windows
+run as LCN -1 rather than with no offset; the run-list rule accepts both. It also found where our formatter differed from Windows: Windows
 leaves reserved records 12-15 in use and 16-23 free in `$MFT:$BITMAP`, while
-`ntfs_format` marks 12-23 in the bitmap and flags none of them in use. chkdsk has
-accepted that, so the checker exempts the reserved range rather than flag every
-volume we made; matching Windows in the formatter is a separate change.
+`ntfs_format` marked 12-23 in the bitmap and flagged none of them in use.
+
+fs-pc 0.2.5 formats them as Server 2003 does (12-15 in use, unnamed, unlinked, with
+the NT 4.0 read/write descriptor that 2003 also writes; 16-23 free), and the checker
+no longer exempts the range. A volume made by an older formatter now reports
+`MftBitmapLeaked` for records 12-23, which a repair clears. Not yet checked by chkdsk.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).

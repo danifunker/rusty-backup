@@ -314,14 +314,6 @@ impl NtfsVersion {
             NtfsVersion::V3_1 => 0x30,
         }
     }
-
-    /// Records the formatter marks in use in the MFT bitmap (NT 4.0 puts user files at 16).
-    fn reserved_records(self) -> u64 {
-        match self {
-            NtfsVersion::V1_2 => 16,
-            NtfsVersion::V3_1 => 24,
-        }
-    }
 }
 
 /// Parameters for [`create_ntfs`].
@@ -916,7 +908,7 @@ pub fn create_ntfs_version<W: Write + Seek>(
         NtfsVersion::V3_1 => system_records_v31(&geo, &l, label),
         NtfsVersion::V1_2 => system_records_v12(&geo, &l, label),
     };
-    // The rest: reserved, then free (sequence 0).
+    // Records 16 and up are free (sequence 0); the allocator starts at 24 on 3.1.
     for n in recs.len() as u64..mft_records {
         recs.push(blank_record(version, n, &geo));
     }
@@ -941,10 +933,10 @@ pub fn create_ntfs_version<W: Write + Seek>(
         bm[(c / 8) as usize] |= 1 << (c % 8);
     }
 
-    // ---- MFT record bitmap (the reserved system records) ----
+    // ---- MFT record bitmap: exactly the records flagged in use (0-15 on both versions) ----
     let mut mftbm = vec![0u8; mftbm_real as usize];
-    for i in 0..version.reserved_records() {
-        mftbm[(i / 8) as usize] |= 1 << (i % 8);
+    for (i, _) in recs.iter().enumerate().filter(|(_, r)| r[0x16] & 0x01 != 0) {
+        mftbm[i / 8] |= 1 << (i % 8);
     }
     for c in mft_records..(mftbm.len() as u64 * 8) {
         mftbm[(c / 8) as usize] |= 1 << (c % 8);
@@ -1208,7 +1200,7 @@ fn system_records_v12(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     (recs, listing)
 }
 
-/// The NTFS 3.1 system records 0-11 ($Secure, $Extend) and the root listing.
+/// The NTFS 3.1 system records 0-15 ($Secure, $Extend, four reserved) and the root listing.
 fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> SystemRecords {
     let geo = *geo;
     let Layout {
@@ -1519,6 +1511,21 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
             resident_attr(0x90, "$I30", &empty_index_root(&geo), 2, false),
         ],
     ));
+    // 12-15: in use, unnamed and unlinked, as Windows Server 2003 formats them; 16-23 stay free.
+    for n in 12..16 {
+        recs.push(build_record_as(
+            NtfsVersion::V3_1,
+            n,
+            0x01,
+            0,
+            &geo,
+            &[
+                resident_attr(0x10, "", &std_info_v12(sys_flags), 0, false),
+                resident_attr(0x50, "", NT4_SD_METAFILE_RW, 2, false),
+                resident_attr(0x80, "", &[], 1, false),
+            ],
+        ));
+    }
     let listing = vec![
         (4, "$AttrDef", false),
         (8, "$BadClus", false),
@@ -1773,6 +1780,26 @@ mod tests {
         assert!(all
             .iter()
             .all(|e| e.name != "$Secure" && e.name != "$Extend"));
+    }
+
+    #[test]
+    fn ntfs_31_reserved_records_match_windows() {
+        let img = format_as(16 * 1024 * 1024, 512, NtfsVersion::V3_1).into_inner();
+        let recs = raw_records(&img);
+        let numbers: Vec<u64> = recs.iter().map(|r| r.0).collect();
+        assert_eq!(numbers, (0..16).collect::<Vec<_>>(), "records 0-15 in use");
+        for (n, _, si) in &recs[12..16] {
+            assert_eq!(*si, Some(48), "record {n}: Server 2003's 48-byte form");
+        }
+        let mut fs = NtfsFilesystem::open(Cursor::new(img), 0).unwrap();
+        let bm = fs.read_mft_bitmap().unwrap();
+        assert_eq!(
+            &bm[..3],
+            &[0xFF, 0xFF, 0x00],
+            "$MFT:$BITMAP: 0-15 set, 16-23 clear"
+        );
+        let res = fs.fsck().unwrap().unwrap();
+        assert!(res.errors.is_empty() && res.warnings.is_empty(), "{res:?}");
     }
 
     #[test]

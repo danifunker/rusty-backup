@@ -3,6 +3,16 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.5
+
+### Fixed
+- The NTFS 3.1 formatter lays out the reserved MFT records as Windows Server 2003
+  does: 12-15 in use, unnamed and unlinked, and 16-23 free, with `$MFT:$BITMAP`
+  marking exactly the records in use. It used to mark 12-23 in the bitmap and flag
+  none in use.
+- NTFS fsck checks records 12-23 like any other. A volume from an older formatter
+  reports `MftBitmapLeaked` for them, and a repair clears the bits.
+
 ## 0.2.4
 
 ### Added
@@ -14,8 +24,7 @@ All notable changes to this crate are documented here. This project follows
   is sparse: NT 4.0 writes `$BadClus:$Bad` that way.
 - Extension records are checked against their base records' `$ATTRIBUTE_LIST`, both ways.
 - `$MFT:$BITMAP` is reconciled with the records' in-use flags and rebuilt on repair.
-  Records 12 up to the first user record are reserved and left alone: Windows marks
-  12-15 in use and 16-23 free, and older formatters differ.
+  (0.2.4 left records 12 up to the first user record alone; 0.2.5 checks them.)
 - A record that is in use but unreadable, or whose run list is damaged, blocks both
   bitmap rebuilds, since its clusters are unknown.
 
