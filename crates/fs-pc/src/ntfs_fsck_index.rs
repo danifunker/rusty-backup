@@ -878,7 +878,7 @@ mod tests {
             .unwrap()
             .1;
         // 120 files and the 12 named metafiles, the root's own "." among them.
-        assert_eq!(entries, "132");
+        assert_eq!(entries, "135");
     }
 
     /// Names whose Rust `to_uppercase()` order differs from `$UpCase` order.

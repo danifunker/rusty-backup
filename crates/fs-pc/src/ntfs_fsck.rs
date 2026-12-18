@@ -434,7 +434,8 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
 
         let flags = u16::from_le_bytes([record[0x16], record[0x17]]);
         // System records sit below the first user record: 16 on NTFS 1.x, 24 on 3.x.
-        if rec_num >= first_user {
+        // Flag 0x04 marks Windows' own files in $Extend.
+        if rec_num >= first_user && flags & 0x0004 == 0 {
             if flags & 0x0002 != 0 {
                 a.dirs_checked += 1;
             } else {

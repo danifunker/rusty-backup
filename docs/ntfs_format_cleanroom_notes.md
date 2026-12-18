@@ -42,6 +42,7 @@ reproduced verbatim from observed `mkntfs` output and the published tables:
 | `SECURE_SDH_IDXROOT` / `SECURE_SII_IDXROOT` | `$Secure` `$SDH`/`$SII` `$INDEX_ROOT` values. | Index over security ids/hashes → `$SDS` byte offsets. |
 | `UPCASE_INFO` | `$UpCase:$Info` (a CRC of the `$UpCase` table). | A checksum of `UPCASE`, geometry-independent. |
 | `EXTEND_I30_IDXROOT` | `$Extend` directory `$I30` `$INDEX_ROOT`. | MFT-reference index, no cluster references. |
+| `$Quota`, `$ObjId`, `$Reparse` | Records 24-26 and their view indexes, built in code. | Observed on volumes Windows 11 formatted; only the dates are ours. |
 
 The three **geometry-dependent** blobs that previously backed the formatter —
 `boot.bin`, `mft_records.bin`, `root_index.bin` — have been **deleted**; the

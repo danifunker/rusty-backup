@@ -42,10 +42,13 @@ const ROOT_PARENT_REF: u64 = 5 | (5u64 << 48);
 /// metafiles that reference the centralised `$Secure` stream rather than
 /// carrying their own `$SECURITY_DESCRIPTOR`.
 const SECURITY_ID: u32 = 0x100;
+/// The `$SDS` entry Windows gives `$Extend` files.
+const EXTEND_SECURITY_ID: u32 = 0x101;
 
 // NTFS file-attribute flags used in `$STANDARD_INFORMATION` / `$FILE_NAME`.
 const FA_HIDDEN: u32 = 0x02;
 const FA_SYSTEM: u32 = 0x04;
+const FA_VIEW_INDEX: u32 = 0x2000_0000;
 const FA_DIR_INDEX: u32 = 0x1000_0000; // "$I30 index present" -> directory
 
 /// NTFS fixup (update-sequence) block size. Multi-sector structures (`FILE` and
@@ -564,15 +567,96 @@ fn root_index_root(geo: &NtfsGeometry) -> Vec<u8> {
     v
 }
 
-/// Empty directory `$INDEX_ROOT` value ($Extend): a "small" index with only the
-/// end marker.
-fn empty_index_root(geo: &NtfsGeometry) -> Vec<u8> {
-    let mut v = index_root_header(geo, 0 /* SMALL */, 32 /* 16 hdr + 16 end entry */);
-    v.resize(48, 0);
-    // end entry (16 bytes) at offset 32:
-    wu16(&mut v, 32 + 8, 16); // entry length
-    wu16(&mut v, 32 + 12, 2); // flags: LAST
+/// A "small" `$INDEX_ROOT` value: `entries` and the end marker, all in the record.
+fn small_index_root(geo: &NtfsGeometry, entries: &[Vec<u8>]) -> Vec<u8> {
+    let body = entries.concat();
+    let used = 16 + body.len() + 16; // node header, entries, end entry
+    let mut v = index_root_header(geo, 0 /* SMALL */, used as u32);
+    v.extend_from_slice(&body);
+    let end = v.len();
+    v.resize(end + 16, 0);
+    wu16(&mut v, end + 8, 16); // entry length
+    wu16(&mut v, end + 12, 2); // flags: LAST
     v
+}
+
+/// A small view index (no attribute type) holding `(key, data)` entries sorted by `collation`.
+fn small_view_root(geo: &NtfsGeometry, collation: u32, entries: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let entries: Vec<Vec<u8>> = entries
+        .iter()
+        .map(|(key, data)| {
+            let data_off = 16 + key.len();
+            let mut e = vec![0u8; align8(data_off + data.len())];
+            let len = e.len() as u16;
+            wu16(&mut e, 0, data_off as u16);
+            wu16(&mut e, 2, data.len() as u16);
+            wu16(&mut e, 8, len);
+            wu16(&mut e, 10, key.len() as u16);
+            e[16..data_off].copy_from_slice(key);
+            e[data_off..data_off + data.len()].copy_from_slice(data);
+            e
+        })
+        .collect();
+    let mut v = small_index_root(geo, &entries);
+    wu32(&mut v, 0, 0);
+    wu32(&mut v, 4, collation);
+    v
+}
+
+/// SID S-1-5-32-544 (Administrators), the owner Windows gives the first quota entry.
+const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+
+/// A `$Quota:$Q` value: version 2, default limits, nothing used, no limit, then the SID.
+fn quota_entry(sid: &[u8]) -> Vec<u8> {
+    let mut v = vec![0u8; 48];
+    wu32(&mut v, 0, 2);
+    wu32(&mut v, 4, 1);
+    wu64(&mut v, 16, TS);
+    wu64(&mut v, 24, u64::MAX); // warning threshold
+    wu64(&mut v, 32, u64::MAX); // limit
+    v.extend_from_slice(sid);
+    v
+}
+
+/// Records 24-26, `$Extend`'s `$Quota`, `$ObjId` and `$Reparse` with the indexes a fresh Windows
+/// volume has; chkdsk reports a volume without them. Returns the records and `$Extend`'s entries.
+fn extend_files(geo: &NtfsGeometry) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let default = quota_entry(&[]);
+    let admins = quota_entry(&ADMINISTRATORS);
+    let admins_id = 0x100u32.to_le_bytes();
+    let quota_q = small_view_root(
+        geo,
+        0x10,
+        &[(&1u32.to_le_bytes(), &default), (&admins_id, &admins)],
+    );
+    let quota_o = small_view_root(geo, 0x11, &[(&ADMINISTRATORS, &admins_id)]);
+    let attrs = FA_HIDDEN | FA_SYSTEM | FA_VIEW_INDEX;
+    let name = |n: &str| {
+        let mut v = file_name_value(n, attrs);
+        wu64(&mut v, 0, mft_ref(11));
+        v[0x41] = 0; // POSIX namespace, as Windows gives these three
+        v
+    };
+    let record = |n: u64, file: &str, views: &[(&str, Vec<u8>, u16)]| {
+        let mut all = vec![
+            resident_attr(0x10, "", &std_info(attrs, EXTEND_SECURITY_ID), 0, false),
+            resident_attr(0x30, "", &name(file), 1, true),
+        ];
+        for (view, root, instance) in views {
+            all.push(resident_attr(0x90, view, root, *instance, false));
+        }
+        build_record(n, 0x0D, geo, &all) // in use | in $Extend | view index
+    };
+    let empty = || small_view_root(geo, 0x13, &[]);
+    let recs = vec![
+        record(24, "$Quota", &[("$O", quota_o, 3), ("$Q", quota_q, 2)]),
+        record(25, "$ObjId", &[("$O", empty(), 2)]),
+        record(26, "$Reparse", &[("$R", empty(), 2)]),
+    ];
+    let entries = [(25, "$ObjId"), (24, "$Quota"), (26, "$Reparse")]
+        .map(|(n, file)| index_entry(mft_ref(n), &name(file)))
+        .to_vec();
+    (recs, entries)
 }
 
 /// A `$FILE_NAME` index entry for the root index (key = `$FILE_NAME` value).
@@ -591,9 +675,17 @@ fn index_entry(mft_ref: u64, key: &[u8]) -> Vec<u8> {
 //  FILE record assembly
 // =====================================================================
 
+/// A formatted record's sequence number: its own number when reserved, 1 from record 24 on.
+fn sequence(rec_no: u64) -> u64 {
+    if rec_no < 24 {
+        rec_no.max(1)
+    } else {
+        1
+    }
+}
+
 fn mft_ref(rec_no: u64) -> u64 {
-    let seq = rec_no.max(1);
-    rec_no | (seq << 48)
+    rec_no | (sequence(rec_no) << 48)
 }
 
 /// Assemble an in-use system `FILE` record from its attributes.
@@ -617,7 +709,7 @@ fn build_record_as(
     let usa_count = geo.usa_count(geo.mft_record_size);
     wu16(&mut r, 4, usa_off);
     wu16(&mut r, 6, usa_count);
-    wu16(&mut r, 0x10, rec_no.max(1) as u16); // sequence number
+    wu16(&mut r, 0x10, sequence(rec_no) as u16);
     wu16(&mut r, 0x12, links);
     let attrs_off = align8(usa_off as usize + usa_count as usize * 2);
     wu16(&mut r, 0x14, attrs_off as u16);
@@ -915,7 +1007,7 @@ pub fn create_ntfs_version<W: Write + Seek>(
         NtfsVersion::V3_1 => system_records_v31(&geo, &l, label),
         NtfsVersion::V1_2 => system_records_v12(&geo, &l, label),
     };
-    // Records 16 and up are free (sequence 0); the allocator starts at 24 on 3.1.
+    // The rest are free (sequence 0).
     for n in recs.len() as u64..mft_records {
         recs.push(blank_record(version, n, &geo));
     }
@@ -940,7 +1032,7 @@ pub fn create_ntfs_version<W: Write + Seek>(
         bm[(c / 8) as usize] |= 1 << (c % 8);
     }
 
-    // ---- MFT record bitmap: exactly the records flagged in use (0-15 on both versions) ----
+    // ---- MFT record bitmap: exactly the records flagged in use ----
     let mut mftbm = vec![0u8; mftbm_real as usize];
     for (i, _) in recs.iter().enumerate().filter(|(_, r)| r[0x16] & 0x01 != 0) {
         mftbm[i / 8] |= 1 << (i % 8);
@@ -1513,7 +1605,8 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
             resident_attr(0x80, "$Info", UPCASE_INFO, 3, false),
         ],
     ));
-    // 11: $Extend (empty directory)
+    // 11: $Extend
+    let (extend_recs, extend_entries) = extend_files(&geo);
     recs.push(build_record(
         11,
         0x03, // in use | directory
@@ -1527,7 +1620,13 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
                 1,
                 true,
             ),
-            resident_attr(0x90, "$I30", &empty_index_root(&geo), 2, false),
+            resident_attr(
+                0x90,
+                "$I30",
+                &small_index_root(&geo, &extend_entries),
+                2,
+                false,
+            ),
         ],
     ));
     // 12-15: in use, unnamed and unlinked, as Windows Server 2003 formats them; 16-23 stay free.
@@ -1545,6 +1644,8 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
             ],
         ));
     }
+    recs.extend((16..24).map(|n| blank_record(NtfsVersion::V3_1, n, &geo)));
+    recs.extend(extend_recs);
     let listing = vec![
         (4, "$AttrDef", false),
         (8, "$BadClus", false),
@@ -1806,16 +1907,17 @@ mod tests {
         let img = format_as(16 * 1024 * 1024, 512, NtfsVersion::V3_1).into_inner();
         let recs = raw_records(&img);
         let numbers: Vec<u64> = recs.iter().map(|r| r.0).collect();
-        assert_eq!(numbers, (0..16).collect::<Vec<_>>(), "records 0-15 in use");
+        let want: Vec<u64> = (0..16).chain(24..27).collect();
+        assert_eq!(numbers, want, "0-15, then $Extend's three files");
         for (n, _, si) in &recs[12..16] {
             assert_eq!(*si, Some(48), "record {n}: Server 2003's 48-byte form");
         }
         let mut fs = NtfsFilesystem::open(Cursor::new(img), 0).unwrap();
         let bm = fs.read_mft_bitmap().unwrap();
         assert_eq!(
-            &bm[..3],
-            &[0xFF, 0xFF, 0x00],
-            "$MFT:$BITMAP: 0-15 set, 16-23 clear"
+            &bm[..4],
+            &[0xFF, 0xFF, 0x00, 0x07],
+            "$MFT:$BITMAP: 0-15 and 24-26 set, 16-23 clear"
         );
         let res = fs.fsck().unwrap().unwrap();
         assert!(res.errors.is_empty() && res.warnings.is_empty(), "{res:?}");

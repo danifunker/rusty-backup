@@ -935,7 +935,6 @@ mod tests {
     use super::*;
     use crate::ntfs_format::{create_ntfs, NtfsFormatParams, NtfsGeometry};
     use crate::ntfs_fsck::fsck_ntfs;
-    use disk_core::entry::FileEntry;
     use disk_core::filesystem::{CreateFileOptions, EditableFilesystem, Filesystem};
     use std::io::Cursor;
 
@@ -1147,20 +1146,9 @@ mod tests {
     const OWNER: u32 = 0x100;
 
     /// [`volume`] whose file has an object id, a reparse tag and an owner, all indexed in
-    /// `$Extend` as Windows does. Returns (image, file, `$ObjId`, `$Reparse`, `$Quota`).
+    /// `$Extend`. Returns (image, file, `$ObjId`, `$Reparse`, `$Quota`).
     fn extended() -> (Img, u64, u64, u64, u64) {
         let (mut img, file) = volume();
-        let mut made = Vec::new();
-        {
-            let mut fs = NtfsFilesystem::open(&mut img, 0).unwrap();
-            let dir = FileEntry::new_directory("$Extend".into(), "/$Extend".into(), 11);
-            let opts = CreateFileOptions::default();
-            for name in ["$ObjId", "$Reparse", "$Quota"] {
-                let e = fs.create_file(&dir, name, &mut &[][..], 0, &opts).unwrap();
-                made.push(e.location & REF_MASK);
-            }
-            fs.sync_metadata().unwrap();
-        }
         let mut seq = 0u16;
         edit_attrs(&mut img, file, |all| {
             all.push(resident(0x40, "", &GUID));
@@ -1190,13 +1178,13 @@ mod tests {
                 ),
             ],
         ];
-        for (rec, views) in made.iter().zip(roots) {
-            edit_attrs(&mut img, *rec, |all| {
-                all.retain(|a| u32_at(a, 0) != 0x80);
+        for (rec, views) in [25, 26, 24].into_iter().zip(roots) {
+            edit_attrs(&mut img, rec, |all| {
+                all.retain(|a| u32_at(a, 0) != 0x90);
                 all.extend(views);
             });
         }
-        (img, file, made[0], made[1], made[2])
+        (img, file, 25, 26, 24)
     }
 
     /// Damage [`extended`] with `edit` on one record and compare the codes found.

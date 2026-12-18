@@ -23,6 +23,8 @@ All notable changes to this crate are documented here. This project follows
 - It also gave `$Secure`'s `$SII` and `$SDH` one cluster per index block at every cluster
   size, right only for 4 KiB clusters; chkdsk reported both indexes at 512 bytes. fsck checks
   the field in every index root.
+- It left `$Extend` empty, so chkdsk stopped at "The object id file is missing". New volumes
+  hold `$Quota`, `$ObjId` and `$Reparse` with the indexes Windows gives a fresh volume.
 
 ## 0.2.7
 

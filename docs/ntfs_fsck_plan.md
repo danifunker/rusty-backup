@@ -121,8 +121,7 @@ now reports record 9 named `$Quota` and record 11 not yet `$Extend`, which is
 chkdsk's complaint. Damaging copies of `win11-features` one thing at a time (a
 descriptor byte, a security id, an object id, a reparse tag, an owner id) raises
 exactly the matching finding, so the `$SDS` hash and the `$R` / `$Q` orders agree
-with Windows' own output. Those copies are now fixtures (set D below). Our formatter
-leaves `$Extend` empty, so the crate tests build its three indexes by hand.
+with Windows' own output. Those copies are now fixtures (set D below).
 
 ### chkdsk on the damaged volumes (2026-12-18)
 
@@ -135,7 +134,9 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
   reports the pair as `SecurityIdBeside` (chkdsk agrees, `bad-secid-beside`). With that
   fixed, chkdsk got as far as `$SII` and `$SDH`: their roots said one cluster per index
   block at any cluster size, where Windows writes 8 at 512 B and 64 KiB. Fixed, and checked
-  in every index root. chkdsk has yet to pass a volume with both fixes.
+  in every index root. Next it stopped
+  at "The object id file is missing": `$Extend` was empty. The formatter now writes
+  `$Quota`, `$ObjId` and `$Reparse` (records 24-26) as Windows 11 does on a fresh volume.
 - **`$UpCase:$Info`.** chkdsk rejects a missing stream and a wrong checksum, which also
   explains its complaint on `win11-unclean`. Our built-in table and checksum equal Windows
   11's, so a volume with that table is checked without knowing the algorithm: a wrong
