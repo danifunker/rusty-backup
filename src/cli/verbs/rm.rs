@@ -14,7 +14,7 @@ pub struct RmArgs {
     /// Image reference (`path` or `path@N` for the 1-based partition index).
     pub image: ImageRef,
 
-    /// Path or glob pattern inside the filesystem. Patterns containing
+    /// Path or glob pattern inside the filesystem (one exact path on a remote `rb://` image). Patterns containing
     /// `*`, `?`, `[`, or `{` walk the volume and delete every match.
     /// Pass `--literal` to delete a single path verbatim when its name
     /// contains those characters. A literal `/` in a name is written `\/`
@@ -65,6 +65,11 @@ pub fn run_with_budget(
     args: RmArgs,
     budget: Option<fs_squashfs::squashfs_edit::SizeBudget>,
 ) -> Result<()> {
+    // Remote: `rb-cli rm rb://host:port/img@N /PATH` - one exact path, stage + apply.
+    #[cfg(feature = "remote")]
+    if let Some(rref) = crate::remote::RemoteRef::parse(&args.image.path.to_string_lossy()) {
+        return run_remote(&args, &rref);
+    }
     let (file, mut ctx, commit) = resolve_partition_rw_forced(
         &args.image.path,
         args.image.partition,
@@ -188,6 +193,31 @@ pub fn run_with_budget(
         .map_err(|e| anyhow!("sync_metadata: {e}"))?;
     drop(fs);
     commit.commit()?;
+    Ok(())
+}
+
+#[cfg(feature = "remote")]
+fn run_remote(args: &RmArgs, rref: &crate::remote::RemoteRef) -> Result<()> {
+    if !args.literal && (has_glob_chars(&args.path) || !args.exclude.is_empty()) {
+        bail!("patterns are not supported on a remote image; name one path, or pass --literal");
+    }
+    let (folders, name) = crate::cli::parse::split_image_parent(&args.path, false);
+    if name.is_empty() {
+        bail!("path has no basename");
+    }
+    let escape = |c: &String| crate::cli::parse::escape_path_component(c);
+    let parent = format!(
+        "/{}",
+        folders.iter().map(escape).collect::<Vec<_>>().join("/")
+    );
+    let mut session = crate::remote::RemoteSession::connect(&rref.addr())?;
+    let sid = session.open_session(&rref.path, args.image.partition.clone())?;
+    session.stage_delete(sid, &parent, &name, args.recursive)?;
+    let removed = session.apply(sid);
+    session.close_session(sid)?;
+    if removed? == 0 {
+        bail!("not found: {}", args.path);
+    }
     Ok(())
 }
 

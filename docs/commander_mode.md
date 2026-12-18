@@ -528,7 +528,8 @@ These are settled from iterating on `examples/commander_mock.rs`:
   are the planned batch, not yet built):
   - **Copy to {other} pane** (→ stage onto the other pane's queue, §5) — *built*
   - **Delete** / **Undelete** / **Remove from staging** (the one toggle, below) — *built*
-    (image panes stage; host panes delete immediately behind a confirm)
+    (image panes stage, a remote image too; host panes delete immediately behind a
+    confirm; a remote computer's own folders take no deletes)
   - **Rename…** **[§15.1]** — opens a name dialog; staged on image panes, immediate on host
   - **Calculate Checksums…** **[§15.2]** — opens a window showing CRC32 / MD5 / SHA1 (+ SHA256)
   - **Export to hard drive…** **[§15.3]** — pick a host folder; immediate extraction

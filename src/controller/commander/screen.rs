@@ -1329,13 +1329,13 @@ impl CommanderController {
         )
     }
 
-    /// Delete acts on the active pane; read-only and remote panes take no deletes.
+    /// Delete acts on the active pane; read-only panes and a remote computer's own folders take none.
     pub fn can_delete(&self) -> bool {
         let pane = self.pane(self.active);
         self.copy.is_none()
             && pane.has_selection()
             && !(pane.is_backup() || pane.is_archive())
-            && !pane.is_remote()
+            && !pane.is_remote_host()
     }
 
     // --- panes ------------------------------------------------------------
