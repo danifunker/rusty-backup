@@ -31,7 +31,7 @@ Error messages name example clusters and records. On the real disks:
 | NT 4.0 Alpha | client 0, flags 0 | `LogFileNotClean` |
 | Windows 10 (log 2.0) | client 0, flags 0 | `LogFileNotClean`; plausible (a VMware lock sits beside the disk) |
 
-Open: no log-2.0 volume known to be clean has been read yet (`win11-dirty`
+Open (both settled by the Windows 11 fixtures below): no log-2.0 volume known to be clean had been read (`win11-dirty`
 settles it), and the `$MFT` attribute-list path waits for `win11-mftfrag`.
 chkdsk has not yet judged the NTFS 1.2 disk.
 
@@ -49,6 +49,19 @@ fs-pc 0.2.5 formats them as Server 2003 does (12-15 in use, unnamed, unlinked, w
 the NT 4.0 read/write descriptor that 2003 also writes; 16-23 free), and the checker
 no longer exempts the range. A volume made by an older formatter now reports
 `MftBitmapLeaked` for records 12-23, which a repair clears. Not yet checked by chkdsk.
+
+### First Windows 11 fixtures (2026-12-17)
+
+Set A and `win11-dirty` built by `ntfs-fixtures.ps1`: chkdsk calls all eight clean,
+and so does our fsck, apart from the expected `VolumeDirty` warning. chkdsk read-only
+does not count the dirty bit as a problem. That settles both items left open above:
+Windows 11's clean log 2.0 reads as clean, and `$MFT`'s attribute list is followed
+(`win11-mftfrag`: 41,164 files).
+
+`win11-mftfrag` also caught a false positive: Windows put `$MFT`'s extension records
+at 15 and 16 (reusing a reserved record), and their base reference names record 0. The
+cross-check masked the sequence off and took that for "no base", so `$MFT`'s attribute
+list looked dangling. Fixed in 0.2.5. The unclean fixtures are still to be built.
 
 Out of scope: `$LogFile` replay, rebuilding lost MFT records, bad-cluster scans
 (`chkdsk /r`).

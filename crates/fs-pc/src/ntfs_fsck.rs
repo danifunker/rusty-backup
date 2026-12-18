@@ -399,7 +399,8 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
             log.add(f.code, rec_num, f.detail);
         }
         let base = u64::from_le_bytes(record[0x20..0x28].try_into().unwrap());
-        if base & 0xFFFF_FFFF_FFFF != 0 {
+        // Record 0 is a valid base ($MFT's own extensions), so test the whole reference.
+        if base != 0 {
             extensions.push((rec_num, base & 0xFFFF_FFFF_FFFF, (base >> 48) as u16));
         }
         if untraceable {
@@ -1296,6 +1297,13 @@ mod tests {
             r[0x20..0x28].copy_from_slice(&(a | 0x7777u64 << 48).to_le_bytes())
         });
         assert!(issue(&run_fsck(&mut img).errors, "ExtensionRecordOrphan").is_some());
+        // An extension of $MFT names record 0; Windows writes them once $MFT fragments.
+        edit_record(&mut img, b, |r| {
+            r[0x20..0x28].copy_from_slice(&(1u64 << 48).to_le_bytes())
+        });
+        let r = run_fsck(&mut img);
+        let x = issue(&r.errors, "ExtensionRecordUnlisted").expect("an extension of record 0");
+        assert!(x.message.contains("base record 0"), "{}", x.message);
     }
 
     #[test]

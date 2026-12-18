@@ -6,7 +6,7 @@
 #   pwsh -File scripts/ntfs-fixtures.ps1 [-OutDir <dir>] [-Only win11-basic,win11-dirty] [-Compress]
 # -Only rebuilds the named fixtures and keeps the other rows in verdicts.tsv.
 #
-# Each fixture is a fixed VHD made by diskpart (MBR, one NTFS partition at 1 MiB),
+# Each fixture is a fixed VHD made by diskpart (MBR, one NTFS partition; diskpart puts it at 64 KiB),
 # filled through a folder mount (no drive letter), detached, and saved as a raw
 # whole-disk image `<id>.img` (open it as `<id>.img@1`). The "unclean" states are
 # instead a raw read of the attached disk while it is mounted and a write is open, so
@@ -238,29 +238,41 @@ function Save-Snapshot([string] $vhd, [string] $mnt, [string] $img) {
     } finally { $open.Dispose() }
 }
 
+# A stopped run can leave its VHD attached and files in the mount folder; diskpart then refuses the mount.
+function Clear-Leftovers([string] $vhd, [string] $mnt) {
+    Get-Partition | Where-Object { $_.AccessPaths -contains "$mnt\" } |
+        ForEach-Object { $_ | Remove-PartitionAccessPath -AccessPath "$mnt\" }
+    if (Test-Path $vhd) {
+        if ((Get-DiskImage -ImagePath $vhd).Attached) { Dismount-DiskImage -ImagePath $vhd | Out-Null }
+        Remove-Item -LiteralPath $vhd -Force
+    }
+    if (Test-Path $mnt) { Remove-Item -LiteralPath $mnt -Recurse -Force }
+}
+
 function New-Fixture($fx) {
     $fid = "fs.ntfs.$($fx.Id).hd"
     $vhd = Join-Path $Work "$($fx.Id).vhd"
     $mnt = Join-Path $Work "mnt-$($fx.Id)"
     $img = Join-Path $OutDir "$fid.img"
     Write-Host "== $fid"
-    foreach ($p in $vhd, $img) { if (Test-Path $p) { Remove-Item -LiteralPath $p -Force } }
+    Clear-Leftovers $vhd $mnt
+    if (Test-Path $img) { Remove-Item -LiteralPath $img -Force }
     New-Dir $mnt
 
-    Invoke-Diskpart @(
-        "create vdisk file=`"$vhd`" maximum=$($fx.Mb) type=fixed",
-        "select vdisk file=`"$vhd`"",
-        'attach vdisk',
-        'convert mbr',
-        'create partition primary',
-        "format fs=ntfs quick unit=$($fx.Unit) label=RBNTFS",
-        "assign mount=`"$mnt`""
-    )
     try {
+        Invoke-Diskpart @(
+            "create vdisk file=`"$vhd`" maximum=$($fx.Mb) type=fixed",
+            "select vdisk file=`"$vhd`"",
+            'attach vdisk',
+            'convert mbr',
+            'create partition primary',
+            "format fs=ntfs quick unit=$($fx.Unit) label=RBNTFS",
+            "assign mount=`"$mnt`""
+        )
         & $fx.Fill $mnt
         if ($fx.Snapshot) { Save-Snapshot $vhd $mnt $img }
     } finally {
-        Dismount-DiskImage -ImagePath $vhd | Out-Null
+        if ((Test-Path $vhd) -and (Get-DiskImage -ImagePath $vhd).Attached) { Dismount-DiskImage -ImagePath $vhd | Out-Null }
     }
     if (-not $fx.Snapshot) {
         Move-Item -LiteralPath $vhd -Destination $img

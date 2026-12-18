@@ -10,6 +10,9 @@ All notable changes to this crate are documented here. This project follows
   does: 12-15 in use, unnamed and unlinked, and 16-23 free, with `$MFT:$BITMAP`
   marking exactly the records in use. It used to mark 12-23 in the bitmap and flag
   none in use.
+- NTFS fsck recognises extension records of `$MFT` itself: their base reference names
+  record 0 with a non-zero sequence, which the cross-check took for "no base" and so
+  reported `$MFT`'s attribute list as dangling on every volume whose `$MFT` fragments.
 - NTFS fsck checks records 12-23 like any other. A volume from an older formatter
   reports `MftBitmapLeaked` for them, and a repair clears the bits.
 

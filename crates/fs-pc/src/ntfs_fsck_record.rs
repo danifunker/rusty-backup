@@ -105,7 +105,8 @@ pub(crate) fn check_record(rec: &[u8], rec_num: u64, cluster_size: u64) -> Vec<F
     let attrs_off = u16_at(rec, 0x14) as usize;
     let in_use = u32_at(rec, 0x18) as usize;
     let allocated = u32_at(rec, 0x1C) as usize;
-    let base_ref = u64_at(rec, 0x20) & 0xFFFF_FFFF_FFFF;
+    // The whole reference: an extension of $MFT names record 0 with a non-zero sequence.
+    let base_ref = u64_at(rec, 0x20);
     let next_instance = u16_at(rec, 0x28);
 
     if allocated != size {
