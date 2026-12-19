@@ -3560,7 +3560,12 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             .filter(|r| !r.sparse && r.cluster_offset >= 0)
             .map(|r| (r.cluster_offset as u64, r.length))
             .collect();
-        all_runs.extend_from_slice(&new_runs);
+        for &(start, len) in &new_runs {
+            match all_runs.last_mut() {
+                Some(last) if last.0 + last.1 == start => last.1 += len,
+                _ => all_runs.push((start, len)),
+            }
+        }
         let new_alloc = old.allocated_size + clusters * self.cluster_size;
         let new_real = old.real_size + block_size as u64;
         let mut new_attr = build_named_nonresident_attr(
@@ -3576,14 +3581,15 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             let len = u32::from_le_bytes(record[attr_pos + 4..attr_pos + 8].try_into().unwrap());
             record_used_size(record) - len as usize + new_attr.len() + 16 <= record.len()
         };
-        if fits {
+        if fits || all_runs.len() == 1 {
             replace_attr_at(record, attr_pos, &new_attr)?;
         } else {
             // Too many pieces to list in the record: move the index to one place. The caller
             // writes the whole stream through the new runs.
             let whole = self.allocate_contiguous((new_alloc / self.cluster_size) as u32)?;
             self.index_allocations.push(whole);
-            self.index_released = all_runs;
+            // One insert can split twice, and so move twice.
+            self.index_released.extend(all_runs);
             let mut moved = build_named_nonresident_attr(
                 ATTR_INDEX_ALLOCATION,
                 "$I30",
@@ -6035,6 +6041,36 @@ mod tests {
         assert_eq!(fs.list_directory(&dir).unwrap().len(), 2500);
         let r = fs.fsck().unwrap().unwrap();
         assert!(r.errors.is_empty(), "{:?}", r.errors);
+
+        // One insert can move an index twice; every piece left behind is freed, not the last alone.
+        let mut record = fs.read_mft_record(dir.location).unwrap();
+        let mut stream = fs.read_i30_allocation(&record).unwrap();
+        let (mut held, mut moves) = (0, 0);
+        fs.index_allocations.clear();
+        for _ in 0..2 {
+            // Leave the record too full to list another piece.
+            let end = record_used_size(&record) - 8;
+            let filler = (record.len() - end - 8) & !7;
+            if filler >= 0x18 {
+                let pad = build_resident_attr(0x100, &vec![0u8; filler - 0x18]);
+                insert_attr_at(&mut record, end, &pad).unwrap();
+            }
+            // A cluster taken after the index keeps its next block from joining on.
+            fs.allocate_volume_clusters(1).unwrap();
+            let before = fs.index_released.len();
+            fs.append_index_block(&mut record, &mut stream, 4096)
+                .unwrap();
+            moves += (fs.index_released.len() > before) as u32;
+            held = stream.len() as u64 / 512;
+        }
+        assert_eq!(moves, 2);
+        let sum = |runs: &[(u64, u64)]| runs.iter().map(|r| r.1).sum::<u64>();
+        let was = held - 16;
+        assert_eq!(
+            sum(&fs.index_allocations) + was - sum(&fs.index_released),
+            held,
+            "all that is not in use is released"
+        );
     }
 
     /// NT 3.51 left `Mozilla Firefox` so: it listed as empty, and its files went missing.
