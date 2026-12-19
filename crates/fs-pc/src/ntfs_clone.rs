@@ -9,21 +9,15 @@
 //! stream (safe but unshrinkable). The clone packs by re-creating every file in
 //! a fresh, smaller volume so a fragmented source shrinks to ~its real data.
 //!
-//! Fidelity: NTFS reparse points / named streams / security descriptors beyond
-//! the default are not replayed (the `EditableFilesystem` write path doesn't
-//! create them); file modification dates use the write path's stamp. The blank
-//! target is built by [`crate::ntfs_format::create_blank_ntfs`] (4096-byte
-//! clusters), validated to mount under ntfs-3g.
+//! The copy is [`crate::ntfs::convert::copy_volume`], to the source's own version: names, hard
+//! links, dates, attributes, permissions, named streams and the boot code all come along, so a
+//! system volume still starts. Reparse data, object ids and quotas do not.
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::time::{Duration, Instant};
 
 use crate::ntfs::NtfsFilesystem;
 use crate::ntfs_format::{create_ntfs_version, NtfsFormatParams, NtfsGeometry, NtfsVersion};
-use disk_core::entry::FileEntry;
-use disk_core::filesystem::{
-    CreateDirectoryOptions, CreateFileOptions, EditableFilesystem, Filesystem, FilesystemError,
-};
+use disk_core::filesystem::{EditableFilesystem, Filesystem, FilesystemError};
 
 /// Per-clone result: counters + non-fatal warnings.
 #[derive(Debug, Default, Clone)]
@@ -32,35 +26,6 @@ pub struct NtfsCloneReport {
     pub dirs_copied: u64,
     pub bytes_copied: u64,
     pub warnings: Vec<String>,
-}
-
-struct CloneProgress<'a> {
-    log_cb: &'a mut dyn FnMut(&str),
-    last_emit: Instant,
-    interval: Duration,
-}
-
-impl<'a> CloneProgress<'a> {
-    fn new(log_cb: &'a mut dyn FnMut(&str)) -> Self {
-        Self {
-            log_cb,
-            last_emit: Instant::now() - Duration::from_secs(60),
-            interval: Duration::from_secs(2),
-        }
-    }
-    fn tick(&mut self, report: &NtfsCloneReport, force: bool) {
-        let now = Instant::now();
-        if !force && now.duration_since(self.last_emit) < self.interval {
-            return;
-        }
-        self.last_emit = now;
-        (self.log_cb)(&format!(
-            "NTFS clone progress: {} dirs / {} files / {} MiB",
-            report.dirs_copied,
-            report.files_copied,
-            report.bytes_copied / (1024 * 1024)
-        ));
-    }
 }
 
 /// Clone every reachable directory and file from `source` to `target`.
@@ -73,69 +38,18 @@ where
     RS: Read + Seek + Send,
     RT: Read + Write + Seek + Send,
 {
-    let mut report = NtfsCloneReport::default();
-    let mut progress = CloneProgress::new(log_cb);
-    let src_root = source.root()?;
-    let tgt_root = target.root()?;
-    walk(
-        source,
-        target,
-        &src_root,
-        &tgt_root,
-        &mut report,
-        &mut progress,
-    )?;
-    progress.tick(&report, true);
+    let done = crate::ntfs::convert::copy_volume(source, target, log_cb)?;
     EditableFilesystem::sync_metadata(target)?;
-    Ok(report)
+    Ok(NtfsCloneReport {
+        files_copied: done.files,
+        dirs_copied: done.folders,
+        bytes_copied: done.bytes,
+        warnings: done.notes,
+    })
 }
 
-fn walk<RS, RT>(
-    source: &mut NtfsFilesystem<RS>,
-    target: &mut NtfsFilesystem<RT>,
-    src_dir: &FileEntry,
-    tgt_dir: &FileEntry,
-    report: &mut NtfsCloneReport,
-    progress: &mut CloneProgress<'_>,
-) -> Result<(), FilesystemError>
-where
-    RS: Read + Seek + Send,
-    RT: Read + Write + Seek + Send,
-{
-    for k in source.list_directory(src_dir)? {
-        // Skip the NTFS system metafiles ($MFT, $Secure, ...) that live under
-        // the root — they're recreated by the formatter, not cloned.
-        if k.name.starts_with('$') && src_dir.path == "/" {
-            continue;
-        }
-        if k.is_directory() {
-            let new_dir =
-                target.create_directory(tgt_dir, &k.name, &CreateDirectoryOptions::default())?;
-            report.dirs_copied += 1;
-            progress.tick(report, false);
-            walk(source, target, &k, &new_dir, report, progress)?;
-        } else if k.is_file() {
-            // Piped through a bounded channel: a multi-GB pagefile or video must not land in RAM.
-            let size = k.size;
-            disk_core::stream_pipe::with_file_reader(source, &k, |r| {
-                target.create_file(tgt_dir, &k.name, r, size, &CreateFileOptions::default())
-            })?;
-            report.files_copied += 1;
-            report.bytes_copied += size;
-            progress.tick(report, false);
-        } else {
-            report.warnings.push(format!(
-                "Skipped entry {}: unsupported entry type {:?}",
-                k.path, k.entry_type
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Streaming wrapper: format a blank NTFS of `target_size` (same volume label,
-/// MFT sized from the source's capacity), clone `source` into it via a
-/// tempfile, then drain to `dst`.
+/// [`stream_rebuilt_ntfs`] in the source's own version: an NT 4.0 volume cloned to 3.1 no longer
+/// mounts on NT 4.0.
 pub fn stream_defragmented_ntfs<R, W>(
     source: &mut NtfsFilesystem<R>,
     target_size: u64,
@@ -147,6 +61,47 @@ where
     R: Read + Seek + Send,
     W: Write,
 {
+    let (major, minor) = source.ntfs_version();
+    let upcase = crate::ntfs_fsck_index::read_upcase(source).unwrap_or_default();
+    let version = NtfsVersion::like(major, minor, &upcase).unwrap_or_default();
+    stream_rebuilt_ntfs(source, version, target_size, dst, log_cb, progress_cb)
+}
+
+/// [`rebuild_ntfs`], drained to `dst`; nothing reaches `dst` unless the copy succeeded.
+pub fn stream_rebuilt_ntfs<R, W>(
+    source: &mut NtfsFilesystem<R>,
+    version: NtfsVersion,
+    target_size: u64,
+    dst: &mut W,
+    log_cb: &mut dyn FnMut(&str),
+    progress_cb: &mut dyn FnMut(u64),
+) -> Result<NtfsCloneReport, FilesystemError>
+where
+    R: Read + Seek + Send,
+    W: Write,
+{
+    let (mut tmp, report) = rebuild_ntfs(source, version, target_size, log_cb)?;
+    log_cb("NTFS clone: draining cloned image to output");
+    let mut buf = vec![0u8; 1024 * 1024];
+    let mut emitted: u64 = 0;
+    while emitted < target_size {
+        let want = ((target_size - emitted) as usize).min(buf.len());
+        tmp.read_exact(&mut buf[..want])?;
+        dst.write_all(&buf[..want])?;
+        emitted += want as u64;
+        progress_cb(emitted);
+    }
+    Ok(report)
+}
+
+/// Format a blank `version` volume of `target_size` (same label and geometry) in a tempfile and
+/// copy `source` into it. The file comes back rewound.
+pub fn rebuild_ntfs<R: Read + Seek + Send>(
+    source: &mut NtfsFilesystem<R>,
+    version: NtfsVersion,
+    target_size: u64,
+    log_cb: &mut dyn FnMut(&str),
+) -> Result<(std::fs::File, NtfsCloneReport), FilesystemError> {
     let mft_records = source.mft_record_capacity();
     let label = source.volume_label().map(|s| s.to_string());
     // Inherit the source volume's geometry so the repacked target keeps the
@@ -157,9 +112,6 @@ where
         source.bytes_per_sector() as u32,
     )?;
 
-    // Keep the source's version: an NT 4.0 volume cloned to 3.1 no longer mounts on NT 4.0.
-    let (major, minor) = source.ntfs_version();
-    let version = NtfsVersion::from_major_minor(major, minor).unwrap_or_default();
     log_cb(&format!(
         "NTFS clone: formatting blank {} MiB NTFS {} target volume (cluster {}, sector {})",
         target_size / (1024 * 1024),
@@ -188,25 +140,17 @@ where
     let mut target = NtfsFilesystem::open(tmp, 0)?;
     let report = clone_ntfs_volume(source, &mut target, log_cb)?;
 
-    log_cb("NTFS clone: draining cloned image to output");
     let mut tmp = target.into_reader();
     tmp.seek(SeekFrom::Start(0))?;
-    let mut buf = vec![0u8; 1024 * 1024];
-    let mut emitted: u64 = 0;
-    while emitted < target_size {
-        let want = ((target_size - emitted) as usize).min(buf.len());
-        tmp.read_exact(&mut buf[..want])?;
-        dst.write_all(&buf[..want])?;
-        emitted += want as u64;
-        progress_cb(emitted);
-    }
-    Ok(report)
+    Ok((tmp, report))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ntfs_format::{create_ntfs, ntfs_min_packed_size};
+    use disk_core::entry::FileEntry;
+    use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions};
     use std::io::Cursor;
 
     fn blank(size: u64, cluster: u32, sector: u32) -> Cursor<Vec<u8>> {

@@ -37,5 +37,13 @@ pub mod ntfs_format;
 #[cfg(feature = "ntfs")]
 pub mod ntfs_fsck;
 #[cfg(feature = "ntfs")]
+mod ntfs_fsck_index;
+#[cfg(feature = "ntfs")]
+mod ntfs_fsck_record;
+#[cfg(feature = "ntfs")]
+mod ntfs_fsck_system;
+#[cfg(feature = "ntfs")]
+mod ntfs_lznt1;
+#[cfg(feature = "ntfs")]
 mod ntfs_tables;
 pub mod patch;

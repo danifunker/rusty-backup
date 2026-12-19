@@ -41,7 +41,7 @@ use crate::remote::protocol::{
     PROTOCOL_VERSION, RB_HELLO_MAGIC,
 };
 use disk_core::entry::FileEntry;
-use disk_core::filesystem::{CreateFileOptions, Filesystem};
+use disk_core::filesystem::{CreateFileOptions, EditableFilesystem, Filesystem};
 
 /// A block-tier handle: a host image file (or raw device) kept open for ranged
 /// reads — and, when `writable`, in-place ranged writes (remote editing). The
@@ -170,6 +170,11 @@ enum StagedEdit {
         parent: String,
         name: String,
         source: Option<Box<FileEntry>>,
+    },
+    Delete {
+        parent: String,
+        name: String,
+        recursive: bool,
     },
 }
 
@@ -1025,7 +1030,9 @@ fn handle_conn(
                 let capabilities = CAP_FAMILY_F | crate::remote::protocol::CAP_FAMILY_O;
                 #[cfg(not(feature = "cd-audio"))]
                 let capabilities = CAP_FAMILY_F;
-                let capabilities = capabilities | crate::remote::protocol::CAP_METADATA;
+                let capabilities = capabilities
+                    | crate::remote::protocol::CAP_METADATA
+                    | crate::remote::protocol::CAP_DELETE;
                 let capabilities = match writable {
                     true => capabilities | crate::remote::protocol::CAP_RESIZE,
                     false => capabilities,
@@ -1234,6 +1241,26 @@ fn handle_conn(
                         parent,
                         name,
                         source,
+                    });
+                    write_control(&mut writer, &Response::Ok)?;
+                }
+                None => reply_err(&mut writer, format!("no such session {session}"))?,
+            },
+
+            Request::StageDelete {
+                session,
+                parent,
+                name,
+                recursive,
+            } => match sessions.get_mut(&session) {
+                Some(_) if matches!(name.as_str(), "" | "/" | "." | "..") => {
+                    reply_err(&mut writer, format!("cannot delete {name:?}"))?
+                }
+                Some(sess) => {
+                    sess.edits.push(StagedEdit::Delete {
+                        parent,
+                        name,
+                        recursive,
                     });
                     write_control(&mut writer, &Response::Ok)?;
                 }
@@ -2066,8 +2093,8 @@ fn open_session(
     })
 }
 
-/// Replay a session's staged edits onto its image (open editable once, mutate,
-/// sync, commit). Mirrors the local `put` / `mkdir` verbs.
+/// Replay a session's staged edits onto its image (open editable once, mutate, sync, commit).
+/// A failure keeps the edits before it: a raw image is written in place, so it cannot undo them.
 fn apply_session(sess: &Session) -> Result<u64> {
     let (file, ctx, commit) = crate::cli::resolve::resolve_partition_rw_forced(
         &sess.image_path,
@@ -2081,7 +2108,39 @@ fn apply_session(sess: &Session) -> Result<u64> {
 
     let mut count = 0u64;
     let mut new_folders: Vec<(FileEntry, PreservedDates)> = Vec::new();
-    for edit in &sess.edits {
+    let replayed = replay_edits(&mut *fs, &sess.edits, &mut count, &mut new_folders);
+    if count > 0 {
+        // Last, as each child written into a folder changes its dates.
+        for (folder, dates) in &new_folders {
+            copy_meta::stamp_mac_dates(&mut *fs, folder, Some(dates));
+        }
+    }
+    let sync = move || {
+        let synced = fs
+            .sync_metadata()
+            .map_err(|e| format!("sync_metadata: {e}"));
+        drop(fs);
+        synced
+    };
+    if let Err(e) = replayed {
+        let commit = || commit.commit();
+        return Err(crate::cli::verbs::keep_partial(
+            e, count, "edit(s)", sync, commit,
+        ));
+    }
+    sync().map_err(|e| anyhow!("{e}"))?;
+    commit.commit()?;
+    Ok(count)
+}
+
+/// Apply `edits` in order, counting those that changed the volume, until one fails.
+fn replay_edits(
+    fs: &mut dyn EditableFilesystem,
+    edits: &[StagedEdit],
+    count: &mut u64,
+    new_folders: &mut Vec<(FileEntry, PreservedDates)>,
+) -> Result<()> {
+    for edit in edits {
         match edit {
             StagedEdit::AddFile {
                 dest_parent,
@@ -2137,8 +2196,8 @@ fn apply_session(sess: &Session) -> Result<u64> {
                             .map_err(|e| anyhow!("write_resource_fork {name}: {e}"))?;
                     }
                 }
-                copy_meta::finish_file(&mut *fs, &created, &options, source, dates.as_ref());
-                count += 1;
+                copy_meta::finish_file(fs, &created, &options, source, dates.as_ref());
+                *count += 1;
             }
             StagedEdit::Mkdir {
                 parent,
@@ -2149,12 +2208,16 @@ fn apply_session(sess: &Session) -> Result<u64> {
                 if !parent_entry.is_directory() {
                     bail!("parent is not a directory: {parent}");
                 }
-                if fs
+                if let Some(existing) = fs
                     .list_directory(&parent_entry)
                     .map_err(|e| anyhow!("list_directory: {e}"))?
                     .iter()
-                    .any(|e| &e.name == name)
+                    .find(|e| &e.name == name)
                 {
+                    // A folder already there is what was asked for, as in a local apply.
+                    if existing.is_directory() {
+                        continue;
+                    }
                     bail!("{} already exists", disp(parent, name));
                 }
                 let source = source.as_deref();
@@ -2163,21 +2226,39 @@ fn apply_session(sess: &Session) -> Result<u64> {
                 let created = fs
                     .create_directory(&parent_entry, name, &options)
                     .map_err(|e| anyhow!("create_directory {name}: {e}"))?;
+                copy_meta::finish_folder(fs, &created, source);
                 new_folders.extend(dates.map(|d| (created, d)));
-                count += 1;
+                *count += 1;
+            }
+            StagedEdit::Delete {
+                parent,
+                name,
+                recursive,
+            } => {
+                let parent_entry = resolve_path(fs.as_filesystem_mut(), parent)?;
+                let found = disk_core::filesystem::lookup_child(
+                    fs.as_filesystem_mut(),
+                    &parent_entry,
+                    name,
+                )
+                .map_err(|e| anyhow!("list_directory: {e}"))?;
+                // Already gone: the outcome asked for, and what lets a stopped batch be retried.
+                let Some(entry) = found else {
+                    continue;
+                };
+                let deleted = if !entry.is_directory() {
+                    fs.delete_entry(&parent_entry, &entry)
+                } else if *recursive {
+                    fs.delete_recursive(&parent_entry, &entry)
+                } else {
+                    bail!("{} is a directory", disp(parent, name));
+                };
+                deleted.map_err(|e| anyhow!("delete {name}: {e}"))?;
+                *count += 1;
             }
         }
     }
-    // Last, as each child written into a folder changes its dates.
-    for (folder, dates) in &new_folders {
-        copy_meta::stamp_mac_dates(&mut *fs, folder, Some(dates));
-    }
-
-    fs.sync_metadata()
-        .map_err(|e| anyhow!("sync_metadata: {e}"))?;
-    drop(fs);
-    commit.commit()?;
-    Ok(count)
+    Ok(())
 }
 
 /// What [`stage_copy_local`] hands back: `(data blob, source entry, resource-fork blob)`. The fork

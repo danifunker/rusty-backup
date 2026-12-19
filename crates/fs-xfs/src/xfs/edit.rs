@@ -268,7 +268,6 @@ impl<R: Read + Write + Seek + Send> XfsFilesystem<R> {
     /// (`di_format = 2`), and the caller must have bounded the count to the
     /// inline literal area.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn init_file_inode(
         &mut self,
         sb: &super::sb::XfsSuperblock,

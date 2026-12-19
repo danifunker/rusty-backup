@@ -18,9 +18,17 @@ use disk_core::filesystem::{
 const NTFS_BLOCK_SIZE: usize = 512;
 
 // Well-known MFT record numbers
+#[path = "ntfs_convert.rs"]
+pub mod convert;
+
+const MFT_RECORD_LOGFILE: u64 = 2;
+const MFT_RECORD_BOOT: u64 = 7;
 const MFT_RECORD_VOLUME: u64 = 3;
 const MFT_RECORD_ROOT: u64 = 5;
 const MFT_RECORD_BITMAP: u64 = 6;
+const MFT_RECORD_UPCASE: u64 = 10;
+/// `$UpCase` maps all 65536 UTF-16 code units, two bytes each.
+const UPCASE_BYTES: usize = 131072;
 
 // Attribute type codes
 const ATTR_ATTRIBUTE_LIST: u32 = 0x20;
@@ -131,6 +139,8 @@ pub fn parse_vbr(vbr: &[u8; 512]) -> Result<NtfsVbr, FilesystemError> {
 #[derive(Debug, Clone)]
 pub struct MftAttribute {
     pub attr_type: u32,
+    /// The attribute's name: a stream's, or `$I30` on a directory's index. Usually empty.
+    pub name: String,
     pub resident: bool,
     /// For resident attributes, the raw value data.
     pub value: Vec<u8>,
@@ -144,7 +154,20 @@ pub struct MftAttribute {
     /// For non-resident: starting VCN.
     #[allow(dead_code)]
     pub starting_vcn: u64,
+    /// The attribute's id within its record, which an `$ATTRIBUTE_LIST` entry names.
+    pub instance: u16,
+    /// The attribute header's flags: compressed, encrypted, sparse.
+    pub flags: u16,
+    /// For non-resident: log2 of the clusters in a compression unit.
+    pub compression_unit: u8,
+    /// For non-resident: bytes written so far; the rest of the real size reads as zeros.
+    pub initialized_size: u64,
 }
+
+/// Attribute flags: the low byte is the compression method.
+const ATTR_FLAG_COMPRESSED: u16 = 0x00FF;
+const ATTR_FLAG_ENCRYPTED: u16 = 0x4000;
+const ATTR_FLAG_SPARSE: u16 = 0x8000;
 
 /// A single data run (cluster offset, length in clusters).
 #[derive(Debug, Clone)]
@@ -155,6 +178,31 @@ pub struct DataRun {
     pub length: u64,
     /// Hole (no offset field). LCN 0 alone cannot mean sparse: $Boot lives there.
     pub(crate) sparse: bool,
+}
+
+/// Windows 10's "compact" files and Server's deduplicated ones keep their data elsewhere, behind
+/// a reparse point; `$DATA` is a hole of the right size, and would read as zeros.
+fn refuse_outside_data(attrs: &[MftAttribute]) -> Result<(), FilesystemError> {
+    let tags = attrs.iter().filter(|a| a.attr_type == 0xC0);
+    let tag = tags.filter_map(|a| a.value.get(..4)).next();
+    let how = match tag.map(|t| u32::from_le_bytes(t.try_into().unwrap())) {
+        Some(0x8000_0017) => "compressed by Windows 10's compact.exe or CompactOS",
+        Some(0x8000_0013) => "deduplicated by Windows Server",
+        _ => return Ok(()),
+    };
+    Err(FilesystemError::Unsupported(format!(
+        "the file is {how}, which only Windows can read"
+    )))
+}
+
+fn write_zeros(writer: &mut dyn std::io::Write, mut n: u64) -> std::io::Result<()> {
+    let zeros = [0u8; 4096];
+    while n > 0 {
+        let step = n.min(zeros.len() as u64) as usize;
+        writer.write_all(&zeros[..step])?;
+        n -= step as u64;
+    }
+    Ok(())
 }
 
 /// MFT record size from the boot sector's clusters-per-record byte: a negative
@@ -277,6 +325,13 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
         }
 
         let non_resident = record[pos + 8];
+        let flags = u16::from_le_bytes([record[pos + 0x0C], record[pos + 0x0D]]);
+        let instance = u16::from_le_bytes([record[pos + 0x0E], record[pos + 0x0F]]);
+        let name_at = pos + u16::from_le_bytes([record[pos + 0x0A], record[pos + 0x0B]]) as usize;
+        let name = record
+            .get(name_at..name_at + 2 * record[pos + 9] as usize)
+            .map(|b| String::from_utf16_lossy(&utf16_units(b)))
+            .unwrap_or_default();
 
         if non_resident == 0 {
             // Resident attribute
@@ -297,12 +352,17 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
 
             attrs.push(MftAttribute {
                 attr_type,
+                name: name.clone(),
                 resident: true,
                 value,
                 data_runs: Vec::new(),
                 real_size: value_length as u64,
                 allocated_size: value_length as u64,
                 starting_vcn: 0,
+                instance,
+                flags,
+                compression_unit: 0,
+                initialized_size: value_length as u64,
             });
         } else {
             // Non-resident attribute
@@ -351,6 +411,11 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
                 0
             };
 
+            let initialized_size = match record.get(pos + 0x38..pos + 0x40) {
+                Some(b) => u64::from_le_bytes(b.try_into().unwrap()),
+                None => real_size,
+            };
+
             let run_offset = if pos + 0x22 <= record.len() {
                 u16::from_le_bytes([record[pos + 0x20], record[pos + 0x21]]) as usize
             } else {
@@ -365,12 +430,17 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
 
             attrs.push(MftAttribute {
                 attr_type,
+                name: name.clone(),
                 resident: true, // will be set to false below
                 value: Vec::new(),
                 data_runs,
                 real_size,
                 allocated_size,
                 starting_vcn,
+                instance,
+                flags,
+                compression_unit: record.get(pos + 0x22).copied().unwrap_or(0),
+                initialized_size,
             });
             // Fix the resident flag
             if let Some(last) = attrs.last_mut() {
@@ -449,6 +519,37 @@ pub struct NtfsFilesystem<R> {
     /// runs so a fragmented MFT is read correctly instead of assuming the
     /// whole table is one contiguous run starting at `mft_cluster`.
     mft_data_runs: Vec<DataRun>,
+    /// `$MFT` has an `$ATTRIBUTE_LIST` whose later `$DATA` fragments could not be gathered.
+    mft_runs_partial: bool,
+    /// Clusters handed out since the current index insert began, to take back if it fails.
+    index_allocations: Vec<(u64, u64)>,
+    /// Clusters an index moved out of, freed once the insert that moved it succeeds.
+    index_released: Vec<(u64, u64)>,
+    /// `$UpCase`, read before the first index edit; `$I30` entries collate through it.
+    upcase: Option<Vec<u16>>,
+    /// Bytes of `$Bitmap` and of `$MFT:$BITMAP` known to be full: where a search for room starts.
+    full_below: [usize; 2],
+}
+
+/// Which allocation bitmap `full_below` is about.
+const VOLUME: usize = 0;
+const MFT: usize = 1;
+
+/// A large directory's index blocks, read as they are needed and written back if changed: a
+/// folder of 30,000 names has megabytes of them, and an insert touches two or three.
+struct IndexBlocks {
+    runs: Vec<DataRun>,
+    block_size: u32,
+    count: u64,
+    changed: std::collections::BTreeMap<u64, Vec<u8>>,
+}
+
+impl IndexBlocks {
+    /// Keep `block` as block `i`, its fixups applied, to be written.
+    fn put(&mut self, i: u64, block: &mut [u8]) {
+        prepare_fixup(block);
+        self.changed.insert(i, block.to_vec());
+    }
 }
 
 impl<R: Read + Seek> NtfsFilesystem<R> {
@@ -479,6 +580,11 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             used_bytes: 0,
             mft_cache: HashMap::new(),
             mft_data_runs: Vec::new(),
+            mft_runs_partial: false,
+            index_allocations: Vec::new(),
+            index_released: Vec::new(),
+            upcase: None,
+            full_below: [0; 2],
         };
 
         // Load the $MFT's own data runs (record 0) so reads of high record
@@ -486,6 +592,7 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         // the first fragment at `mft_cluster`, so this initial read uses the
         // contiguous fallback (mft_data_runs is still empty here).
         fs.mft_data_runs = fs.read_mft_self_data_runs().unwrap_or_default();
+        fs.load_mft_attrlist_runs();
 
         // Read NTFS version from $Volume (MFT record #3)
         fs.ntfs_version = fs.read_ntfs_version().unwrap_or((0, 0));
@@ -505,7 +612,7 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
 
     /// Consume the filesystem and return the underlying reader/writer. Used by
     /// the defragmenting clone to drain the freshly repacked tempfile.
-    pub(crate) fn into_reader(self) -> R {
+    pub fn into_reader(self) -> R {
         self.reader
     }
 
@@ -533,6 +640,15 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             return 64;
         }
         (clusters * self.cluster_size / self.mft_record_size as u64).max(64)
+    }
+
+    /// Records `$MFT`'s run list maps, with no floor: a torn volume's `$MFT` may map only 16.
+    pub(crate) fn fsck_mft_records(&self) -> u64 {
+        if self.mft_data_runs.is_empty() || self.mft_record_size == 0 {
+            return self.mft_record_capacity();
+        }
+        let clusters: u64 = self.mft_data_runs.iter().map(|r| r.length).sum();
+        clusters * self.cluster_size / self.mft_record_size as u64
     }
 
     /// Bytes per sector of the source volume. Used by the defragmenting clone
@@ -590,6 +706,29 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         self.mft_cache.insert(record_number, record.clone());
 
         Ok(record)
+    }
+
+    /// A heavily fragmented `$MFT` spills its run list into extension records through an
+    /// `$ATTRIBUTE_LIST`; those records sit in the first fragment, so the first runs reach them.
+    fn load_mft_attrlist_runs(&mut self) {
+        let has_list = self
+            .read_mft_record(0)
+            .map(|r| {
+                parse_mft_attributes(&r, self.mft_record_size)
+                    .iter()
+                    .any(|a| a.attr_type == ATTR_ATTRIBUTE_LIST)
+            })
+            .unwrap_or(false);
+        if !has_list {
+            return;
+        }
+        match self.collect_attrlist_data(0) {
+            Ok(Some(data)) => {
+                self.mft_cache.clear();
+                self.mft_data_runs = data.data_runs;
+            }
+            _ => self.mft_runs_partial = true,
+        }
     }
 
     /// Parse the $MFT's own non-resident $DATA runs from record 0 so that
@@ -670,89 +809,123 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         None
     }
 
-    /// Collect the complete unnamed `$DATA` for a file whose base record uses an
-    /// `$ATTRIBUTE_LIST` to spill attributes into extension records (the case
-    /// for heavily-fragmented files like large registry hives, whose runlist no
-    /// longer fits in one MFT record).
-    ///
-    /// Returns `Ok(None)` when the base record has no `$ATTRIBUTE_LIST` — the
-    /// caller then uses the base record's own `$DATA` as before. Otherwise walks
-    /// the attribute list, gathers every unnamed `$DATA` fragment (matched by its
-    /// `(holding-record, starting-VCN)`), reads each holding record, and
-    /// concatenates the fragments' data runs in VCN order. The runs each carry
-    /// absolute LCNs, so concatenation reconstructs the whole file. `real_size`
-    /// comes from the `starting_vcn == 0` fragment (the only one that records it).
+    /// The base record's `$ATTRIBUTE_LIST`, or `None` when the record holds everything.
+    fn attribute_list(&mut self, base: &[u8]) -> Result<Option<Vec<u8>>, FilesystemError> {
+        let attrs = parse_mft_attributes(base, self.mft_record_size);
+        match attrs.iter().find(|a| a.attr_type == ATTR_ATTRIBUTE_LIST) {
+            Some(a) => self.read_attribute_data(a, None).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The records an `$ATTRIBUTE_LIST` spreads `record_number` over, besides itself.
+    /// `None` when it has no list.
+    fn extension_records(
+        &mut self,
+        record_number: u64,
+    ) -> Result<Option<Vec<u64>>, FilesystemError> {
+        let base = self.read_mft_record(record_number)?;
+        let Some(list) = self.attribute_list(&base)? else {
+            return Ok(None);
+        };
+        let mut held: Vec<u64> = Vec::new();
+        let mut p = 0usize;
+        while let Some(e) = list.get(p..p + 0x1A) {
+            let len = u16::from_le_bytes([e[4], e[5]]) as usize;
+            if len < 0x1A {
+                break;
+            }
+            held.push(u64::from_le_bytes(e[16..24].try_into().unwrap()) & 0xFFFF_FFFF_FFFF);
+            p += len;
+        }
+        held.retain(|&n| n != record_number);
+        held.sort_unstable();
+        held.dedup();
+        Ok(Some(held))
+    }
+
+    /// The attribute `attr_type` / `name` of a file whose `$ATTRIBUTE_LIST` spreads it over
+    /// several records: its first fragment, which carries the sizes, with every fragment's runs
+    /// in VCN order. `None` without a list, or when the list has no such attribute.
+    fn collect_listed_attribute(
+        &mut self,
+        record_number: u64,
+        attr_type: u32,
+        name: &str,
+    ) -> Result<Option<MftAttribute>, FilesystemError> {
+        let base = self.read_mft_record(record_number)?;
+        let Some(list) = self.attribute_list(&base)? else {
+            return Ok(None);
+        };
+        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+
+        // Entry: type(4) len(2) name_len(1) name_off(1) start_vcn(8) holder(8) id(2) [name].
+        let mut frags: Vec<(u64, u64, u16)> = Vec::new();
+        let mut p = 0usize;
+        while let Some(e) = list.get(p..p + 0x1A) {
+            let len = u16::from_le_bytes([e[4], e[5]]) as usize;
+            if len < 0x1A || p + len > list.len() {
+                break;
+            }
+            let at = p + e[7] as usize;
+            let same_name = e[6] as usize * 2 == name.len()
+                && (name.is_empty() || list.get(at..at + name.len()) == Some(&name[..]));
+            if u32::from_le_bytes(e[..4].try_into().unwrap()) == attr_type && same_name {
+                let vcn = u64::from_le_bytes(e[8..16].try_into().unwrap());
+                let holder = u64::from_le_bytes(e[16..24].try_into().unwrap());
+                let id = u16::from_le_bytes([e[24], e[25]]);
+                frags.push((vcn, holder & 0xFFFF_FFFF_FFFF, id));
+            }
+            p += len;
+        }
+        frags.sort_unstable();
+        frags.dedup();
+
+        let mut whole: Option<MftAttribute> = None;
+        for (vcn, holder, id) in frags {
+            let rec = if holder == record_number {
+                base.clone()
+            } else {
+                self.read_mft_record(holder)?
+            };
+            let found = parse_mft_attributes(&rec, self.mft_record_size)
+                .into_iter()
+                .find(|a| a.attr_type == attr_type && a.instance == id && a.starting_vcn == vcn)
+                .ok_or_else(|| {
+                    FilesystemError::Parse(format!(
+                        "MFT record {holder} lacks an attribute record {record_number} lists there"
+                    ))
+                })?;
+            match &mut whole {
+                Some(w) => w.data_runs.extend(found.data_runs),
+                None => whole = Some(found),
+            }
+        }
+        Ok(whole)
+    }
+
+    /// The unnamed `$DATA` of a file with an `$ATTRIBUTE_LIST`.
     fn collect_attrlist_data(
         &mut self,
         record_number: u64,
-    ) -> Result<Option<(Vec<DataRun>, u64)>, FilesystemError> {
+    ) -> Result<Option<MftAttribute>, FilesystemError> {
+        self.collect_listed_attribute(record_number, ATTR_DATA, "")
+    }
+
+    /// A directory's `$I30` attributes, from whichever records hold them.
+    fn directory_attributes(
+        &mut self,
+        record_number: u64,
+    ) -> Result<Vec<MftAttribute>, FilesystemError> {
         let base = self.read_mft_record(record_number)?;
-        let base_attrs = parse_mft_attributes(&base, self.mft_record_size);
-
-        let mut attrlist: Option<Vec<u8>> = None;
-        for a in &base_attrs {
-            if a.attr_type == ATTR_ATTRIBUTE_LIST {
-                attrlist = Some(if a.resident {
-                    a.value.clone()
-                } else {
-                    self.read_attribute_data(a, None)?
-                });
-                break;
-            }
+        if self.attribute_list(&base)?.is_none() {
+            return Ok(parse_mft_attributes(&base, self.mft_record_size));
         }
-        let Some(al) = attrlist else {
-            return Ok(None);
-        };
-
-        // Walk attribute-list entries; collect unnamed $DATA fragments as
-        // (holding mft record, starting VCN). Entry layout: type(4) len(2)
-        // name_len(1) name_off(1) start_vcn(8) base_ref(8) attr_id(2) [name].
-        let mut frags: Vec<(u64, u64)> = Vec::new();
-        let mut p = 0usize;
-        while p + 0x1A <= al.len() {
-            let atype = u32::from_le_bytes([al[p], al[p + 1], al[p + 2], al[p + 3]]);
-            let elen = u16::from_le_bytes([al[p + 4], al[p + 5]]) as usize;
-            if elen < 0x1A || p + elen > al.len() {
-                break;
-            }
-            let name_len = al[p + 6];
-            if atype == ATTR_DATA && name_len == 0 {
-                let svcn = u64::from_le_bytes(al[p + 8..p + 16].try_into().unwrap());
-                let mref = u64::from_le_bytes(al[p + 0x10..p + 0x18].try_into().unwrap())
-                    & 0xFFFF_FFFF_FFFF;
-                frags.push((mref, svcn));
-            }
-            p += elen;
+        let mut attrs = Vec::new();
+        for kind in [ATTR_INDEX_ROOT, ATTR_INDEX_ALLOCATION, ATTR_BITMAP] {
+            attrs.extend(self.collect_listed_attribute(record_number, kind, "$I30")?);
         }
-        if frags.is_empty() {
-            return Ok(None);
-        }
-        frags.sort_by_key(|&(_, svcn)| svcn);
-        frags.dedup();
-
-        let mut runs: Vec<DataRun> = Vec::new();
-        let mut real_size = 0u64;
-        for (mref, svcn) in &frags {
-            let rec = if *mref == record_number {
-                base.clone()
-            } else {
-                self.read_mft_record(*mref)?
-            };
-            let attrs = parse_mft_attributes(&rec, self.mft_record_size);
-            for a in &attrs {
-                if a.attr_type == ATTR_DATA && !a.resident && a.starting_vcn == *svcn {
-                    if *svcn == 0 {
-                        real_size = a.real_size;
-                    }
-                    runs.extend(a.data_runs.iter().cloned());
-                    break;
-                }
-            }
-        }
-        if runs.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some((runs, real_size)))
+        Ok(attrs)
     }
 
     /// Read attribute data (handles both resident and non-resident).
@@ -761,65 +934,136 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         attr: &MftAttribute,
         max_bytes: Option<u64>,
     ) -> Result<Vec<u8>, FilesystemError> {
-        if attr.resident {
-            let limit = max_bytes.map(|m| m as usize).unwrap_or(attr.value.len());
-            Ok(attr.value[..limit.min(attr.value.len())].to_vec())
-        } else {
-            self.read_data_runs(&attr.data_runs, attr.real_size, max_bytes)
-        }
+        let mut data = Vec::new();
+        self.write_attribute_data_to(attr, &mut data, max_bytes.unwrap_or(u64::MAX))?;
+        Ok(data)
     }
 
-    /// Stream attribute data to a writer up to `max_bytes`. Avoids the full
-    /// allocation in `read_attribute_data`; used by `write_file_to`.
+    /// Stream attribute data to a writer up to `max_bytes`: decompressed, holes and anything
+    /// past the initialized size as zeros. Encrypted data is refused, not passed off as the file.
     fn write_attribute_data_to(
         &mut self,
         attr: &MftAttribute,
         writer: &mut dyn std::io::Write,
         max_bytes: u64,
     ) -> Result<u64, FilesystemError> {
+        if attr.flags & ATTR_FLAG_ENCRYPTED != 0 {
+            return Err(FilesystemError::Unsupported(
+                "the file is encrypted (EFS); its key is in the user's Windows profile".into(),
+            ));
+        }
         if attr.resident {
             let n = (attr.value.len() as u64).min(max_bytes) as usize;
             writer.write_all(&attr.value[..n])?;
-            Ok(n as u64)
-        } else {
-            self.write_data_runs_to(&attr.data_runs, attr.real_size, writer, max_bytes)
+            return Ok(n as u64);
         }
+        // A damaged size must not outrun the clusters listed.
+        let clusters = attr.data_runs.iter().map(|r| r.length);
+        let mapped = clusters
+            .fold(0u64, |a, n| a.saturating_add(n))
+            .saturating_mul(self.cluster_size);
+        let limit = max_bytes.min(attr.real_size).min(mapped);
+        let stored = limit.min(attr.initialized_size);
+        let compressed = attr.flags & ATTR_FLAG_COMPRESSED != 0 && attr.compression_unit != 0;
+        let written = if compressed {
+            self.write_compressed_runs_to(attr, writer, stored)?
+        } else {
+            self.write_data_runs_to(&attr.data_runs, writer, stored)?
+        };
+        // Only data the runs reached is followed by zeros: a short run list stays short.
+        if written == stored {
+            write_zeros(writer, limit - stored)?;
+            return Ok(limit);
+        }
+        Ok(written)
     }
 
-    /// Stream non-resident data runs to a writer.
+    /// Stream `limit` bytes of a compressed attribute, one compression unit in memory at a time.
+    fn write_compressed_runs_to(
+        &mut self,
+        attr: &MftAttribute,
+        writer: &mut dyn std::io::Write,
+        limit: u64,
+    ) -> Result<u64, FilesystemError> {
+        const MAX_UNIT: u64 = 16 * 1024 * 1024;
+        let unit_bytes = 1u64
+            .checked_shl(attr.compression_unit as u32)
+            .and_then(|n| n.checked_mul(self.cluster_size))
+            .filter(|&n| n <= MAX_UNIT)
+            .ok_or_else(|| {
+                FilesystemError::Parse(format!(
+                    "compression unit 2^{} clusters is not valid",
+                    attr.compression_unit
+                ))
+            })?;
+        let unit_clusters = unit_bytes / self.cluster_size;
+        let mut plain = vec![0u8; unit_bytes as usize];
+        let mut packed: Vec<u8> = Vec::new();
+        let mut runs = attr.data_runs.iter().map(|r| (r, r.length));
+        let mut run = runs.next();
+        let mut written = 0u64;
+
+        while written < limit {
+            packed.clear();
+            let mut hole = false;
+            let mut left = unit_clusters;
+            while left > 0 {
+                let Some((r, rest)) = run else { break };
+                let n = rest.min(left);
+                if r.sparse {
+                    hole = true;
+                } else if n > 0 {
+                    let at = r.cluster_offset as u64 + (r.length - rest);
+                    let off = self.cluster_offset(at);
+                    self.reader.seek(SeekFrom::Start(off))?;
+                    let start = packed.len();
+                    packed.resize(start + (n * self.cluster_size) as usize, 0);
+                    self.reader.read_exact(&mut packed[start..])?;
+                }
+                left -= n;
+                run = if rest > n {
+                    Some((r, rest - n))
+                } else {
+                    runs.next()
+                };
+            }
+            if left == unit_clusters {
+                break;
+            }
+            // Only a unit with a hole is compressed; a full one is stored as it is.
+            if hole && !packed.is_empty() {
+                crate::ntfs_lznt1::decompress(&packed, &mut plain)?;
+            } else {
+                plain[..packed.len()].copy_from_slice(&packed);
+                plain[packed.len()..].fill(0);
+            }
+            let n = unit_bytes.min(limit - written);
+            writer.write_all(&plain[..n as usize])?;
+            written += n;
+        }
+        Ok(written)
+    }
+
+    /// Stream `limit` bytes of plain (uncompressed) data runs to a writer.
     fn write_data_runs_to(
         &mut self,
         runs: &[DataRun],
-        real_size: u64,
         writer: &mut dyn std::io::Write,
-        max_bytes: u64,
+        limit: u64,
     ) -> Result<u64, FilesystemError> {
-        let limit = max_bytes.min(real_size);
         let mut written: u64 = 0;
-        let zeros = vec![0u8; 64 * 1024];
+        let mut buf = vec![0u8; limit.min(64 * 1024) as usize];
 
         for run in runs {
             if written >= limit {
                 break;
             }
-            let run_bytes = run.length * self.cluster_size;
-            let remaining = limit - written;
-            let to_write = run_bytes.min(remaining);
-
+            let to_write = (run.length.saturating_mul(self.cluster_size)).min(limit - written);
             if run.sparse {
-                // Sparse run — emit zeros in chunks.
-                let mut left = to_write;
-                while left > 0 {
-                    let n = (zeros.len() as u64).min(left) as usize;
-                    writer.write_all(&zeros[..n])?;
-                    left -= n as u64;
-                }
+                write_zeros(writer, to_write)?;
             } else {
                 let offset = self.cluster_offset(run.cluster_offset as u64);
                 self.reader.seek(SeekFrom::Start(offset))?;
-                // Stream this run in 64 KiB chunks to avoid a per-run allocation
-                // for very large runs.
-                let mut buf = vec![0u8; 64 * 1024];
                 let mut left = to_write;
                 while left > 0 {
                     let n = (buf.len() as u64).min(left) as usize;
@@ -833,40 +1077,29 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         Ok(written)
     }
 
-    /// Read data from data runs (non-resident attribute data).
-    fn read_data_runs(
-        &mut self,
-        runs: &[DataRun],
-        real_size: u64,
-        max_bytes: Option<u64>,
-    ) -> Result<Vec<u8>, FilesystemError> {
-        let limit = max_bytes.unwrap_or(real_size).min(real_size);
-        let mut data = Vec::with_capacity(limit as usize);
-
-        for run in runs {
-            if data.len() as u64 >= limit {
-                break;
+    /// What compressed and sparse files gain when a copy writes them out in full.
+    fn bytes_saved_by_holes(&mut self) -> Result<u64, FilesystemError> {
+        let mut saved = 0u64;
+        for n in 24..self.fsck_mft_records() {
+            let Ok(mut record) = self.fsck_read_raw_record(n) else {
+                continue;
+            };
+            if &record[..4] != b"FILE" || apply_fixup(&mut record).is_err() {
+                continue;
             }
-
-            let run_bytes = run.length * self.cluster_size;
-            let remaining = limit - data.len() as u64;
-            let to_read = run_bytes.min(remaining);
-
-            if run.sparse {
-                // Sparse run - fill with zeros
-                data.resize(data.len() + to_read as usize, 0);
-            } else {
-                let offset = self.cluster_offset(run.cluster_offset as u64);
-                self.reader.seek(SeekFrom::Start(offset))?;
-
-                let mut buf = vec![0u8; to_read as usize];
-                self.reader.read_exact(&mut buf)?;
-                data.extend_from_slice(&buf);
+            if u16::from_le_bytes([record[0x16], record[0x17]]) & MFT_RECORD_IN_USE == 0 {
+                continue;
+            }
+            for a in parse_mft_attributes(&record, self.mft_record_size) {
+                let holes = a.flags & (ATTR_FLAG_COMPRESSED | ATTR_FLAG_SPARSE) != 0;
+                if a.attr_type != ATTR_DATA || a.resident || !holes {
+                    continue;
+                }
+                let hole = a.data_runs.iter().filter(|r| r.sparse).map(|r| r.length);
+                saved = saved.saturating_add(hole.sum::<u64>().saturating_mul(self.cluster_size));
             }
         }
-
-        data.truncate(limit as usize);
-        Ok(data)
+        Ok(saved)
     }
 
     /// Populate `used_bytes` from $Bitmap if not already computed.
@@ -931,8 +1164,23 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         record_number: u64,
         parent_path: &str,
     ) -> Result<Vec<FileEntry>, FilesystemError> {
-        let record = self.read_mft_record(record_number)?;
-        let attrs = parse_mft_attributes(&record, self.mft_record_size);
+        let mut entries = self.index_listing(record_number, parent_path)?;
+        self.take_sizes_from_records(&mut entries);
+        Ok(entries)
+    }
+
+    /// A directory's entries as its index gives them; the sizes can be stale.
+    fn index_listing(
+        &mut self,
+        record_number: u64,
+        parent_path: &str,
+    ) -> Result<Vec<FileEntry>, FilesystemError> {
+        let attrs = self.directory_attributes(record_number)?;
+        if !attrs.iter().any(|a| a.attr_type == ATTR_INDEX_ROOT) {
+            return Err(FilesystemError::Parse(format!(
+                "directory {parent_path} (MFT record {record_number}) has no index"
+            )));
+        }
 
         let mut entries = Vec::new();
 
@@ -974,6 +1222,31 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         }
 
         Ok(entries)
+    }
+
+    /// Windows updates the size in a directory entry lazily, and for one hard link only, so a
+    /// file's size comes from its `$DATA`. An unreadable record keeps the directory's figure.
+    fn take_sizes_from_records(&mut self, entries: &mut [FileEntry]) {
+        let mut files: Vec<&mut FileEntry> = entries.iter_mut().filter(|e| e.is_file()).collect();
+        // In record order, so a slow disk reads the MFT forwards.
+        files.sort_by_key(|e| e.location);
+        for e in files {
+            if let Ok(Some(size)) = self.data_size(e.location) {
+                e.size = size;
+            }
+        }
+    }
+
+    /// The real size of a file's unnamed `$DATA`; `None` when it has none.
+    fn data_size(&mut self, record_number: u64) -> Result<Option<u64>, FilesystemError> {
+        if let Some(data) = self.collect_attrlist_data(record_number)? {
+            return Ok(Some(data.real_size));
+        }
+        let record = self.read_mft_record(record_number)?;
+        Ok(parse_mft_attributes(&record, self.mft_record_size)
+            .iter()
+            .find(|a| a.attr_type == ATTR_DATA && a.name.is_empty())
+            .map(|a| a.real_size))
     }
 
     /// Parse index entries from $INDEX_ROOT attribute value.
@@ -1259,7 +1532,6 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             partition_offset: self.partition_offset,
             bytes_per_sector: self.bytes_per_sector,
             cluster_size: self.cluster_size,
-            total_sectors: self.total_sectors,
             total_clusters: (self.total_sectors * self.bytes_per_sector) / self.cluster_size,
             mft_cluster: self.mft_cluster,
             mft_record_size: self.mft_record_size,
@@ -1306,13 +1578,95 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         out
     }
 
-    /// True when the record has a non-null `$ATTRIBUTE_LIST` (0x20) attribute.
-    /// v1 fsck surfaces these as "not fully traced" rather than following the
-    /// list into extension records.
-    pub(crate) fn fsck_record_has_attribute_list(&self, record: &[u8]) -> bool {
-        parse_mft_attributes(record, self.mft_record_size)
+    /// Read the MFT bitmap ($MFT record 0's $BITMAP attribute).
+    pub(crate) fn read_mft_bitmap(&mut self) -> Result<Vec<u8>, FilesystemError> {
+        let record = self.read_mft_record(0)?;
+        let attrs = parse_mft_attributes(&record, self.mft_record_size);
+        for attr in &attrs {
+            if attr.attr_type == ATTR_BITMAP {
+                return self.read_attribute_data(attr, None);
+            }
+        }
+        Err(FilesystemError::Parse(
+            "$MFT $BITMAP attribute not found".into(),
+        ))
+    }
+
+    /// Records `$MFT`'s `$DATA` holds: its real size, which can end before its clusters do.
+    pub(crate) fn mft_record_count(&mut self) -> Result<u64, FilesystemError> {
+        let record = self.read_mft_record(0)?;
+        parse_mft_attributes(&record, self.mft_record_size)
             .iter()
-            .any(|a| a.attr_type == ATTR_ATTRIBUTE_LIST)
+            .find(|a| a.attr_type == ATTR_DATA && !a.resident)
+            .map(|a| a.real_size / self.mft_record_size as u64)
+            .ok_or_else(|| FilesystemError::Parse("$MFT has no non-resident $DATA".into()))
+    }
+
+    /// MFT record `n` as stored: no magic check, no fixup, no cache.
+    pub(crate) fn fsck_read_raw_record(&mut self, n: u64) -> Result<Vec<u8>, FilesystemError> {
+        let mut record = vec![0u8; self.mft_record_size as usize];
+        let logical = n * self.mft_record_size as u64;
+        if self.mft_data_runs.is_empty() {
+            let off = self.cluster_offset(self.mft_cluster) + logical;
+            self.reader.seek(SeekFrom::Start(off))?;
+            self.reader.read_exact(&mut record)?;
+        } else {
+            self.read_mft_bytes(logical, &mut record)?;
+        }
+        Ok(record)
+    }
+
+    /// The `$ATTRIBUTE_LIST` value of a (fixed-up) record, resident or not.
+    pub(crate) fn fsck_attribute_list(
+        &mut self,
+        record: &[u8],
+    ) -> Result<Option<Vec<u8>>, FilesystemError> {
+        let attrs = parse_mft_attributes(record, self.mft_record_size);
+        match attrs.iter().find(|a| a.attr_type == ATTR_ATTRIBUTE_LIST) {
+            Some(a) => self.read_attribute_data(a, None).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Fill `buf` from byte `off` of a non-resident stream; false when a hole or unmapped VCN is hit.
+    pub(crate) fn fsck_read_stream(
+        &mut self,
+        runs: &[DataRun],
+        off: u64,
+        buf: &mut [u8],
+    ) -> Result<bool, FilesystemError> {
+        let mut got = 0usize;
+        while got < buf.len() {
+            let pos = off + got as u64;
+            let intra = pos % self.cluster_size;
+            let chunk = ((self.cluster_size - intra) as usize).min(buf.len() - got);
+            let Some(disk) = self.resolve_vcn_to_offset(runs, pos / self.cluster_size) else {
+                return Ok(false);
+            };
+            self.reader.seek(SeekFrom::Start(disk + intra))?;
+            self.reader.read_exact(&mut buf[got..got + chunk])?;
+            got += chunk;
+        }
+        Ok(true)
+    }
+
+    /// True when `$MFT`'s attribute list could not be followed, so later records are unreachable.
+    pub(crate) fn fsck_mft_runs_partial(&self) -> bool {
+        self.mft_runs_partial
+    }
+
+    /// The first `n` bytes of `$LogFile`'s data: its two restart pages.
+    pub(crate) fn fsck_logfile_prefix(&mut self, n: u64) -> Result<Vec<u8>, FilesystemError> {
+        let record = self.read_mft_record(MFT_RECORD_LOGFILE)?;
+        let attrs = parse_mft_attributes(&record, self.mft_record_size);
+        // $LogFile carries a single, unnamed $DATA.
+        match attrs
+            .iter()
+            .find(|a| a.attr_type == ATTR_DATA && a.name.is_empty())
+        {
+            Some(a) => self.read_attribute_data(a, Some(n)),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Read `$Bitmap`'s $DATA (MFT record 6) — the volume allocation bitmap.
@@ -1364,6 +1718,12 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
     }
 
     /// Read `n` raw bytes at absolute offset `off` in the underlying reader.
+    pub(crate) fn fsck_backup_boot_offset(&mut self) -> Result<u64, FilesystemError> {
+        let vbr = self.fsck_read_raw(self.partition_offset, 512)?;
+        let sector = backup_boot_sector(&mut self.reader, self.partition_offset, &vbr);
+        Ok(self.partition_offset + sector * self.bytes_per_sector)
+    }
+
     pub(crate) fn fsck_read_raw(&mut self, off: u64, n: usize) -> Result<Vec<u8>, FilesystemError> {
         let mut buf = vec![0u8; n];
         self.reader.seek(SeekFrom::Start(off))?;
@@ -1392,7 +1752,6 @@ pub(crate) struct NtfsGeom {
     pub(crate) partition_offset: u64,
     pub(crate) bytes_per_sector: u64,
     pub(crate) cluster_size: u64,
-    pub(crate) total_sectors: u64,
     pub(crate) total_clusters: u64,
     pub(crate) mft_cluster: u64,
     pub(crate) mft_record_size: u32,
@@ -1448,16 +1807,17 @@ impl<R: Read + Seek + Send> Filesystem for NtfsFilesystem<R> {
         let record = self.read_mft_record(record_number)?;
         let attrs = parse_mft_attributes(&record, self.mft_record_size);
 
+        refuse_outside_data(&attrs)?;
         // A non-resident $DATA in the base record is complete only when there's
         // no $ATTRIBUTE_LIST spilling the rest into extension records. Prefer the
         // attribute-list collection when present so fragmented files (large
         // registry hives, etc.) read in full.
-        if let Some((runs, real_size)) = self.collect_attrlist_data(record_number)? {
-            return self.read_data_runs(&runs, real_size, Some(max_bytes as u64));
+        if let Some(data) = self.collect_attrlist_data(record_number)? {
+            return self.read_attribute_data(&data, Some(max_bytes as u64));
         }
 
         for attr in &attrs {
-            if attr.attr_type == ATTR_DATA {
+            if attr.attr_type == ATTR_DATA && attr.name.is_empty() {
                 return self.read_attribute_data(attr, Some(max_bytes as u64));
             }
         }
@@ -1478,18 +1838,19 @@ impl<R: Read + Seek + Send> Filesystem for NtfsFilesystem<R> {
         }
         let record = self.read_mft_record(entry.location)?;
         let attrs = parse_mft_attributes(&record, self.mft_record_size);
+        refuse_outside_data(&attrs)?;
         // Follow $ATTRIBUTE_LIST first (see read_file) so fragmented files whose
         // runlist spilled into extension records stream in full.
-        if let Some((runs, real_size)) = self.collect_attrlist_data(entry.location)? {
+        if let Some(data) = self.collect_attrlist_data(entry.location)? {
             let cap = if entry.size > 0 {
                 entry.size
             } else {
-                real_size
+                data.real_size
             };
-            return self.write_data_runs_to(&runs, real_size, writer, cap);
+            return self.write_attribute_data_to(&data, writer, cap);
         }
         for attr in &attrs {
-            if attr.attr_type == ATTR_DATA {
+            if attr.attr_type == ATTR_DATA && attr.name.is_empty() {
                 return self.write_attribute_data_to(attr, writer, entry.size);
             }
         }
@@ -1536,10 +1897,11 @@ impl<R: Read + Seek + Send> Filesystem for NtfsFilesystem<R> {
     /// See [`crate::ntfs_format::ntfs_min_packed_size`] and `ntfs_clone`.
     fn defragmented_minimum_size(&mut self) -> Result<u64, FilesystemError> {
         let entries = self.mft_record_capacity().saturating_sub(24);
+        let unpacked = self.bytes_saved_by_holes()?;
         // The defragmenting clone inherits the source volume's cluster size, so
         // size the target with the same cluster.
         Ok(crate::ntfs_format::ntfs_min_packed_size(
-            self.used_bytes,
+            self.used_bytes.saturating_add(unpacked),
             entries,
             self.cluster_size,
         ))
@@ -1741,6 +2103,33 @@ fn prepare_fixup(record: &mut [u8]) {
 /// 3.0 moved ACLs into `$Secure`, keyed by that id; the 48-byte 1.2 record has no field for it and
 /// carries a per-file `$SECURITY_DESCRIPTOR` instead. Writing the 1.2 form on a 3.x volume leaves
 /// Windows unable to resolve the ACL at all.
+/// What a new file or directory carries besides its data.
+#[derive(Debug, Clone, Default)]
+struct Details {
+    /// Creation, modification, record change and access, as FILETIMEs.
+    times: [u64; 4],
+    /// DOS attributes; `None` gives a file the archive bit.
+    dos: Option<u32>,
+    /// A descriptor of its own, or a `$Secure` id already on this volume. Neither inherits.
+    descriptor: Option<Vec<u8>>,
+    security_id: Option<u32>,
+    /// The `$FILE_NAME` namespace; `None` picks it from the name.
+    namespace: Option<u8>,
+    /// Keep the data out of the record, which more attributes will follow into.
+    data_outside: bool,
+    /// Bytes of the record to leave for attributes still to come, if the descriptor can make way.
+    beside: usize,
+}
+
+impl Details {
+    fn stamped(when: u64) -> Self {
+        Details {
+            times: [when; 4],
+            ..Details::default()
+        }
+    }
+}
+
 fn build_standard_information(file_attrs: u32, security_id: Option<u32>, when: u64) -> Vec<u8> {
     let Some(security_id) = security_id else {
         let mut data = vec![0u8; 48];
@@ -1953,7 +2342,7 @@ fn idx_vcn_units_per_block(index_block_size: u32, cluster_size: u64) -> u64 {
 }
 
 /// Byte offset of a sub-node VCN within the $INDEX_ALLOCATION stream.
-fn idx_vcn_to_stream_offset(vcn: u64, index_block_size: u32, cluster_size: u64) -> u64 {
+pub(crate) fn idx_vcn_to_stream_offset(vcn: u64, index_block_size: u32, cluster_size: u64) -> u64 {
     if cluster_size <= index_block_size as u64 {
         vcn * cluster_size
     } else {
@@ -2127,27 +2516,27 @@ fn build_nonresident_attr(attr_type: u32, runs: &[(u64, u64)], real_size: u64) -
     attr
 }
 
-/// Where a `FILE` record's update sequence array starts: NTFS 1.x headers have no
-/// record-number field, so theirs starts at 0x2A (as NT 4.0 writes it), 3.x at 0x30.
-fn usa_offset(ntfs_major: u8) -> u16 {
-    if ntfs_major == 1 {
+/// Where a `FILE` record's update sequence array starts: 0x2A as NT 4.0 and Windows 2000 write
+/// it, 0x30 from 3.1 on, whose header has the record's own number before it.
+pub(crate) fn usa_offset(major: u8, minor: u8) -> u16 {
+    if (major, minor) < (3, 1) {
         0x2A
     } else {
         0x30
     }
 }
 
-/// Assemble a complete MFT record from attribute blobs, with `ntfs_major`'s header.
+/// Assemble a complete MFT record from attribute blobs, with `version`'s header.
 fn assemble_mft_record(
     attrs: &[Vec<u8>],
     flags: u16,
     record_size: u32,
     record_num: u64,
     seq: u16,
-    ntfs_major: u8,
-) -> Vec<u8> {
+    version: (u8, u8),
+) -> Result<Vec<u8>, FilesystemError> {
     let mut record = vec![0u8; record_size as usize];
-    let usa = usa_offset(ntfs_major);
+    let usa = usa_offset(version.0, version.1);
 
     // FILE magic
     record[0..4].copy_from_slice(b"FILE");
@@ -2170,15 +2559,18 @@ fn assemble_mft_record(
     // Next attribute ID (offset 0x28) — count of attrs
     record[0x28..0x2A].copy_from_slice(&(attrs.len() as u16).to_le_bytes());
     // NTFS 3.1 records carry their own index here; chkdsk rejects the record without it.
-    if ntfs_major != 1 {
+    if version >= (3, 1) {
         record[0x2C..0x30].copy_from_slice(&(record_num as u32).to_le_bytes());
     }
 
     // Write attributes
     let mut pos = first_attr_aligned;
     for (id, attr) in attrs.iter().enumerate() {
-        if pos + attr.len() + 4 > record_size as usize {
-            break; // shouldn't happen if record_size is adequate
+        // Leaving one out would lose it silently: $DATA comes last.
+        if pos + attr.len() + 8 > record_size as usize {
+            return Err(FilesystemError::InvalidData(
+                "the file's attributes do not fit one MFT record".into(),
+            ));
         }
         record[pos..pos + attr.len()].copy_from_slice(attr);
         // Instance ids must be unique within the record and below next_attribute_id above.
@@ -2202,7 +2594,7 @@ fn assemble_mft_record(
     record[fixup_off + 1] = 0x00;
     // Fixup entries (slots) — will be filled by prepare_fixup
 
-    record
+    Ok(record)
 }
 
 /// Build an index entry for insertion into a directory index.
@@ -2229,7 +2621,7 @@ fn build_index_entry(child_mft_ref: u64, child_seq: u16, file_name_attr: &[u8]) 
 
 impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// Write an MFT record back to disk with fixup applied.
-    fn write_mft_record(
+    pub(crate) fn write_mft_record(
         &mut self,
         record_number: u64,
         record: &mut [u8],
@@ -2270,22 +2662,9 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         Ok(())
     }
 
-    /// Read the MFT bitmap ($MFT record 0's $BITMAP attribute).
-    fn read_mft_bitmap(&mut self) -> Result<Vec<u8>, FilesystemError> {
-        let record = self.read_mft_record(0)?;
-        let attrs = parse_mft_attributes(&record, self.mft_record_size);
-        for attr in &attrs {
-            if attr.attr_type == ATTR_BITMAP {
-                return self.read_attribute_data(attr, None);
-            }
-        }
-        Err(FilesystemError::Parse(
-            "$MFT $BITMAP attribute not found".into(),
-        ))
-    }
-
     /// Write MFT bitmap data back through $MFT's $BITMAP attribute runs.
     fn write_mft_bitmap(&mut self, bitmap: &[u8]) -> Result<(), FilesystemError> {
+        self.full_below[MFT] = 0;
         let record = self.read_mft_record(0)?;
         let attrs = parse_mft_attributes(&record, self.mft_record_size);
         for attr in &attrs {
@@ -2411,59 +2790,80 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// Allocate an MFT record; returns (record number, sequence number).
     /// A reused record keeps its bumped sequence so stale references stay stale.
     fn allocate_mft_record(&mut self) -> Result<(u64, u16), FilesystemError> {
-        let mut bitmap = self.read_mft_bitmap()?;
-
-        // First free record past the system metafiles: 16 on NTFS 1.x (as NT 4.0), else 24.
-        let first_byte = self.first_user_record() / 8;
-        for byte_idx in first_byte..bitmap.len() {
-            if bitmap[byte_idx] != 0xFF {
-                for bit in 0..8u8 {
-                    if bitmap[byte_idx] & (1 << bit) == 0 {
-                        let record_num = byte_idx as u64 * 8 + bit as u64;
-                        // Set bit
-                        bitmap[byte_idx] |= 1 << bit;
-                        self.write_mft_bitmap(&bitmap)?;
-
-                        let seq = self
-                            .read_mft_record(record_num)
-                            .ok()
-                            .filter(|r| &r[0..4] == b"FILE")
-                            .map(|r| u16::from_le_bytes([r[0x10], r[0x11]]))
-                            .filter(|&s| s != 0)
-                            .unwrap_or(1);
-
-                        let mut blank = self.blank_mft_record(seq);
-                        self.write_mft_record(record_num, &mut blank)?;
-                        return Ok((record_num, seq));
-                    }
-                }
-            }
+        let mut found = self.take_free_record()?;
+        if found.is_none() {
+            // The MFT is full: grow it and hand out the first new record (F-012).
+            self.grow_mft()?;
+            found = self.take_free_record()?;
         }
+        let Some(record_num) = found else {
+            return Err(FilesystemError::DiskFull(
+                "no free MFT records available".into(),
+            ));
+        };
 
-        // The MFT is full: grow it and hand out the first new record (F-012).
-        self.grow_mft()?;
-        let mut bitmap = self.read_mft_bitmap()?;
-        for byte_idx in self.first_user_record() / 8..bitmap.len() {
-            if bitmap[byte_idx] == 0xFF {
+        let seq = self
+            .read_mft_record(record_num)
+            .ok()
+            .filter(|r| &r[0..4] == b"FILE")
+            .map(|r| u16::from_le_bytes([r[0x10], r[0x11]]))
+            .filter(|&s| s != 0)
+            .unwrap_or(1);
+        let mut blank = self.blank_mft_record(seq);
+        self.write_mft_record(record_num, &mut blank)?;
+        Ok((record_num, seq))
+    }
+
+    /// Mark the first record free past the system's as used: from 16 on NTFS 1.x, else 24. Bits
+    /// past the MFT's last record are clear too, so the search ends at its real size.
+    fn take_free_record(&mut self) -> Result<Option<u64>, FilesystemError> {
+        const WINDOW: usize = 4096;
+        let records = self.mft_record_count()?;
+        let record = self.read_mft_record(0)?;
+        let attr = parse_mft_attributes(&record, self.mft_record_size)
+            .into_iter()
+            .find(|a| a.attr_type == ATTR_BITMAP)
+            .ok_or_else(|| FilesystemError::Parse("$MFT $BITMAP attribute not found".into()))?;
+        let len = if attr.resident {
+            attr.value.len()
+        } else {
+            attr.real_size as usize
+        };
+        let mut at = self.full_below[MFT].max(self.first_user_record() / 8);
+        while at < len {
+            let n = WINDOW.min(len - at);
+            let part = if attr.resident {
+                attr.value[at..at + n].to_vec()
+            } else {
+                self.read_in_runs(&attr.data_runs, at as u64, n)?
+            };
+            let Some(i) = part.iter().position(|b| *b != 0xFF) else {
+                at += n;
                 continue;
+            };
+            let bit = part[i].trailing_ones();
+            let found = (at + i) as u64 * 8 + bit as u64;
+            if found >= records {
+                return Ok(None);
             }
-            let bit = bitmap[byte_idx].trailing_ones();
-            let record_num = byte_idx as u64 * 8 + bit as u64;
-            bitmap[byte_idx] |= 1 << bit;
-            self.write_mft_bitmap(&bitmap)?;
-            let mut blank = self.blank_mft_record(1);
-            self.write_mft_record(record_num, &mut blank)?;
-            return Ok((record_num, 1));
+            let byte = part[i] | (1u8 << bit);
+            if attr.resident {
+                let mut value = attr.value.clone();
+                value[at + i] = byte;
+                self.write_mft_bitmap(&value)?;
+            } else {
+                self.write_in_runs(&attr.data_runs, (at + i) as u64, &[byte])?;
+            }
+            self.full_below[MFT] = at + i;
+            return Ok(Some(found));
         }
-        Err(FilesystemError::DiskFull(
-            "no free MFT records available".into(),
-        ))
+        Ok(None)
     }
 
     /// A fresh FILE record with sequence `seq`, not in use, holding only the end marker.
     fn blank_mft_record(&self, seq: u16) -> Vec<u8> {
         let mut blank = vec![0u8; self.mft_record_size as usize];
-        let usa = usa_offset(self.ntfs_version.0);
+        let usa = usa_offset(self.ntfs_version.0, self.ntfs_version.1);
         blank[0..4].copy_from_slice(b"FILE");
         blank[0x04..0x06].copy_from_slice(&usa.to_le_bytes());
         let fixup_count = (self.mft_record_size / NTFS_BLOCK_SIZE as u32 + 1) as u16;
@@ -2522,15 +2922,10 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         if bitmap.len() < need {
             bitmap.resize(need, 0);
         }
-        // The new records are free; the padding past the last one stays
-        // marked in use, as Windows keeps it, so nothing is handed out there.
+        // The new records are free, and so are the bits past the last one: every Windows leaves
+        // them clear, and NT 4.0 calls $MFT corrupt when they are set.
         for bit in old_records..(bitmap.len() as u64 * 8) {
-            let (byte, mask) = ((bit / 8) as usize, 1u8 << (bit % 8));
-            if bit < new_records {
-                bitmap[byte] &= !mask;
-            } else {
-                bitmap[byte] |= mask;
-            }
+            bitmap[(bit / 8) as usize] &= !(1u8 << (bit % 8));
         }
         let bm = attrs
             .iter()
@@ -2624,6 +3019,22 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         Ok(true)
     }
 
+    /// Refuse, before anything is written, an edit of a record other records continue:
+    /// the writer would change the base record and leave its `$ATTRIBUTE_LIST` wrong.
+    fn refuse_listed_record(
+        &mut self,
+        record_number: u64,
+        what: &str,
+    ) -> Result<(), FilesystemError> {
+        match self.extension_records(record_number)? {
+            None => Ok(()),
+            Some(_) => Err(FilesystemError::Unsupported(format!(
+                "{what} is spread over several MFT records ($ATTRIBUTE_LIST); it can be read \
+                 but not changed"
+            ))),
+        }
+    }
+
     /// Remove one name's index entry; a DOS alias with no entry is not an error.
     fn remove_alias_or_name(
         &mut self,
@@ -2684,57 +3095,144 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         bitmap: &[u8],
         runs: &[DataRun],
     ) -> Result<(), FilesystemError> {
+        self.full_below[VOLUME] = 0;
         self.write_data_to_runs(runs, bitmap)
     }
 
-    /// Allocate contiguous-ish volume clusters. Returns list of (start_cluster, length).
-    fn allocate_volume_clusters(&mut self, count: u32) -> Result<Vec<(u64, u64)>, FilesystemError> {
-        let (mut bitmap, runs) = self.read_volume_bitmap()?;
-        let total_bits = bitmap.len() * 8;
-
-        let mut allocated = Vec::new();
-        let mut remaining = count as u64;
-        let mut run_start: Option<u64> = None;
-        let mut run_len: u64 = 0;
-
-        for cluster in 0..total_bits as u64 {
-            if remaining == 0 {
-                break;
+    /// Where byte `at` of a stream in `runs` is on disk, and how many bytes follow it there.
+    fn run_offset(&self, runs: &[DataRun], at: u64) -> Result<(u64, u64), FilesystemError> {
+        let mut vcn = at / self.cluster_size;
+        for run in runs {
+            if vcn < run.length && !run.sparse && run.cluster_offset >= 0 {
+                let start = self.cluster_offset(run.cluster_offset as u64 + vcn);
+                let into = at % self.cluster_size;
+                return Ok((start + into, (run.length - vcn) * self.cluster_size - into));
             }
-            let byte_idx = (cluster / 8) as usize;
-            let bit = (cluster % 8) as u8;
-            if bitmap[byte_idx] & (1 << bit) == 0 {
-                // Free cluster
-                bitmap[byte_idx] |= 1 << bit;
-                remaining -= 1;
+            vcn = vcn.saturating_sub(run.length);
+        }
+        Err(FilesystemError::Parse(format!(
+            "byte {at} of a system stream is not in its clusters"
+        )))
+    }
 
-                match run_start {
-                    Some(start) if cluster == start + run_len => {
-                        run_len += 1;
+    /// Read `len` bytes at `at` of the stream in `runs`.
+    fn read_in_runs(
+        &mut self,
+        runs: &[DataRun],
+        at: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, FilesystemError> {
+        let mut out = vec![0u8; len];
+        let mut done = 0;
+        while done < len {
+            let (offset, left) = self.run_offset(runs, at + done as u64)?;
+            let n = left.min((len - done) as u64) as usize;
+            self.reader.seek(SeekFrom::Start(offset))?;
+            self.reader.read_exact(&mut out[done..done + n])?;
+            done += n;
+        }
+        Ok(out)
+    }
+
+    /// Write `data` at `at` of the stream in `runs`.
+    fn write_in_runs(
+        &mut self,
+        runs: &[DataRun],
+        at: u64,
+        data: &[u8],
+    ) -> Result<(), FilesystemError> {
+        self.check_runs(runs)?;
+        let mut done = 0;
+        while done < data.len() {
+            let (offset, left) = self.run_offset(runs, at + done as u64)?;
+            let n = left.min((data.len() - done) as u64) as usize;
+            self.reader.seek(SeekFrom::Start(offset))?;
+            self.reader.write_all(&data[done..done + n])?;
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// `$Bitmap`'s clusters and its length in bytes.
+    fn volume_bitmap_runs(&mut self) -> Result<(Vec<DataRun>, usize), FilesystemError> {
+        let record = self.read_mft_record(MFT_RECORD_BITMAP)?;
+        parse_mft_attributes(&record, self.mft_record_size)
+            .into_iter()
+            .find(|a| a.attr_type == ATTR_DATA && !a.resident)
+            .map(|a| (a.data_runs, a.real_size as usize))
+            .ok_or_else(|| FilesystemError::Parse("$Bitmap $DATA attribute not found".into()))
+    }
+
+    /// Allocate the first `count` free clusters. Returns a list of (start_cluster, length).
+    fn allocate_volume_clusters(&mut self, count: u32) -> Result<Vec<(u64, u64)>, FilesystemError> {
+        const WINDOW: usize = 4096;
+        let (runs, len) = self.volume_bitmap_runs()?;
+        let mut at = self.full_below[VOLUME];
+        let mut taken: Vec<(u64, u64)> = Vec::new();
+        // The parts of the bitmap that change, written once there is room for it all.
+        let mut changed: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut left = count as u64;
+        while left > 0 {
+            if at >= len {
+                return Err(FilesystemError::DiskFull(
+                    "not enough free clusters on volume".into(),
+                ));
+            }
+            let mut part = self.read_in_runs(&runs, at as u64, WINDOW.min(len - at))?;
+            let mut dirty = false;
+            for (i, byte) in part.iter_mut().enumerate().filter(|(_, b)| **b != 0xFF) {
+                for bit in 0..8u32 {
+                    let mask = 1u8 << bit;
+                    if left == 0 || *byte & mask != 0 {
+                        continue;
                     }
-                    _ => {
-                        if let Some(start) = run_start {
-                            allocated.push((start, run_len));
-                        }
-                        run_start = Some(cluster);
-                        run_len = 1;
+                    *byte |= mask;
+                    left -= 1;
+                    dirty = true;
+                    let cluster = (at + i) as u64 * 8 + bit as u64;
+                    match taken.last_mut() {
+                        Some(last) if last.0 + last.1 == cluster => last.1 += 1,
+                        _ => taken.push((cluster, 1)),
                     }
                 }
             }
+            let n = part.len();
+            if dirty {
+                changed.push((at, part));
+            }
+            at += n;
         }
-
-        if let Some(start) = run_start {
-            allocated.push((start, run_len));
+        for (at, part) in changed {
+            self.write_in_runs(&runs, at as u64, &part)?;
         }
-
-        if remaining > 0 {
-            return Err(FilesystemError::DiskFull(
-                "not enough free clusters on volume".into(),
-            ));
+        if let Some(last) = taken.last() {
+            self.full_below[VOLUME] = ((last.0 + last.1) / 8) as usize;
         }
+        Ok(taken)
+    }
 
-        self.write_volume_bitmap(&bitmap, &runs)?;
-        Ok(allocated)
+    /// Allocate `count` clusters in one piece, from the first gap that holds them.
+    fn allocate_contiguous(&mut self, count: u32) -> Result<(u64, u64), FilesystemError> {
+        let (mut bitmap, runs) = self.read_volume_bitmap()?;
+        let mut free = 0u64;
+        for cluster in 0..bitmap.len() as u64 * 8 {
+            if bitmap[(cluster / 8) as usize] & (1 << (cluster % 8)) != 0 {
+                free = 0;
+                continue;
+            }
+            free += 1;
+            if free == count as u64 {
+                let start = cluster + 1 - free;
+                for c in start..=cluster {
+                    bitmap[(c / 8) as usize] |= 1 << (c % 8);
+                }
+                self.write_volume_bitmap(&bitmap, &runs)?;
+                return Ok((start, free));
+            }
+        }
+        Err(FilesystemError::DiskFull(
+            "no free space in one piece for a folder's index".into(),
+        ))
     }
 
     /// Copy `data_len` bytes into freshly allocated `runs` 1 MiB at a time; the
@@ -2773,19 +3271,27 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         Ok(())
     }
 
-    /// Free volume clusters.
+    /// Free volume clusters back to $Bitmap.
     fn free_volume_clusters(&mut self, runs: &[(u64, u64)]) -> Result<(), FilesystemError> {
-        let (mut bitmap, bitmap_runs) = self.read_volume_bitmap()?;
-        for &(start, length) in runs {
-            for cluster in start..start + length {
-                let byte_idx = (cluster / 8) as usize;
-                let bit = (cluster % 8) as u8;
-                if byte_idx < bitmap.len() {
-                    bitmap[byte_idx] &= !(1 << bit);
+        const WINDOW: usize = 64 * 1024;
+        let (bitmap, len) = self.volume_bitmap_runs()?;
+        for &(start, length) in runs.iter().filter(|r| r.1 > 0) {
+            let end = start.saturating_add(length).min(len as u64 * 8);
+            let mut at = (start / 8) as usize;
+            self.full_below[VOLUME] = self.full_below[VOLUME].min(at);
+            while (at as u64) * 8 < end {
+                let n = WINDOW.min(len - at);
+                let n = n.min((end as usize).div_ceil(8) - at);
+                let mut part = self.read_in_runs(&bitmap, at as u64, n)?;
+                let first = at as u64 * 8;
+                for c in start.max(first)..end.min(first + n as u64 * 8) {
+                    part[((c - first) / 8) as usize] &= !(1 << (c % 8));
                 }
+                self.write_in_runs(&bitmap, at as u64, &part)?;
+                at += n;
             }
         }
-        self.write_volume_bitmap(&bitmap, &bitmap_runs)
+        Ok(())
     }
 
     /// Count free volume clusters.
@@ -2923,13 +3429,225 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         None
     }
 
-    fn read_parent_security_descriptor(
+    /// Bytes left for one more attribute in a new record already holding `attrs`.
+    fn record_room(&self, attrs: &[Vec<u8>]) -> usize {
+        let fixups = self.mft_record_size as usize / NTFS_BLOCK_SIZE + 1;
+        let first =
+            (usa_offset(self.ntfs_version.0, self.ntfs_version.1) as usize + fixups * 2 + 7) & !7;
+        let used: usize = attrs.iter().map(|a| a.len()).sum();
+        (self.mft_record_size as usize).saturating_sub(first + used + 8)
+    }
+
+    /// The attributes a new file or directory starts with ($STANDARD_INFORMATION, $FILE_NAME and
+    /// any descriptor), leaving at least `tail` bytes for the one that follows.
+    fn leading_attributes(
+        &mut self,
+        parent: u64,
+        name: &str,
+        is_dir: bool,
+        details: &Details,
+        tail: usize,
+    ) -> Result<Vec<Vec<u8>>, FilesystemError> {
+        // A parent with its own $SECURITY_DESCRIPTOR (our formatter's root) is inherited verbatim;
+        // otherwise 3.x resolves the ACL through $Secure by id, and 1.2 needs a descriptor here.
+        let id_only = self.ntfs_version.0 >= 3;
+        let mut choices: Vec<(Option<u32>, Option<Vec<u8>>)> = Vec::new();
+        let resident = |sd: &[u8]| Some(build_resident_attr(ATTR_SECURITY_DESCRIPTOR, sd));
+        if let Some(sd) = &details.descriptor {
+            choices.push((id_only.then_some(0), resident(sd)));
+        } else if details.security_id.is_some() {
+            choices.push((details.security_id, None));
+        } else {
+            if let Some(sd) = self.parent_sd_attr_value(parent) {
+                choices.push((id_only.then_some(0), resident(&sd)));
+            }
+            // Also the fallback when a long name leaves no room for the parent's descriptor.
+            choices.push(if id_only {
+                (Some(self.read_parent_security_id(parent)), None)
+            } else {
+                (None, resident(&build_default_security_descriptor()))
+            });
+        }
+        // Directories carry no archive bit; their directory flag lives in $FILE_NAME.
+        let plain = if is_dir { 0 } else { FILE_ATTR_ARCHIVE };
+        let dos = details.dos.unwrap_or(plain);
+        let parent_ref = self.file_reference(parent);
+        let mut file_name = build_file_name_attr(parent_ref, name, is_dir, 0, 0);
+        let directory = if is_dir { FILE_ATTR_DIRECTORY } else { 0 };
+        file_name[56..60].copy_from_slice(&(dos | directory).to_le_bytes());
+        if let Some(space) = details.namespace {
+            file_name[65] = space;
+        }
+        let times: Vec<u8> = details.times.iter().flat_map(|t| t.to_le_bytes()).collect();
+        file_name[8..40].copy_from_slice(&times);
+        // A carried descriptor too big for the record goes to clusters, as the root's does.
+        if details.descriptor.is_some() {
+            choices.push((id_only.then_some(0), None));
+        }
+        let last = choices.len() - 1;
+        for (i, (sec_id, sd)) in choices.into_iter().enumerate() {
+            // The times go in both structures: Windows writes them equal at creation.
+            let mut info = build_standard_information(dos, sec_id, 0);
+            info[..32].copy_from_slice(&times);
+            let mut attrs = vec![
+                build_resident_attr(ATTR_STANDARD_INFORMATION, &info),
+                build_resident_attr(ATTR_FILE_NAME, &file_name),
+            ];
+            if let (Some(sd), true) = (&details.descriptor, i == last) {
+                let clusters = (sd.len() as u64).div_ceil(self.cluster_size);
+                let runs = self.allocate_volume_clusters(clusters as u32)?;
+                self.write_data_to_runs(&Self::runs_to_data_runs(&runs), sd)?;
+                let mut attr =
+                    build_nonresident_attr(ATTR_SECURITY_DESCRIPTOR, &runs, sd.len() as u64);
+                let allocated = clusters * self.cluster_size;
+                attr[0x28..0x30].copy_from_slice(&allocated.to_le_bytes());
+                attrs.push(attr);
+            }
+            attrs.extend(sd);
+            let wanted = if i == last {
+                tail
+            } else {
+                tail + details.beside
+            };
+            if self.record_room(&attrs) >= wanted {
+                return Ok(attrs);
+            }
+        }
+        Err(FilesystemError::InvalidData(format!(
+            "'{name}' is too long a name for this volume's MFT records"
+        )))
+    }
+
+    /// Write a file into directory `parent_record_num`; returns its MFT record.
+    fn create_file_with(
         &mut self,
         parent_record_num: u64,
-    ) -> Result<Vec<u8>, FilesystemError> {
-        Ok(self
-            .parent_sd_attr_value(parent_record_num)
-            .unwrap_or_else(build_default_security_descriptor))
+        name: &str,
+        data: &mut dyn std::io::Read,
+        data_len: u64,
+        details: &Details,
+    ) -> Result<u64, FilesystemError> {
+        const SHORTEST_NONRESIDENT: usize = 0x48;
+        let mut attrs = self.leading_attributes(
+            parent_record_num,
+            name,
+            false,
+            details,
+            SHORTEST_NONRESIDENT,
+        )?;
+        let room = self.record_room(&attrs) as u64;
+
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        let (data_attr, alloc_size) = if data_len.saturating_add(0x18 + 7) & !7 <= room
+            && (data_len == 0 || !details.data_outside)
+        {
+            // Resident $DATA lives inside the 1 KiB record, so buffering it is bounded.
+            let mut file_data = vec![0u8; data_len as usize];
+            data.read_exact(&mut file_data)
+                .map_err(FilesystemError::Io)?;
+            let attr = build_resident_attr(ATTR_DATA, &file_data);
+            (attr, (data_len + 7) & !7)
+        } else {
+            // Non-resident: allocate clusters, then stream the source into them.
+            let clusters_needed = data_len.div_ceil(self.cluster_size) as u32;
+            runs = self.allocate_volume_clusters(clusters_needed)?;
+            let alloc_size = clusters_needed as u64 * self.cluster_size;
+            let mut attr = build_nonresident_attr(ATTR_DATA, &runs, data_len);
+            // Fix up allocated size
+            attr[0x28..0x30].copy_from_slice(&alloc_size.to_le_bytes());
+            let written = if attr.len() as u64 > room {
+                Err(FilesystemError::DiskFull(format!(
+                    "free space is in too many pieces ({}) for one file this size",
+                    runs.len()
+                )))
+            } else {
+                self.stream_into_runs(&runs, data, data_len)
+            };
+            if let Err(e) = written {
+                let _ = self.free_volume_clusters(&runs);
+                return Err(e);
+            }
+            (attr, alloc_size)
+        };
+        for (at, size) in [(40, alloc_size), (48, data_len)] {
+            attrs[1][0x18 + at..0x18 + at + 8].copy_from_slice(&size.to_le_bytes());
+        }
+        let name_len = u32::from_le_bytes(attrs[1][0x10..0x14].try_into().unwrap()) as usize;
+        let file_name_value = attrs[1][0x18..0x18 + name_len].to_vec();
+        attrs.push(data_attr);
+
+        // The record is claimed only once the data is safely on disk, so a
+        // short or failing source leaves no orphan in the $MFT bitmap.
+        let (record_num, record_seq) = match self.allocate_mft_record() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = self.free_volume_clusters(&runs);
+                return Err(e);
+            }
+        };
+        let mut record = assemble_mft_record(
+            &attrs,
+            MFT_RECORD_IN_USE,
+            self.mft_record_size,
+            record_num,
+            record_seq,
+            self.ntfs_version,
+        )?;
+        self.write_mft_record(record_num, &mut record)?;
+
+        // Build index entry and insert
+        let index_entry = build_index_entry(record_num, record_seq, &file_name_value);
+        if let Err(e) = self.insert_index_entry(parent_record_num, &index_entry) {
+            // Without an entry the file would be there but nowhere to be found.
+            let _ = self.free_mft_record(record_num);
+            let _ = self.free_volume_clusters(&runs);
+            return Err(e);
+        }
+        Ok(record_num)
+    }
+
+    /// Write an empty directory, its record keeping `spare` bytes for what follows.
+    fn create_directory_with(
+        &mut self,
+        parent_record_num: u64,
+        name: &str,
+        details: &Details,
+        spare: usize,
+    ) -> Result<u64, FilesystemError> {
+        let index_root = build_named_resident_attr(
+            ATTR_INDEX_ROOT,
+            "$I30",
+            &build_empty_index_root(
+                self.index_record_size,
+                self.cluster_size,
+                self.bytes_per_sector,
+                false,
+            ),
+        );
+        let tail = index_root.len() + spare;
+        let mut attrs = self.leading_attributes(parent_record_num, name, true, details, tail)?;
+        let name_len = u32::from_le_bytes(attrs[1][0x10..0x14].try_into().unwrap()) as usize;
+        let file_name_value = attrs[1][0x18..0x18 + name_len].to_vec();
+        attrs.push(index_root);
+
+        let (record_num, record_seq) = self.allocate_mft_record()?;
+        let mut record = assemble_mft_record(
+            &attrs,
+            MFT_RECORD_IN_USE | MFT_RECORD_IS_DIRECTORY,
+            self.mft_record_size,
+            record_num,
+            record_seq,
+            self.ntfs_version,
+        )?;
+        self.write_mft_record(record_num, &mut record)?;
+
+        // Build index entry and insert
+        let index_entry = build_index_entry(record_num, record_seq, &file_name_value);
+        if let Err(e) = self.insert_index_entry(parent_record_num, &index_entry) {
+            let _ = self.free_mft_record(record_num);
+            return Err(e);
+        }
+        Ok(record_num)
     }
 
     /// Check if a name exists in a directory's index.
@@ -2938,9 +3656,44 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         parent_record_num: u64,
         name: &str,
     ) -> Result<bool, FilesystemError> {
-        let entries = self.list_directory_entries(parent_record_num, "/")?;
-        let name_lower = name.to_lowercase();
-        Ok(entries.iter().any(|e| e.name.to_lowercase() == name_lower))
+        self.ensure_upcase();
+        let mut value = vec![0u8; 66];
+        value.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+        value[64] = name.encode_utf16().count().min(255) as u8;
+        let key = self.collation_key(&build_index_entry(0, 0, &value));
+        // A folder spread over several records is listed instead: its root may be elsewhere.
+        let record = self.read_mft_record(parent_record_num)?;
+        let Some(root) = parse_root_node(&record, self.index_record_size) else {
+            let entries = self.index_listing(parent_record_num, "/")?;
+            let lower = name.to_lowercase();
+            return Ok(entries.iter().any(|e| e.name.to_lowercase() == lower));
+        };
+        let mut region = record[root.entries_start..root.entries_end].to_vec();
+        let mut internal = root.large;
+        let blocks = if internal {
+            Some(self.index_blocks(&record, root.block_size)?)
+        } else {
+            None
+        };
+        loop {
+            for (off, len, flags) in walk_index_entries(&region) {
+                let entry = &region[off..off + len];
+                if flags & INDEX_ENTRY_END == 0 && self.collation_key(entry) == key {
+                    return Ok(true);
+                }
+            }
+            let Some(blocks) = blocks.as_ref().filter(|_| internal) else {
+                return Ok(false);
+            };
+            let (_, vcn) = route_in_entries(&region, &key, |e| self.collation_key(e))?;
+            let i = self.vcn_to_block_index(vcn, blocks.block_size)?;
+            let block = self.index_block(blocks, i)?;
+            let (es, ee, _) = indx_entry_bounds(&block).ok_or_else(|| {
+                FilesystemError::Parse(format!("INDX block {i} has a bad node header"))
+            })?;
+            region = block[es..ee].to_vec();
+            internal = indx_is_internal(&block);
+        }
     }
 
     /// Insert an index entry into a directory's $INDEX_ROOT.
@@ -2962,6 +3715,23 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         parent_record_num: u64,
         entry_bytes: &[u8],
     ) -> Result<(), FilesystemError> {
+        self.index_allocations.clear();
+        let done = self.insert_index_entry_inner(parent_record_num, entry_bytes);
+        let taken = std::mem::take(&mut self.index_allocations);
+        let left = std::mem::take(&mut self.index_released);
+        let unused = if done.is_err() { taken } else { left };
+        if !unused.is_empty() {
+            self.free_volume_clusters(&unused)?;
+        }
+        done
+    }
+
+    fn insert_index_entry_inner(
+        &mut self,
+        parent_record_num: u64,
+        entry_bytes: &[u8],
+    ) -> Result<(), FilesystemError> {
+        self.ensure_upcase();
         let mut record = self.read_mft_record(parent_record_num)?;
         let record_size = self.mft_record_size;
 
@@ -3069,6 +3839,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
 
         let clusters = (block_size as u64).div_ceil(self.cluster_size).max(1);
         let runs = self.allocate_volume_clusters(clusters as u32)?;
+        self.index_allocations.extend(&runs);
         let mut block = build_indx_block(block_size, 0, &moved, &leaf_end_sentinel())?;
         prepare_fixup(&mut block);
         self.write_data_to_runs(&Self::runs_to_data_runs(&runs), &block)?;
@@ -3124,6 +3895,45 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         ))
     }
 
+    /// The index blocks of a large directory's record.
+    fn index_blocks(&self, record: &[u8], block_size: u32) -> Result<IndexBlocks, FilesystemError> {
+        parse_mft_attributes(record, self.mft_record_size)
+            .into_iter()
+            .find(|a| a.attr_type == ATTR_INDEX_ALLOCATION && !a.resident)
+            .map(|a| IndexBlocks {
+                runs: a.data_runs,
+                block_size,
+                count: a.real_size / block_size as u64,
+                changed: Default::default(),
+            })
+            .ok_or_else(|| {
+                FilesystemError::Parse("large index has no $INDEX_ALLOCATION attribute".into())
+            })
+    }
+
+    /// Index block `i`, its fixups undone.
+    fn index_block(&mut self, blocks: &IndexBlocks, i: u64) -> Result<Vec<u8>, FilesystemError> {
+        if let Some(b) = blocks.changed.get(&i) {
+            return get_indx_block(b, 0, blocks.block_size);
+        }
+        if i >= blocks.count {
+            return Err(FilesystemError::Parse(format!(
+                "INDX block {i} lies beyond the $INDEX_ALLOCATION stream"
+            )));
+        }
+        let size = blocks.block_size;
+        let raw = self.read_in_runs(&blocks.runs, i * size as u64, size as usize)?;
+        get_indx_block(&raw, 0, size)
+    }
+
+    /// Write the blocks that changed.
+    fn write_index_blocks(&mut self, blocks: &IndexBlocks) -> Result<(), FilesystemError> {
+        for (i, block) in &blocks.changed {
+            self.write_in_runs(&blocks.runs, i * blocks.block_size as u64, block)?;
+        }
+        Ok(())
+    }
+
     /// Write the whole $I30 $INDEX_ALLOCATION stream back through its runs.
     fn write_i30_allocation(
         &mut self,
@@ -3160,12 +3970,13 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     fn append_index_block(
         &mut self,
         record: &mut [u8],
-        stream: &mut Vec<u8>,
-        block_size: u32,
+        blocks: &mut IndexBlocks,
     ) -> Result<u64, FilesystemError> {
-        let new_index = (stream.len() / block_size as usize) as u64;
+        let block_size = blocks.block_size;
+        let new_index = blocks.count;
         let clusters = (block_size as u64).div_ceil(self.cluster_size).max(1);
         let new_runs = self.allocate_volume_clusters(clusters as u32)?;
+        self.index_allocations.extend(&new_runs);
 
         // Rebuild the $INDEX_ALLOCATION attribute with the extended run list.
         let (attr_pos, _) =
@@ -3186,7 +3997,12 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             .filter(|r| !r.sparse && r.cluster_offset >= 0)
             .map(|r| (r.cluster_offset as u64, r.length))
             .collect();
-        all_runs.extend_from_slice(&new_runs);
+        for &(start, len) in &new_runs {
+            match all_runs.last_mut() {
+                Some(last) if last.0 + last.1 == start => last.1 += len,
+                _ => all_runs.push((start, len)),
+            }
+        }
         let new_alloc = old.allocated_size + clusters * self.cluster_size;
         let new_real = old.real_size + block_size as u64;
         let mut new_attr = build_named_nonresident_attr(
@@ -3197,10 +4013,43 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             new_real,
         );
         new_attr[0x0E..0x10].copy_from_slice(&instance.to_le_bytes());
-        replace_attr_at(record, attr_pos, &new_attr)?;
+        // Room is kept for the index's $BITMAP, which grows eight bytes at a time.
+        let fits = {
+            let len = u32::from_le_bytes(record[attr_pos + 4..attr_pos + 8].try_into().unwrap());
+            record_used_size(record) - len as usize + new_attr.len() + 16 <= record.len()
+        };
+        if fits || all_runs.len() == 1 {
+            replace_attr_at(record, attr_pos, &new_attr)?;
+        } else {
+            // Too many pieces to list in the record: move the index to one place.
+            let whole = self.allocate_contiguous((new_alloc / self.cluster_size) as u32)?;
+            self.index_allocations.push(whole);
+            let to = Self::runs_to_data_runs(&[whole]);
+            for i in 0..new_index {
+                let at = i * block_size as u64;
+                let block = self.read_in_runs(&blocks.runs, at, block_size as usize)?;
+                self.write_in_runs(&to, at, &block)?;
+            }
+            // One insert can split twice, and so move twice.
+            self.index_released.extend(all_runs);
+            let mut moved = build_named_nonresident_attr(
+                ATTR_INDEX_ALLOCATION,
+                "$I30",
+                &[whole],
+                new_alloc,
+                new_real,
+            );
+            moved[0x0E..0x10].copy_from_slice(&instance.to_le_bytes());
+            replace_attr_at(record, attr_pos, &moved)?;
+        }
 
         self.set_i30_bitmap_bit(record, new_index)?;
-        stream.resize(stream.len() + block_size as usize, 0);
+        let grown = self.index_blocks(record, block_size)?;
+        blocks.runs = grown.runs;
+        blocks.count += 1;
+        blocks
+            .changed
+            .insert(new_index, vec![0; block_size as usize]);
         Ok(new_index)
     }
 
@@ -3275,11 +4124,10 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// Node None = the root; Some(i) = INDX block i.
     #[allow(clippy::type_complexity)]
     fn descend_to_leaf(
-        &self,
+        &mut self,
         record: &[u8],
-        stream: &[u8],
-        block_size: u32,
-        name_upper: &str,
+        blocks: &IndexBlocks,
+        key: &[u16],
     ) -> Result<(Vec<(Option<u64>, usize)>, u64), FilesystemError> {
         let mut path: Vec<(Option<u64>, usize)> = Vec::new();
         let mut node: Option<u64> = None;
@@ -3298,7 +4146,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                     )
                 }
                 Some(i) => {
-                    let block = get_indx_block(stream, i, block_size)?;
+                    let block = self.index_block(blocks, i)?;
                     let (es, ee, _) = indx_entry_bounds(&block).ok_or_else(|| {
                         FilesystemError::Parse(format!("INDX block {i} has a bad node header"))
                     })?;
@@ -3311,8 +4159,8 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                 })?;
                 return Ok((path, leaf));
             }
-            let (off, vcn) = route_in_entries(&entries, name_upper)?;
-            let child = self.vcn_to_block_index(vcn, block_size)?;
+            let (off, vcn) = route_in_entries(&entries, key, |e| self.collation_key(e))?;
+            let child = self.vcn_to_block_index(vcn, blocks.block_size)?;
             path.push((node, off));
             node = Some(child);
         }
@@ -3330,17 +4178,18 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             FilesystemError::Parse("directory record has no resident $INDEX_ROOT".into())
         })?;
         let block_size = root.block_size;
-        let mut stream = self.read_i30_allocation(record)?;
+        let mut blocks = self.index_blocks(record, block_size)?;
 
-        let name_upper = extract_name_from_index_entry(entry_bytes).to_uppercase();
-        let (mut path, leaf) = self.descend_to_leaf(record, &stream, block_size, &name_upper)?;
+        self.ensure_upcase();
+        let key = self.collation_key(entry_bytes);
+        let (mut path, leaf) = self.descend_to_leaf(record, &blocks, &key)?;
 
         let mut pending: Vec<u8> = entry_bytes.to_vec();
         let mut target: Option<u64> = Some(leaf);
         loop {
             match target {
                 Some(i) => {
-                    let mut block = get_indx_block(&stream, i, block_size)?;
+                    let mut block = self.index_block(&blocks, i)?;
                     let pos = {
                         let (es, ee, _) = indx_entry_bounds(&block).ok_or_else(|| {
                             FilesystemError::Parse(format!("INDX block {i} has a bad node header"))
@@ -3348,14 +4197,14 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                         es + self.find_index_insert_position(&block[es..ee], &pending)
                     };
                     if splice_into_indx(&mut block, pos, &pending) {
-                        put_indx_block(&mut stream, i, block_size, &mut block)?;
+                        blocks.put(i, &mut block);
                         break;
                     }
 
                     // Node is full: split it around the median.
                     let (left_entries, median, right_entries, end_sentinel) =
                         split_indx_entries(&block, pos, &pending)?;
-                    let new_i = self.append_index_block(record, &mut stream, block_size)?;
+                    let new_i = self.append_index_block(record, &mut blocks)?;
 
                     // Left keeps this block's VCN; a median child pointer, if
                     // any, becomes the left node's end-sentinel sub-node.
@@ -3369,14 +4218,14 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                         &left_entries,
                         &left_end,
                     )?;
-                    put_indx_block(&mut stream, i, block_size, &mut left)?;
+                    blocks.put(i, &mut left);
                     let mut right = build_indx_block(
                         block_size,
                         self.block_index_to_vcn(new_i, block_size),
                         &right_entries,
                         &end_sentinel,
                     )?;
-                    put_indx_block(&mut stream, new_i, block_size, &mut right)?;
+                    blocks.put(new_i, &mut right);
 
                     // The entry that routed here now covers only the right half.
                     let (parent, routed_off) = path.pop().ok_or_else(|| {
@@ -3395,14 +4244,14 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                             set_entry_sub_vcn_at(record, r.entries_start + routed_off, right_vcn)?;
                         }
                         Some(p) => {
-                            let mut pblock = get_indx_block(&stream, p, block_size)?;
+                            let mut pblock = self.index_block(&blocks, p)?;
                             let (es, _, _) = indx_entry_bounds(&pblock).ok_or_else(|| {
                                 FilesystemError::Parse(format!(
                                     "INDX block {p} has a bad node header"
                                 ))
                             })?;
                             set_entry_sub_vcn_at(&mut pblock, es + routed_off, right_vcn)?;
-                            put_indx_block(&mut stream, p, block_size, &mut pblock)?;
+                            blocks.put(p, &mut pblock);
                         }
                     }
 
@@ -3417,7 +4266,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                     // The root is full: its entries move down into a fresh INDX
                     // node and the root keeps one sentinel pointing there, so the
                     // tree gains a level and the median goes into that node (F-012).
-                    let new_i = self.append_index_block(record, &mut stream, block_size)?;
+                    let new_i = self.append_index_block(record, &mut blocks)?;
                     let new_vcn = self.block_index_to_vcn(new_i, block_size);
                     let r = parse_root_node(record, self.index_record_size).ok_or_else(|| {
                         FilesystemError::Parse(
@@ -3427,7 +4276,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                     let entries = record[r.entries_start..r.entries_end].to_vec();
                     let (body, end) = split_end_sentinel(&entries)?;
                     let mut node = build_indx_block(block_size, new_vcn, &body, &end)?;
-                    put_indx_block(&mut stream, new_i, block_size, &mut node)?;
+                    blocks.put(new_i, &mut node);
                     self.splice_out_of_root(record, r.entries_start, entries.len());
                     if !self.try_splice_into_root(
                         record,
@@ -3444,16 +4293,58 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             }
         }
 
-        self.write_i30_allocation(record, &stream)?;
+        self.write_index_blocks(&blocks)?;
         self.write_mft_record(parent_record_num, record)?;
         Ok(())
     }
 
     /// Find the sorted insertion position in an index entry list.
+    /// Read `$UpCase` once; the formatter's table stands in when the volume's cannot be read.
+    fn ensure_upcase(&mut self) {
+        if self.upcase.is_some() {
+            return;
+        }
+        let read = self
+            .read_mft_record(MFT_RECORD_UPCASE)
+            .ok()
+            .and_then(|rec| {
+                // Attributes sort by name, so the unnamed $DATA comes before $UpCase:$Info.
+                let attrs = parse_mft_attributes(&rec, self.mft_record_size);
+                let data = attrs
+                    .into_iter()
+                    .find(|a| a.attr_type == ATTR_DATA && a.name.is_empty())?;
+                self.read_attribute_data(&data, Some(UPCASE_BYTES as u64))
+                    .ok()
+            });
+        let bytes = match read {
+            Some(b) if b.len() >= UPCASE_BYTES => b,
+            _ => crate::ntfs_tables::UPCASE.to_vec(),
+        };
+        self.upcase = Some(utf16_units(&bytes[..UPCASE_BYTES]));
+    }
+
+    /// An index entry's name folded through `$UpCase`: the key `$I30` collates by.
+    fn collation_key(&self, entry: &[u8]) -> Vec<u16> {
+        let fold = |c: u16| match &self.upcase {
+            Some(t) => t[c as usize],
+            None => {
+                let i = 2 * c as usize;
+                u16::from_le_bytes([
+                    crate::ntfs_tables::UPCASE[i],
+                    crate::ntfs_tables::UPCASE[i + 1],
+                ])
+            }
+        };
+        index_entry_name_units(entry)
+            .into_iter()
+            .map(fold)
+            .collect()
+    }
+
     /// Returns byte offset within the entries data where the new entry should go
     /// (before the end sentinel).
     fn find_index_insert_position(&self, entries_data: &[u8], new_entry: &[u8]) -> usize {
-        let new_name = extract_name_from_index_entry(new_entry);
+        let new_key = self.collation_key(new_entry);
         let mut pos = 0;
 
         while pos + 16 <= entries_data.len() {
@@ -3475,9 +4366,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
                 return pos;
             }
 
-            // Compare names for sorted insertion
-            let existing_name = extract_name_from_index_entry(&entries_data[pos..pos + entry_len]);
-            if new_name.to_uppercase() < existing_name.to_uppercase() {
+            if new_key < self.collation_key(&entries_data[pos..pos + entry_len]) {
                 return pos;
             }
 
@@ -3493,6 +4382,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         parent_record_num: u64,
         name: &str,
     ) -> Result<(), FilesystemError> {
+        self.ensure_upcase();
         let mut record = self.read_mft_record(parent_record_num)?;
 
         let Some(root) = parse_root_node(&record, self.index_record_size) else {
@@ -3757,6 +4647,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
 
     /// Write `bytes` at absolute offset `off` (boot region / mirror patches).
     pub(crate) fn fsck_write_raw(&mut self, off: u64, bytes: &[u8]) -> Result<(), FilesystemError> {
+        self.full_below = [0; 2];
         self.reader.seek(SeekFrom::Start(off))?;
         self.reader.write_all(bytes)?;
         Ok(())
@@ -3767,7 +4658,17 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// the on-disk bytes so we only touch the reconciled range.
     pub(crate) fn fsck_write_volume_bitmap(&mut self, bytes: &[u8]) -> Result<(), FilesystemError> {
         let runs = self.fsck_bitmap_data_runs()?;
-        self.write_data_to_runs(&runs, bytes)
+        self.write_volume_bitmap(bytes, &runs)
+    }
+
+    /// Give `$Bitmap` the length the volume's clusters need.
+    pub(crate) fn fsck_fit_volume_bitmap(&mut self) -> Result<(), FilesystemError> {
+        self.resize_volume_bitmap(self.total_sectors, self.total_sectors)
+    }
+
+    /// Overwrite `$MFT`'s own `$BITMAP` (one bit per record).
+    pub(crate) fn fsck_write_mft_bitmap(&mut self, bytes: &[u8]) -> Result<(), FilesystemError> {
+        self.write_mft_bitmap(bytes)
     }
 
     /// Flush the underlying writer once at the end of a repair pass.
@@ -3775,6 +4676,24 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         self.reader.flush()?;
         Ok(())
     }
+}
+
+/// The UTF-16 code units of an index entry's name, as stored.
+fn index_entry_name_units(entry: &[u8]) -> Vec<u16> {
+    let Some(content) = entry.get(16..).filter(|c| c.len() >= 66) else {
+        return Vec::new();
+    };
+    let n = content[64] as usize;
+    content
+        .get(66..66 + 2 * n)
+        .map(utf16_units)
+        .unwrap_or_default()
+}
+
+fn utf16_units(b: &[u8]) -> Vec<u16> {
+    b.chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect()
 }
 
 /// Extract the UTF-16LE name from an index entry's $FILE_NAME content.
@@ -4236,15 +5155,16 @@ fn set_entry_sub_vcn_at(buf: &mut [u8], abs_off: usize, vcn: u64) -> Result<(), 
     Ok(())
 }
 
-/// Pick the child to follow for `name_upper`: (entry offset, sub-node VCN).
-fn route_in_entries(region: &[u8], name_upper: &str) -> Result<(usize, u64), FilesystemError> {
+/// Pick the child to follow for `key`: (entry offset, sub-node VCN).
+fn route_in_entries(
+    region: &[u8],
+    key: &[u16],
+    collate: impl Fn(&[u8]) -> Vec<u16>,
+) -> Result<(usize, u64), FilesystemError> {
     for (off, len, flags) in walk_index_entries(region) {
         let is_end = flags & INDEX_ENTRY_END != 0;
-        if !is_end {
-            let entry_name = extract_name_from_index_entry(&region[off..off + len]).to_uppercase();
-            if name_upper >= entry_name.as_str() {
-                continue;
-            }
+        if !is_end && key >= collate(&region[off..off + len]).as_slice() {
+            continue;
         }
         let vcn = entry_sub_vcn(&region[off..off + len]).ok_or_else(|| {
             FilesystemError::Parse("internal index node entry has no sub-node VCN".into())
@@ -4503,94 +5423,20 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             parent.location
         };
 
+        self.refuse_listed_record(parent_record_num, "the folder")?;
         if self.name_exists_in_index(parent_record_num, name)? {
             return Err(FilesystemError::AlreadyExists(name.to_string()));
         }
 
-        // Determine resident vs non-resident threshold
-        // Approximate: record_size - header(0x38) - StdInfo(~72) - FileName(~104) - SD(~80) - DATA_header(~24) - end(4)
-        let overhead = 0x38 + 72 + 104 + 80 + 24 + 4;
-        let resident_threshold = (self.mft_record_size as usize).saturating_sub(overhead);
-
-        let data_attr = if data_len as usize <= resident_threshold {
-            // Resident $DATA lives inside the 1 KiB record, so buffering it is bounded.
-            let mut file_data = vec![0u8; data_len as usize];
-            data.read_exact(&mut file_data)
-                .map_err(FilesystemError::Io)?;
-            build_resident_attr(ATTR_DATA, &file_data)
-        } else {
-            // Non-resident: allocate clusters, then stream the source into them.
-            let clusters_needed = data_len.div_ceil(self.cluster_size) as u32;
-            let runs = self.allocate_volume_clusters(clusters_needed)?;
-            if let Err(e) = self.stream_into_runs(&runs, data, data_len) {
-                let _ = self.free_volume_clusters(&runs);
-                return Err(e);
-            }
-
-            let alloc_size = clusters_needed as u64 * self.cluster_size;
-            let mut attr = build_nonresident_attr(ATTR_DATA, &runs, data_len);
-            // Fix up allocated size
-            attr[0x28..0x30].copy_from_slice(&alloc_size.to_le_bytes());
-            attr
-        };
-
-        // The record is claimed only once the data is safely on disk, so a
-        // short or failing source leaves no orphan in the $MFT bitmap.
-        let (record_num, record_seq) = self.allocate_mft_record()?;
-
-        // Build attributes
-        // A parent with its own $SECURITY_DESCRIPTOR (our formatter's root) is
-        // inherited verbatim; otherwise 3.x volumes inherit the $Secure id.
-        let parent_sd = self.parent_sd_attr_value(parent_record_num);
-        let sec_id = (self.ntfs_version.0 >= 3).then(|| {
-            if parent_sd.is_some() {
-                0
-            } else {
-                self.read_parent_security_id(parent_record_num)
-            }
-        });
-        // One stamp for both structures: Windows writes them equal at creation.
-        // `options.unix_times` (when set) is a source mtime from an import /
-        // cross-fs copy; fall back to wall-clock `now` for a genuinely new file.
+        // `options.unix_times` (when set) is a source mtime from an import / cross-fs copy;
+        // fall back to wall-clock `now` for a genuinely new file.
         let stamp = options
             .unix_times
             .map(|t| disk_core::times::unix_to_filetime(t.mtime_or_now()))
             .unwrap_or_else(now_ntfs_timestamp);
-        let std_info = build_resident_attr(
-            ATTR_STANDARD_INFORMATION,
-            &build_standard_information(FILE_ATTR_ARCHIVE, sec_id, stamp),
-        );
-        let parent_ref = self.file_reference(parent_record_num);
-        let mut file_name_value = build_file_name_attr(parent_ref, name, false, data_len, stamp);
-        if data_len as usize > resident_threshold {
-            let alloc = data_len.div_ceil(self.cluster_size) * self.cluster_size;
-            file_name_value[40..48].copy_from_slice(&alloc.to_le_bytes());
-        }
-        let file_name_attr = build_resident_attr(ATTR_FILE_NAME, &file_name_value);
-
-        // 3.x resolves the ACL through $Secure by the inherited id; a per-file
-        // descriptor beside it is the 1.2 form, and Windows honours that instead.
-        let mut attrs = vec![std_info, file_name_attr];
-        if let Some(sd) = &parent_sd {
-            attrs.push(build_resident_attr(ATTR_SECURITY_DESCRIPTOR, sd));
-        } else if sec_id.is_none() {
-            let sd_value = self.read_parent_security_descriptor(parent_record_num)?;
-            attrs.push(build_resident_attr(ATTR_SECURITY_DESCRIPTOR, &sd_value));
-        }
-        attrs.push(data_attr);
-        let mut record = assemble_mft_record(
-            &attrs,
-            MFT_RECORD_IN_USE,
-            self.mft_record_size,
-            record_num,
-            record_seq,
-            self.ntfs_version.0,
-        );
-        self.write_mft_record(record_num, &mut record)?;
-
-        // Build index entry and insert
-        let index_entry = build_index_entry(record_num, record_seq, &file_name_value);
-        self.insert_index_entry(parent_record_num, &index_entry)?;
+        let details = Details::stamped(stamp);
+        let record_num =
+            self.create_file_with(parent_record_num, name, data, data_len, &details)?;
 
         let path = if parent.path == "/" {
             format!("/{name}")
@@ -4617,66 +5463,17 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             parent.location
         };
 
+        self.refuse_listed_record(parent_record_num, "the folder")?;
         if self.name_exists_in_index(parent_record_num, name)? {
             return Err(FilesystemError::AlreadyExists(name.to_string()));
         }
 
-        let (record_num, record_seq) = self.allocate_mft_record()?;
-
-        // A parent with its own $SECURITY_DESCRIPTOR (our formatter's root) is
-        // inherited verbatim; otherwise 3.x volumes inherit the $Secure id.
-        let parent_sd = self.parent_sd_attr_value(parent_record_num);
-        let sec_id = (self.ntfs_version.0 >= 3).then(|| {
-            if parent_sd.is_some() {
-                0
-            } else {
-                self.read_parent_security_id(parent_record_num)
-            }
-        });
-        // Directories carry no archive bit; their directory flag lives in $FILE_NAME.
         let stamp = options
             .unix_times
             .map(|t| disk_core::times::unix_to_filetime(t.mtime_or_now()))
             .unwrap_or_else(now_ntfs_timestamp);
-        let std_info = build_resident_attr(
-            ATTR_STANDARD_INFORMATION,
-            &build_standard_information(0, sec_id, stamp),
-        );
-        let parent_ref = self.file_reference(parent_record_num);
-        let file_name_value = build_file_name_attr(parent_ref, name, true, 0, stamp);
-        let file_name_attr = build_resident_attr(ATTR_FILE_NAME, &file_name_value);
-        let index_root = build_named_resident_attr(
-            ATTR_INDEX_ROOT,
-            "$I30",
-            &build_empty_index_root(
-                self.index_record_size,
-                self.cluster_size,
-                self.bytes_per_sector,
-                false,
-            ),
-        );
-
-        let mut attrs = vec![std_info, file_name_attr];
-        if let Some(sd) = &parent_sd {
-            attrs.push(build_resident_attr(ATTR_SECURITY_DESCRIPTOR, sd));
-        } else if sec_id.is_none() {
-            let sd_value = self.read_parent_security_descriptor(parent_record_num)?;
-            attrs.push(build_resident_attr(ATTR_SECURITY_DESCRIPTOR, &sd_value));
-        }
-        attrs.push(index_root);
-        let mut record = assemble_mft_record(
-            &attrs,
-            MFT_RECORD_IN_USE | MFT_RECORD_IS_DIRECTORY,
-            self.mft_record_size,
-            record_num,
-            record_seq,
-            self.ntfs_version.0,
-        );
-        self.write_mft_record(record_num, &mut record)?;
-
-        // Build index entry and insert
-        let index_entry = build_index_entry(record_num, record_seq, &file_name_value);
-        self.insert_index_entry(parent_record_num, &index_entry)?;
+        let details = Details::stamped(stamp);
+        let record_num = self.create_directory_with(parent_record_num, name, &details, 0)?;
 
         let path = if parent.path == "/" {
             format!("/{name}")
@@ -4710,39 +5507,51 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
         };
 
         let record_number = entry.location;
+        self.refuse_listed_record(parent_record_num, "the folder")?;
+        let listed = self.extension_records(record_number)?;
+        let mut records = vec![record_number];
+        records.extend(listed.iter().flatten());
+        let mut names = Vec::new();
+        for &n in &records {
+            names.extend(file_name_attrs(&self.read_mft_record(n)?));
+        }
+        let ours = Self::names_for(&names, parent_record_num, &entry.name);
+        if listed.is_some() && ours.len() != names.len() {
+            return Err(FilesystemError::Unsupported(
+                "the file has more hard links than one MFT record holds; removing one of them \
+                 is not supported"
+                    .into(),
+            ));
+        }
         if self.unlink_one_name(record_number, parent_record_num, &entry.name)? {
             return Ok(());
         }
 
         // Remove from parent's index, the DOS alias's entry included.
         self.remove_index_entry(parent_record_num, &entry.name)?;
-        if let Ok(record) = self.read_mft_record(record_number) {
-            let names = file_name_attrs(&record);
-            for i in Self::names_for(&names, parent_record_num, &entry.name) {
-                if names[i].namespace == 2 && !names[i].name.eq_ignore_ascii_case(&entry.name) {
-                    self.remove_alias_or_name(parent_record_num, &names[i])?;
-                }
+        for i in ours {
+            if names[i].namespace == 2 && !names[i].name.eq_ignore_ascii_case(&entry.name) {
+                self.remove_alias_or_name(parent_record_num, &names[i])?;
             }
         }
 
-        // Free data and index-allocation clusters if non-resident
-        if let Ok(record) = self.read_mft_record(record_number) {
-            let attrs = parse_mft_attributes(&record, self.mft_record_size);
-            for attr in &attrs {
-                if (attr.attr_type == ATTR_DATA || attr.attr_type == ATTR_INDEX_ALLOCATION)
-                    && !attr.resident
-                {
-                    let runs: Vec<(u64, u64)> = attr
-                        .data_runs
-                        .iter()
-                        .filter(|r| !r.sparse && r.cluster_offset >= 0)
-                        .map(|r| (r.cluster_offset as u64, r.length))
-                        .collect();
-                    if !runs.is_empty() {
-                        self.free_volume_clusters(&runs)?;
-                    }
+        // Free the clusters of every non-resident attribute, in every record.
+        for &n in &records {
+            let record = self.read_mft_record(n)?;
+            for attr in parse_mft_attributes(&record, self.mft_record_size) {
+                let runs: Vec<(u64, u64)> = attr
+                    .data_runs
+                    .iter()
+                    .filter(|r| !r.sparse && r.cluster_offset >= 0)
+                    .map(|r| (r.cluster_offset as u64, r.length))
+                    .collect();
+                if !runs.is_empty() {
+                    self.free_volume_clusters(&runs)?;
                 }
             }
+        }
+        for &n in listed.iter().flatten() {
+            self.free_mft_record(n)?;
         }
 
         // Free MFT record
@@ -4767,6 +5576,9 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             parent.location
         };
 
+        self.refuse_listed_record(parent_record_num, "the folder")?;
+        self.refuse_listed_record(entry.location, "the file")?;
+
         // The index reports the entry's own (case-folded) name, so reject a
         // collision only when the new name differs from the old one.
         if !new_name.eq_ignore_ascii_case(&entry.name)
@@ -4788,7 +5600,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             .and_then(|a| a.value.get(0..32).and_then(|s| s.try_into().ok()));
         let (alloc_size, real_size) = attrs
             .iter()
-            .find(|a| a.attr_type == ATTR_DATA)
+            .find(|a| a.attr_type == ATTR_DATA && a.name.is_empty())
             .map(|a| {
                 if a.resident {
                     let len = a.value.len() as u64;
@@ -4820,12 +5632,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
         let child_seq = u16::from_le_bytes([record[0x10], record[0x11]]);
         let names = file_name_attrs(&record);
         let ours = Self::names_for(&names, parent_record_num, &entry.name);
-        if ours.is_empty() {
-            self.remove_index_entry(parent_record_num, &entry.name)?;
-        }
-        for &i in &ours {
-            self.remove_alias_or_name(parent_record_num, &names[i])?;
-        }
+        let before = record.clone();
         let insert_at = ours.first().map(|&i| names[i].pos);
         for &i in ours.iter().rev() {
             remove_attr_at(&mut record, names[i].pos)?;
@@ -4841,12 +5648,31 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
         }
         let links = (names.len() - ours.len() + 1) as u16;
         record[0x12..0x14].copy_from_slice(&links.to_le_bytes());
+        // The old entries go only now that the new name is known to fit the record.
+        if ours.is_empty() {
+            self.remove_index_entry(parent_record_num, &entry.name)?;
+        }
+        for &i in &ours {
+            self.remove_alias_or_name(parent_record_num, &names[i])?;
+        }
         self.write_mft_record(record_number, &mut record)?;
 
         // 2) Key the parent index by the new name. The entry's MFT reference
         //    must carry the child's real sequence number, not a hardcoded 1.
         let index_entry = build_index_entry(record_number, child_seq, &new_fn_value);
-        self.insert_index_entry(parent_record_num, &index_entry)?;
+        if let Err(e) = self.insert_index_entry(parent_record_num, &index_entry) {
+            // Put the old name back; its entries were there a moment ago, so they fit.
+            let mut before = before;
+            self.write_mft_record(record_number, &mut before)?;
+            for &i in &ours {
+                let at = names[i].pos;
+                let len = u32::from_le_bytes(before[at + 16..at + 20].try_into().unwrap());
+                let value = before[at + 24..at + 24 + len as usize].to_vec();
+                let old = build_index_entry(record_number, child_seq, &value);
+                self.insert_index_entry(parent_record_num, &old)?;
+            }
+            return Err(e);
+        }
 
         Ok(())
     }
@@ -5148,6 +5974,12 @@ pub fn resize_ntfs_in_place(
         vbr[0x28], vbr[0x29], vbr[0x2A], vbr[0x2B], vbr[0x2C], vbr[0x2D], vbr[0x2E], vbr[0x2F],
     ]);
 
+    if old_total == new_total_sectors
+        && backup_boot_sector(file, partition_offset, &vbr) != old_total
+    {
+        return Ok(false);
+    }
+
     // The caller passes the partition's sector count; NTFS keeps its backup
     // boot sector in the last one, so the volume itself is a sector shorter.
     let new_total_sectors = new_total_sectors.saturating_sub(1);
@@ -5212,6 +6044,13 @@ pub fn resize_ntfs_in_place(
     let backup_offset = partition_offset + new_total_sectors * bytes_per_sector;
     file.seek(SeekFrom::Start(backup_offset))?;
     file.write_all(&vbr)?;
+    let listed = backup_boot_sector(file, partition_offset, &vbr);
+    if listed != new_total_sectors {
+        file.seek(SeekFrom::Start(
+            partition_offset + listed * bytes_per_sector,
+        ))?;
+        file.write_all(&vbr)?;
+    }
 
     log_cb(&format!(
         "NTFS: patched VBR and backup boot sector (total sectors: {})",
@@ -5231,8 +6070,46 @@ pub fn resize_ntfs_in_place(
     Ok(true)
 }
 
-/// Rewrite the backup boot sector (the sector after the volume) when it no
-/// longer matches the VBR; a packed stream ends before it. Ok(true) if written.
+/// The sector of the backup boot sector: the one after the volume, or on a volume NT 3.x
+/// formatted the middle one, which its `$Boot` lists. There "after" is the next partition.
+fn backup_boot_sector(file: &mut (impl Read + Seek), partition_offset: u64, vbr: &[u8]) -> u64 {
+    let total = u64::from_le_bytes(vbr[0x28..0x30].try_into().unwrap());
+    let per_cluster = vbr[0x0D] as u64;
+    let cluster = per_cluster * u16::from_le_bytes([vbr[0x0B], vbr[0x0C]]) as u64;
+    let record_size = match mft_record_bytes(vbr[0x40] as i8, cluster as u32) {
+        Some(n) if (1..=128).contains(&per_cluster) => n as usize,
+        _ => return total,
+    };
+    let mft = u64::from_le_bytes(vbr[0x30..0x38].try_into().unwrap());
+    let at = mft
+        .checked_mul(cluster)
+        .and_then(|b| b.checked_add(partition_offset + MFT_RECORD_BOOT * record_size as u64));
+    let mut record = vec![0u8; record_size];
+    let read = at.is_some_and(|at| {
+        file.seek(SeekFrom::Start(at)).is_ok() && file.read_exact(&mut record).is_ok()
+    });
+    if !read || &record[..4] != b"FILE" || apply_fixup(&mut record).is_err() {
+        return total;
+    }
+    let middle = total / 2;
+    let lcn = (middle / per_cluster) as i64;
+    let listed = parse_mft_attributes(&record, record_size as u32)
+        .iter()
+        .filter(|a| a.attr_type == ATTR_DATA && !a.resident)
+        .flat_map(|a| &a.data_runs)
+        .any(|r| {
+            let first = r.cluster_offset;
+            !r.sparse && first > 0 && (first..first + r.length as i64).contains(&lcn)
+        });
+    if listed {
+        middle
+    } else {
+        total
+    }
+}
+
+/// Rewrite the backup boot sector when it no longer matches the VBR; a packed stream
+/// ends before it. Ok(true) if written.
 pub fn ensure_backup_boot_sector(
     file: &mut (impl Read + Write + Seek),
     partition_offset: u64,
@@ -5248,20 +6125,11 @@ pub fn ensure_backup_boot_sector(
     if !(512..=4096).contains(&bytes_per_sector) {
         return Ok(false);
     }
-    let total_sectors = u64::from_le_bytes([
-        probe[0x28],
-        probe[0x29],
-        probe[0x2A],
-        probe[0x2B],
-        probe[0x2C],
-        probe[0x2D],
-        probe[0x2E],
-        probe[0x2F],
-    ]);
+    let backup_sector = backup_boot_sector(file, partition_offset, &probe);
     let mut vbr = vec![0u8; bytes_per_sector as usize];
     file.seek(SeekFrom::Start(partition_offset))?;
     file.read_exact(&mut vbr)?;
-    let backup_offset = partition_offset + total_sectors * bytes_per_sector;
+    let backup_offset = partition_offset + backup_sector * bytes_per_sector;
     let mut backup = vec![0u8; bytes_per_sector as usize];
     file.seek(SeekFrom::Start(backup_offset))?;
     match file.read_exact(&mut backup) {
@@ -5274,7 +6142,7 @@ pub fn ensure_backup_boot_sector(
     file.write_all(&vbr)?;
     log_cb(&format!(
         "NTFS: rewrote the backup boot sector at sector {}",
-        total_sectors
+        backup_sector
     ));
     Ok(true)
 }
@@ -5419,8 +6287,8 @@ pub fn patch_ntfs_hidden_sectors(
         ]);
         let bytes_per_sector = u16::from_le_bytes([vbr[0x0B], vbr[0x0C]]) as u64;
         if total_sectors > 0 && bytes_per_sector > 0 {
-            // TotalSectors excludes the backup boot sector, which follows it.
-            let backup_offset = partition_offset + total_sectors * bytes_per_sector;
+            let backup_sector = backup_boot_sector(file, partition_offset, &vbr);
+            let backup_offset = partition_offset + backup_sector * bytes_per_sector;
             crate::patch::write_sector_at(file, backup_offset, &vbr)?;
         }
 
@@ -5447,6 +6315,173 @@ mod tests {
     use super::*;
     use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions, EditableFilesystem};
     use std::io::Cursor;
+
+    /// Move a directory's `$I30` attributes, or a file's `$DATA`, to an extension record
+    /// behind an `$ATTRIBUTE_LIST`, as Windows does when the base record is full.
+    fn spill(fs: &mut NtfsFilesystem<Cursor<Vec<u8>>>, rec: u64, moved: &[u32]) -> u64 {
+        let (ext, _) = fs.allocate_mft_record().unwrap();
+        let mut base = fs.read_mft_record(rec).unwrap();
+        let is_dir = base[0x16] & 2;
+        let mut other = fs.read_mft_record(ext).unwrap();
+        let first = u16::from_le_bytes([base[0x14], base[0x15]]) as usize;
+        let (mut at, mut other_at) = (first, 0x38);
+        let (mut list, mut list_at) = (Vec::new(), first);
+        loop {
+            let kind = u32::from_le_bytes(base[at..at + 4].try_into().unwrap());
+            if kind == ATTR_END {
+                break;
+            }
+            let len = u32::from_le_bytes(base[at + 4..at + 8].try_into().unwrap()) as usize;
+            let attr = base[at..at + len].to_vec();
+            let name = &attr[attr[10] as usize..][..attr[9] as usize * 2];
+            let holder = if moved.contains(&kind) { ext } else { rec };
+            let size = (0x1A + name.len() + 7) & !7;
+            let mut e = vec![0u8; size];
+            e[..4].copy_from_slice(&attr[..4]);
+            e[4..6].copy_from_slice(&(size as u16).to_le_bytes());
+            e[6] = attr[9];
+            e[7] = 0x1A;
+            e[16..24].copy_from_slice(&fs.file_reference(holder).to_le_bytes());
+            e[24..26].copy_from_slice(&attr[14..16]);
+            e[0x1A..0x1A + name.len()].copy_from_slice(name);
+            list.extend(e);
+            if holder == ext {
+                insert_attr_at(&mut other, other_at, &attr).unwrap();
+                other_at += len;
+                remove_attr_at(&mut base, at).unwrap();
+            } else {
+                at += len;
+                if kind == ATTR_STANDARD_INFORMATION {
+                    list_at = at;
+                }
+            }
+        }
+        let mut attr = build_resident_attr(ATTR_ATTRIBUTE_LIST, &list);
+        attr[14..16].copy_from_slice(&[0x40, 0]);
+        insert_attr_at(&mut base, list_at, &attr).unwrap();
+        base[0x28..0x2A].copy_from_slice(&[0x41, 0]);
+        other[0x28..0x2A].copy_from_slice(&[0x41, 0]);
+        other[0x16] = 1 | is_dir;
+        other[0x2C..0x30].copy_from_slice(&(ext as u32).to_le_bytes());
+        set_record_used_size(&mut other, other_at + 8);
+        let base_ref = fs.file_reference(rec);
+        other[0x20..0x28].copy_from_slice(&base_ref.to_le_bytes());
+        fs.write_mft_record(rec, &mut base).unwrap();
+        fs.write_mft_record(ext, &mut other).unwrap();
+        ext
+    }
+
+    /// An index whose blocks land between the files it lists stopped fitting its record at
+    /// some 1300 files; it moves into one piece now.
+    #[test]
+    fn a_folder_takes_thousands_of_files_written_one_by_one() {
+        let mut img = Cursor::new(Vec::new());
+        let geometry = crate::ntfs_format::NtfsGeometry::with_cluster_size(512, 512).unwrap();
+        let params = crate::ntfs_format::NtfsFormatParams {
+            total_size: 64 * 1024 * 1024,
+            geometry,
+            mft_records_hint: 64,
+            label: None,
+        };
+        crate::ntfs_format::create_ntfs(&mut img, &params).unwrap();
+        let mut fs = NtfsFilesystem::open(img, 0).unwrap();
+        let root = fs.root().unwrap();
+        let dir = fs
+            .create_directory(&root, "d", &CreateDirectoryOptions::default())
+            .unwrap();
+        let opts = CreateFileOptions::default();
+        for i in 0..2500 {
+            let name = format!("a file with a reasonably long name, number {i:05}.txt");
+            fs.create_file(&dir, &name, &mut Cursor::new([1u8; 900]), 900, &opts)
+                .unwrap();
+        }
+        assert_eq!(fs.list_directory(&dir).unwrap().len(), 2500);
+        let r = fs.fsck().unwrap().unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+
+        // One insert can move an index twice; every piece left behind is freed, not the last alone.
+        let mut record = fs.read_mft_record(dir.location).unwrap();
+        let mut blocks = fs.index_blocks(&record, 4096).unwrap();
+        let (mut held, mut moves) = (0, 0);
+        fs.index_allocations.clear();
+        for _ in 0..2 {
+            // Leave the record too full to list another piece.
+            let end = record_used_size(&record) - 8;
+            let filler = (record.len() - end - 8) & !7;
+            if filler >= 0x18 {
+                let pad = build_resident_attr(0x100, &vec![0u8; filler - 0x18]);
+                insert_attr_at(&mut record, end, &pad).unwrap();
+            }
+            // A cluster taken after the index keeps its next block from joining on.
+            fs.allocate_volume_clusters(1).unwrap();
+            let before = fs.index_released.len();
+            fs.append_index_block(&mut record, &mut blocks).unwrap();
+            moves += (fs.index_released.len() > before) as u32;
+            held = blocks.count * 8;
+        }
+        assert_eq!(moves, 2);
+        let sum = |runs: &[(u64, u64)]| runs.iter().map(|r| r.1).sum::<u64>();
+        let was = held - 16;
+        assert_eq!(
+            sum(&fs.index_allocations) + was - sum(&fs.index_released),
+            held,
+            "all that is not in use is released"
+        );
+    }
+
+    /// NT 3.51 left `Mozilla Firefox` so: it listed as empty, and its files went missing.
+    #[test]
+    fn records_behind_an_attribute_list_read_and_are_not_half_edited() {
+        let mut img = Cursor::new(Vec::new());
+        crate::ntfs_format::create_blank_ntfs(&mut img, 16 * 1024 * 1024, 128, None).unwrap();
+        let mut fs = NtfsFilesystem::open(img, 0).unwrap();
+        let root = fs.root().unwrap();
+        let opts = CreateFileOptions::default();
+        let body = vec![7u8; 9000];
+        let dir = fs
+            .create_directory(&root, "d", &CreateDirectoryOptions::default())
+            .unwrap();
+        let add = |fs: &mut NtfsFilesystem<_>, at: &FileEntry, name: &str| {
+            fs.create_file(at, name, &mut Cursor::new(&body), 9000, &opts)
+        };
+        for i in 0..60 {
+            add(&mut fs, &dir, &format!("file number {i}")).unwrap();
+        }
+        let file = add(&mut fs, &root, "spilled").unwrap();
+        let free = fs.free_space().unwrap();
+        let index = [ATTR_INDEX_ROOT, ATTR_INDEX_ALLOCATION, ATTR_BITMAP];
+        spill(&mut fs, dir.location, &index);
+        let ext = spill(&mut fs, file.location, &[ATTR_DATA]);
+
+        let check = |fs: &mut NtfsFilesystem<_>, files: u32| {
+            let r = fs.fsck().unwrap().unwrap();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert_eq!(
+                (r.stats.files_checked, r.stats.directories_checked),
+                (files, 1)
+            );
+        };
+        check(&mut fs, 61);
+        let inside = fs.list_directory(&dir).unwrap();
+        assert_eq!(inside.len(), 60);
+        assert_eq!(fs.read_file(&file, 10_000).unwrap(), body);
+
+        let refused = |r: Result<(), FilesystemError>| {
+            assert!(matches!(r, Err(FilesystemError::Unsupported(_))), "{r:?}");
+        };
+        refused(add(&mut fs, &dir, "new").map(|_| ()));
+        refused(fs.delete_entry(&dir, &inside[0]));
+        refused(fs.rename(&dir, &inside[0], "other"));
+        refused(fs.rename(&root, &file, "other"));
+        check(&mut fs, 61);
+
+        // Deleting the file frees its second record and the clusters that record lists.
+        fs.delete_entry(&root, &file).unwrap();
+        assert!(fs.free_space().unwrap() > free);
+        let bm = fs.read_mft_bitmap().unwrap();
+        assert_eq!(bm[(ext / 8) as usize] & (1 << (ext % 8)), 0);
+        check(&mut fs, 60);
+    }
 
     /// F-012: a thousand entries push the index root down a level (and then
     /// some); the directory lists them all, empties, takes one more, and the
@@ -5895,6 +6930,17 @@ mod tests {
             .collect()
     }
 
+    /// `name` folded through the formatter's `$UpCase`, as the index collates it.
+    fn upcase_for_test(name: &str) -> String {
+        let t = utf16_units(crate::ntfs_tables::UPCASE);
+        String::from_utf16_lossy(
+            &name
+                .encode_utf16()
+                .map(|c| t[c as usize])
+                .collect::<Vec<_>>(),
+        )
+    }
+
     /// Recursively assert a node's entries are sorted, bounded, and that child
     /// pointers match the node kind; collects visited blocks and entry refs.
     #[allow(clippy::too_many_arguments)]
@@ -5924,7 +6970,7 @@ mod tests {
                 saw_end = true;
                 None
             } else {
-                let name = extract_name_from_index_entry(entry).to_uppercase();
+                let name = upcase_for_test(&extract_name_from_index_entry(entry));
                 if let Some(p) = &prev {
                     assert!(p.as_str() < name.as_str(), "sorted order: {p} !< {name}");
                 }
@@ -6787,7 +7833,7 @@ mod tests {
             (v.len(), id)
         }
 
-        // A volume our own formatter wrote: the root carries a real id, so it must be inherited.
+        // A volume our own formatter wrote: the root has its own descriptor, so no id.
         let mut blank = Cursor::new(Vec::new());
         crate::ntfs_format::create_blank_ntfs(&mut blank, 64 * 1024 * 1024, 64, Some("T")).unwrap();
         let mut img = blank.into_inner();
@@ -6795,7 +7841,7 @@ mod tests {
         let root = fs.root().unwrap();
         let (plen, pid) = sec_of(&mut fs, root.location);
         assert_eq!(plen, 72, "formatter writes the NTFS 3.x form");
-        assert_ne!(pid, 0);
+        assert_eq!(pid, 0, "chkdsk rejects an id beside a descriptor");
 
         let data = b"acl inheritance";
         let file = fs

@@ -24,8 +24,8 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::{
     TaskDialogIndirect, EM_SETSEL, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDCBF_CANCEL_BUTTON,
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TD_INFORMATION_ICON,
-    TD_WARNING_ICON,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS_NO_ICON,
+    TD_INFORMATION_ICON, TD_WARNING_ICON,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
@@ -417,10 +417,15 @@ fn task_dialog(
             pszButtonText: PCWSTR(l.as_ptr()),
         })
         .collect();
+    let mut flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    // A row of long buttons outgrows the screen: list them one under the other.
+    if buttons.iter().map(String::len).sum::<usize>() > 60 {
+        flags |= TDF_USE_COMMAND_LINKS_NO_ICON;
+    }
     let mut cfg = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: owner,
-        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        dwFlags: flags,
         pszWindowTitle: PCWSTR(title_w.as_ptr()),
         pszContent: PCWSTR(message_w.as_ptr()),
         cButtons: specs.len() as u32,

@@ -15,7 +15,7 @@
 <dt><code>&lt;IMAGE&gt;</code></dt>
 <dd>Image reference (`path` or `path@N` for the 1-based partition index)</dd>
 <dt><code>&lt;PATH&gt;</code></dt>
-<dd>Path or glob pattern inside the filesystem. Patterns containing `*`, `?`, `[`, or `{` walk the volume and delete every match. Pass `--literal` to delete a single path verbatim when its name contains those characters. A literal `/` in a name is written `\/` (or use a `:`-separated path on HFS / HFS+, which also forces literal)</dd>
+<dd>Path or glob pattern inside the filesystem (one exact path on a remote `rb://` image). Patterns containing `*`, `?`, `[`, or `{` walk the volume and delete every match. Pass `--literal` to delete a single path verbatim when its name contains those characters. A literal `/` in a name is written `\/` (or use a `:`-separated path on HFS / HFS+, which also forces literal)</dd>
 </dl>
 <h2>Options</h2>
 <dl class="args">

@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{purpose, push_log, HostRequest, InspectController, LogSink, Source};
+use crate::controller::build_disk::{FsChoice, NTFS_VERSIONS};
 use crate::controller::log::LogLevel;
-use crate::controller::{ConfirmSpec, Effect};
+use crate::controller::{Choice, ChoiceSpec, ConfirmSpec, Effect};
 use crate::fs::make_bootable::{
     Assessment, BootDiskKind, DriverSource, MakeBootableOptions, MakeBootableReport,
 };
 use crate::fs::{FsckResult, RepairReport};
+use crate::model::format::{FsKind, NtfsVersion};
 use crate::model::fsck_runner::{FsckRun, FsckSource, FsckTarget};
 use crate::model::job::{Job, JobCtx, Snapshot};
 use crate::model::partition_editor::PartitionEditor;
@@ -54,6 +56,10 @@ pub(super) struct ToolState {
     expand_chd: bool,
     repack: Option<Job<()>>,
     pending_repack: Option<(u64, u64, String)>,
+    /// What `repack` is doing, for its last log line.
+    repack_name: &'static str,
+    /// The NTFS partition being asked about: its offset and size, and the versions offered.
+    pending_ntfs: Option<(u64, u64, Vec<NtfsVersion>)>,
     swab: Option<Job<()>>,
     /// Convert ICON Disk: the copy being written for the other release.
     icon_rebase: Option<Job<Vec<crate::rbformats::icon_hd::Rebased>>>,
@@ -81,6 +87,7 @@ impl ToolState {
         self.fsck_open = false;
         self.repair_target = None;
         self.pending_repack = None;
+        self.pending_ntfs = None;
         self.boot_pending = None;
         self.table_asked = None;
         // Its rows describe the table read before: applied to another one they delete or resize
@@ -1139,6 +1146,87 @@ impl InspectController {
         self.found.disk_size = grown.map(Some);
     }
 
+    // --- NTFS version -------------------------------------------------------------------
+
+    pub(super) fn ask_ntfs_version(&mut self, index: usize) -> Vec<Effect> {
+        let Some(part) = self.found.partitions.iter().find(|p| p.index == index) else {
+            return Vec::new();
+        };
+        if !self.row_actions(part).ntfs_version {
+            return Vec::new();
+        }
+        let (offset, size) = (part.byte_offset(), part.size_bytes);
+        let path = self.image_path().map(|p| p.to_path_buf());
+        let now = path.and_then(|p| crate::model::ntfs_version::version_at(&p, offset));
+        let others: Vec<NtfsVersion> = NTFS_VERSIONS
+            .iter()
+            .map(|(v, _)| *v)
+            .filter(|v| Some(*v) != now)
+            .collect();
+        // Cancel comes first: a shell's Enter takes the first answer.
+        let mut choices = vec![Choice {
+            label: "Cancel".into(),
+            key: 'c',
+        }];
+        choices.extend(others.iter().map(|&v| Choice {
+            label: ntfs_label(v),
+            key: match v {
+                NtfsVersion::V1_2 => 'n',
+                NtfsVersion::V3_0 => '2',
+                NtfsVersion::V3_1Xp => 'x',
+                NtfsVersion::V3_1 => '7',
+            },
+        }));
+        let now = now.map_or(String::new(), |v| {
+            format!("This volume is {}.\n\n", ntfs_label(v))
+        });
+        self.tools.pending_ntfs = Some((offset, size, others));
+        vec![Effect::Choose(ChoiceSpec {
+            purpose: purpose::NTFS_VERSION,
+            title: "Convert NTFS volume".into(),
+            message: format!(
+                "{now}Which version should it be? The partition is changed in place: back up \
+                 the image first."
+            ),
+            dismiss: 0,
+            choices,
+        })]
+    }
+
+    pub(super) fn ntfs_version_chosen(&mut self, choice: usize) {
+        let Some((offset, size, others)) = self.tools.pending_ntfs.take() else {
+            return;
+        };
+        let Some(&to) = choice.checked_sub(1).and_then(|i| others.get(i)) else {
+            return;
+        };
+        let Some(path) = self.image_path().map(|p| p.to_path_buf()) else {
+            self.error("No image file loaded to convert.");
+            return;
+        };
+        // The browse view's handles go first so the conversion can rewrite the volume.
+        if !self.ready_to_write() {
+            return;
+        }
+        self.info(format!("Converting the volume to {}...", ntfs_label(to)));
+        let sink = Arc::clone(&self.log);
+        self.tools.repack_name = "NTFS conversion";
+        self.tools.repack = Some(self.spawn("Converting NTFS...", move |job| {
+            job.set_can_cancel(false);
+            let mut log = |line: &str| drain(&sink, &mut vec![line.to_string()]);
+            let said = crate::model::ntfs_version::convert_image(
+                &path,
+                offset,
+                size,
+                to,
+                &mut log,
+                &mut |done, total| job.set_bytes(done, total),
+            )?;
+            log(&said);
+            Ok(())
+        }));
+    }
+
     // --- Defragment (Human68k) ----------------------------------------------------------
 
     pub(super) fn ask_defragment(&mut self, index: usize) -> Vec<Effect> {
@@ -1180,6 +1268,7 @@ impl InspectController {
         }
         self.info("Starting Human68k defragment (repack)...");
         let sink = Arc::clone(&self.log);
+        self.tools.repack_name = "Defragment";
         self.tools.repack = Some(self.spawn("Defragmenting...", move |job| {
             job.set_can_cancel(false);
             let status = crate::model::repack_runner::spawn(path, offset, size);
@@ -1385,11 +1474,11 @@ impl InspectController {
             self.tools.repack = None;
             match done {
                 Ok(()) => {
-                    self.info("Defragment complete.");
+                    self.info(format!("{} complete.", self.tools.repack_name));
                     // The layout inside the partition changed.
                     self.reinspect();
                 }
-                Err(e) => self.error(format!("Defragment failed: {e}")),
+                Err(e) => self.error(format!("{} failed: {e:#}", self.tools.repack_name)),
             }
         }
         if let Some(done) = self.tools.icon_rebase.as_ref().and_then(finished) {
@@ -1483,6 +1572,16 @@ fn describe_edit(edit: &crate::partition::editor::PartitionTableEdit) -> String 
 }
 
 /// Move a runner's log lines into the log panel.
+/// `NTFS 3.0 (Windows 2000)`: the same words Build Disk lists.
+fn ntfs_label(version: NtfsVersion) -> String {
+    FsChoice {
+        kind: FsKind::Ntfs,
+        ntfs: Some(version),
+        fat32: false,
+    }
+    .label()
+}
+
 pub(super) fn drain(sink: &LogSink, lines: &mut Vec<String>) {
     if lines.is_empty() {
         return;

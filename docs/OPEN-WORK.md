@@ -315,6 +315,31 @@ folder of tape files.
 
 ---
 
+### 3.7 NTFS fsck — from v1 to Windows-written volumes
+
+All phases of [`ntfs_fsck_plan.md`](ntfs_fsck_plan.md) are done; it lists the fixtures
+and chkdsk's verdicts. Still open there: the optional Windows 7 fixture. 2000, Server 2003 and Windows 7 were
+tested live ([results](ntfs_format_cleanroom_notes.md#ntfs-30-and-31-by-windows-version)), and
+volumes convert between versions ([how](ntfs_format_cleanroom_notes.md#converting-between-versions)).
+Phase 0 (2026-12-17): `scripts/ntfs-chkdsk.ps1` (host chkdsk, read-only attach) and
+`scripts/ntfs-fixtures.ps1` (Windows 11 fixtures with verdicts, now in the corpus).
+Phase 1 (fs-pc 0.2.3): the volume-level checks and the refusal to repair an unclean volume.
+Phase 2 (fs-pc 0.2.4): per-record checks and
+`$MFT:$BITMAP` repair, clean on every real disk. The 3.1 formatter now lays out
+records 12-23 as Server 2003 does (fs-pc 0.2.5). Phase 3 (fs-pc 0.2.6): index checks,
+report-only; chkdsk accepts what `LinkCount` warns of.
+Phase 4 (fs-pc 0.2.8): system-file checks, report-only, matched against chkdsk on a set
+of damaged volumes. chkdsk calls new 3.1 volumes clean at every cluster size and volume size
+tried. New 1.2 volumes draw the two complaints a genuine NT 4.0 volume does (`$UpCase`,
+`$AttrDef`) and no others. NT 4.0's own chkdsk finds them clean, and NT 3.51
+writes to them ([results](ntfs_format_cleanroom_notes.md#on-real-windows-nt-2026-12-18)).
+Open: a directory or hard-linked file spread over several MFT records (`$ATTRIBUTE_LIST`)
+reads, but adding to, renaming in or unlinking from it is refused.
+
+The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
+through the volume's `$UpCase`); chkdsk finds a `win11-basic` copy with `st.txt`
+and `ßa.txt` added clean.
+
 ## 4. Clonezilla import — remaining gaps
 
 GPT support shipped. The remaining gaps are LVM and RAID. Both are real

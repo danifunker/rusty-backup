@@ -578,7 +578,9 @@ pub struct VolumeArgs {
     pub sector_size: Option<u32>,
 
     /// NTFS only: on-disk version. `1.2` (alias `nt4`) mounts on Windows NT 3.5 / 3.51 / 4.0
-    /// and every later Windows; `3.1` (alias `xp`, the default) needs Windows XP or later.
+    /// and every later Windows. `3.0` (alias `2000`), `xp` (3.1 as XP and Server 2003 make it)
+    /// and `3.1` (as Windows 7 and later make it, the default) mount on Windows 2000 and later;
+    /// pick the Windows it is for, whose chkdsk then finds the volume clean.
     #[arg(long = "ntfs-version", value_enum)]
     pub ntfs_version: Option<NtfsVersionArg>,
 }
@@ -588,14 +590,30 @@ pub struct VolumeArgs {
 pub enum NtfsVersionArg {
     #[value(name = "1.2", alias = "nt4", alias = "nt35")]
     V1_2,
-    #[value(name = "3.1", alias = "xp")]
+    #[value(name = "3.0", alias = "2000", alias = "w2k")]
+    V3_0,
+    #[value(name = "xp", alias = "2003", alias = "3.1-xp")]
+    Xp,
+    #[value(name = "3.1", alias = "win7")]
     V3_1,
 }
 
 impl NtfsVersionArg {
+    /// The value as typed.
+    pub fn name(self) -> &'static str {
+        match self {
+            NtfsVersionArg::V1_2 => "1.2",
+            NtfsVersionArg::V3_0 => "3.0",
+            NtfsVersionArg::Xp => "xp",
+            NtfsVersionArg::V3_1 => "3.1",
+        }
+    }
+
     pub fn version(self) -> crate::model::format::NtfsVersion {
         match self {
             NtfsVersionArg::V1_2 => crate::model::format::NtfsVersion::V1_2,
+            NtfsVersionArg::V3_0 => crate::model::format::NtfsVersion::V3_0,
+            NtfsVersionArg::Xp => crate::model::format::NtfsVersion::V3_1Xp,
             NtfsVersionArg::V3_1 => crate::model::format::NtfsVersion::V3_1,
         }
     }

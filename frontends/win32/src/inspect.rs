@@ -15,8 +15,8 @@ use rusty_backup::controller::app::{
     unelevated_device_note, DiskDevice, Notify, Progress, RecentHandle, RecentMode, Snapshot,
 };
 use rusty_backup::controller::inspect::{
-    format_size, ids, purpose, HostRequest, InspectAction, InspectController, InspectServices,
-    InspectSource, JobRegistry, LayoutSegment, MinCell, PartitionRow,
+    format_size, ids, labels, purpose, HostRequest, InspectAction, InspectController,
+    InspectServices, InspectSource, JobRegistry, LayoutSegment, MinCell, PartitionRow,
 };
 use rusty_backup::controller::log::LogLevel;
 use rusty_backup::controller::remote_pick::{
@@ -238,6 +238,7 @@ pub struct InspectScreen {
     check: HWND,
     expand: HWND,
     defragment: HWND,
+    ntfs_version: HWND,
     resize_alto: HWND,
     alto: RefCell<Option<Rc<AltoWindow>>>,
     browse: Rc<BrowseView>,
@@ -357,6 +358,7 @@ impl InspectScreen {
         let check = ui::button(page, "Check", ids::ROW_CHECK);
         let expand = ui::button(page, "Expand/Export...", ids::ROW_EXPAND_HFS);
         let defragment = ui::button(page, "Defragment...", ids::ROW_DEFRAGMENT);
+        let ntfs_version = ui::button(page, labels::ROW_NTFS_VERSION, ids::ROW_NTFS_VERSION);
         let resize_alto = ui::button(page, "Resize...", ids::ROW_RESIZE_ALTO);
         let browse = BrowseView::build(browse_page, notify.clone(), host.clone(), false);
         let screen = Rc::new_cyclic(|me: &Weak<InspectScreen>| InspectScreen {
@@ -421,6 +423,7 @@ impl InspectScreen {
             check,
             expand,
             defragment,
+            ntfs_version,
             resize_alto,
             alto: RefCell::default(),
             browse,
@@ -846,7 +849,8 @@ impl InspectScreen {
             }
             Reply::Confirmed { purpose, yes } => InspectAction::Confirmed { purpose, yes },
             // Inspect asks for neither text nor a choice and has no screen to leave.
-            Reply::Answered { .. } | Reply::Chose { .. } | Reply::CloseScreen => return,
+            Reply::Chose { purpose, choice } => InspectAction::Chose { purpose, choice },
+            Reply::Answered { .. } | Reply::CloseScreen => return,
         };
         self.apply(action);
     }
@@ -1083,6 +1087,8 @@ impl InspectScreen {
         ui::set_enabled(self.expand, acts.browse && acts.expand_hfs && !locked);
         ui::set_visible(self.defragment, acts.browse && acts.defragment);
         ui::set_enabled(self.defragment, !locked);
+        ui::set_visible(self.ntfs_version, acts.browse && acts.ntfs_version);
+        ui::set_enabled(self.ntfs_version, !locked);
         ui::set_visible(self.resize_alto, acts.browse && acts.resize_alto);
         ui::set_enabled(self.resize_alto, !locked);
     }
@@ -1387,6 +1393,7 @@ impl InspectScreen {
             Node::button(self.check, 80),
             Node::button(self.expand, 130),
             Node::button(self.defragment, 110),
+            Node::button(self.ntfs_version, 120),
             Node::button(self.resize_alto, 90),
             Node::Space(Size::Stretch(1)),
         ]));
@@ -1491,6 +1498,8 @@ impl Handler for InspectScreen {
                 InspectAction::ExpandHfs(index)
             } else if from == self.defragment {
                 InspectAction::Defragment(index)
+            } else if from == self.ntfs_version {
+                InspectAction::NtfsVersion(index)
             } else if from == self.resize_alto {
                 self.open_alto();
                 return;

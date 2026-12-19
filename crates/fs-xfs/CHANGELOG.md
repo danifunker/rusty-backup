@@ -3,6 +3,11 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.4
+
+### Changed
+- Builds clean under newer clippy (a duplicated `#[allow]`). No behaviour change.
+
 ## 0.2.2
 
 ### Fixed

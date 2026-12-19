@@ -1,0 +1,53 @@
+# NTFS Version... asks which Windows an NTFS volume is for. Cancel changes nothing; an answer
+# converts the volume in place and reads the disk again. The version it has is not offered, and
+# neither is the button on other filesystems.
+name = "Inspect: convert an NTFS volume for another Windows"
+vm = "inspect"
+
+[[step]]
+action = "OpenImage"
+arg = "$blank_fat"
+settle = true
+expect = { partitions = 1, can_change_ntfs_version = false }
+
+[[step]]
+action = "OpenImage"
+arg = "$ntfs"
+settle = true
+expect = { partitions = 1, can_change_ntfs_version = true }
+
+[[step]]
+action = "NtfsVersion"
+arg = 0
+effects = ["Choose"]
+
+# Cancel, XP / 2003, 2000, NT 4.0.
+[[step]]
+action = "Choose"
+arg = 0
+settle = true
+expect = { can_change_ntfs_version = true }
+
+[[step]]
+action = "NtfsVersion"
+arg = 0
+effects = ["Choose"]
+
+# Windows 2000: in place.
+[[step]]
+action = "Choose"
+arg = 2
+settle = true
+expect = { partitions = 1, log = "~Converted NTFS 3.1 to 3.0" }
+
+[[step]]
+action = "NtfsVersion"
+arg = 0
+effects = ["Choose"]
+
+# Cancel, 7 and later, XP / 2003, NT 4.0: rebuilt.
+[[step]]
+action = "Choose"
+arg = 3
+settle = true
+expect = { partitions = 1, log = "~Converted NTFS 3.0 to 1.2" }

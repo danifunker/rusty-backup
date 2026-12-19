@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8">
+<title>rb-cli convert-ntfs</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="breadcrumb"><a href="index.html">rb-cli</a> &raquo; <span>convert-ntfs</span></nav>
+<h1><code>rb-cli convert-ntfs</code></h1>
+<p>Convert an NTFS volume to the version another Windows uses: NT 4.0, 2000, XP / Server 2003, or Windows 7 and later. Writes a copy unless `--in-place`</p>
+<h2>Usage</h2>
+<pre><code>Usage: convert-ntfs [OPTIONS] --to &lt;TO&gt; &lt;IMAGE&gt;</code></pre>
+<h2>Arguments</h2>
+<dl class="args">
+<dt><code>&lt;IMAGE&gt;</code></dt>
+<dd>Image reference (`path` or `path@N` for the 1-based partition index)</dd>
+</dl>
+<h2>Options</h2>
+<dl class="args">
+<dt><code>--to</code></dt>
+<dd>The version to make it: `1.2` (NT 3.5 to 4.0), `3.0` (Windows 2000), `xp` (XP and Server 2003) or `3.1` (Windows 7 and later)</dd>
+<dt><code>--out</code></dt>
+<dd>Write the converted image here (default: `NAME-ntfs-VERSION.EXT` beside the image)</dd>
+<dt><code>--in-place</code></dt>
+<dd>Change the image itself instead of writing a copy</dd>
+<dt><code>--overwrite</code></dt>
+<dd>Replace the output file if it exists</dd>
+</dl>
+<footer>Auto-generated from the clap argument definitions in <code>src/cli/</code>. Re-run <code>cargo run --example generate_cli_docs</code> after grammar changes. rb-cli version reflects the binary built when this bundle was generated.</footer>
+</body></html>

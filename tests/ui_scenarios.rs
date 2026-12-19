@@ -474,6 +474,12 @@ impl Target for InspectTarget {
                         .map_err(|e| e.to_string())?;
                     std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
                     p
+                } else if arg == "$ntfs" {
+                    let p = self.dir.path().join("ntfs.img");
+                    let mut f = std::fs::File::create(&p).map_err(|e| e.to_string())?;
+                    fs_pc::ntfs_format::create_blank_ntfs(&mut f, 16 << 20, 64, None)
+                        .map_err(|e| e.to_string())?;
+                    p
                 } else if arg == "$mbr_gap" {
                     self.mbr_gap()?
                 } else if arg == "$two_fat" {
@@ -505,6 +511,11 @@ impl Target for InspectTarget {
                 let index = self.ctl.partitions().get(row).ok_or("no such row")?.index;
                 InspectAction::Check(index)
             }
+            "NtfsVersion" => InspectAction::NtfsVersion(self.row_index(arg)?),
+            "Choose" => InspectAction::Chose {
+                purpose: rusty_backup::controller::inspect::purpose::NTFS_VERSION,
+                choice: arg.and_then(Value::as_integer).ok_or("needs a number")? as usize,
+            },
             "Browse" => InspectAction::Browse(self.row_index(arg)?),
             "SwitchBrowse" => InspectAction::SwitchBrowse(self.row_index(arg)?),
             "SetBrowseDirty" => {
@@ -560,6 +571,12 @@ impl Target for InspectTarget {
                 Value::Boolean(self.ctl.fsck_view().is_some_and(|v| v.result.is_clean()))
             }
             "log" => Value::String(self.log.join("\n")),
+            "can_change_ntfs_version" => Value::Boolean(
+                self.ctl
+                    .rows()
+                    .first()
+                    .is_some_and(|r| r.actions.ntfs_version),
+            ),
             "browse_choices" => Value::Integer(self.ctl.browse_choices().len() as i64),
             "rows" => Value::Integer(self.ctl.rows().len() as i64),
             "last_row_number" => {

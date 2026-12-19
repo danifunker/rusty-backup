@@ -1,0 +1,246 @@
+# Tier 2 - NTFS fsck against volumes Windows 11 wrote, clean and known-bad.
+#
+# scripts/ntfs-fixtures.ps1 made the clean ones and scripts/ntfs-damage.py damaged one
+# thing in a copy of each bad one, so neither comes from rusty-backup. chkdsk's verdicts
+# and what each image holds are in docs/ntfs_fsck_plan.md.
+
+[meta]
+tier = 2
+group = "fs.ntfs.fsck"
+description = "fsck is silent on Windows' clean volumes and names the fault on each damaged one."
+
+[[case]]
+id = "fsck.ntfs.win11-basic"
+fixture = "fs.ntfs.win11-basic.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-c512"
+fixture = "fs.ntfs.win11-c512.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-c64k"
+fixture = "fs.ntfs.win11-c64k.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-attrlist"
+fixture = "fs.ntfs.win11-attrlist.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-mftfrag"
+fixture = "fs.ntfs.win11-mftfrag.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-features"
+fixture = "fs.ntfs.win11-features.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.win11-bigdir"
+fixture = "fs.ntfs.win11-bigdir.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_not_contains = ["ERROR", "WARN"]
+
+[[case]]
+id = "fsck.ntfs.bad-sds"
+fixture = "fs.ntfs.bad-sds.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SdsBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sds-both"
+fixture = "fs.ntfs.bad-sds-both.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SdsBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sii"
+fixture = "fs.ntfs.bad-sii.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SiiEntryBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sdh"
+fixture = "fs.ntfs.bad-sdh.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SdhEntryBad]", "[SecureIndexMismatch]"]
+
+[[case]]
+id = "fsck.ntfs.bad-secid"
+fixture = "fs.ntfs.bad-secid.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SecurityIdUnknown]"]
+
+[[case]]
+id = "fsck.ntfs.bad-objid"
+fixture = "fs.ntfs.bad-objid.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[ObjIdEntryBad]", "[ObjIdNotIndexed]"]
+
+[[case]]
+id = "fsck.ntfs.bad-reparse"
+fixture = "fs.ntfs.bad-reparse.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[ReparseEntryBad]", "[ReparseNotIndexed]"]
+
+[[case]]
+id = "fsck.ntfs.bad-upcase"
+fixture = "fs.ntfs.bad-upcase.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[UpCaseBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sysname"
+fixture = "fs.ntfs.bad-sysname.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SystemRecordName]"]
+
+[[case]]
+id = "fsck.ntfs.bad-sysflag"
+fixture = "fs.ntfs.bad-sysflag.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SystemRecordFlags]"]
+
+[[case]]
+id = "fsck.ntfs.bad-upcase-badinfo"
+fixture = "fs.ntfs.bad-upcase-badinfo.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[UpCaseBad]"]
+
+[[case]]
+id = "fsck.ntfs.bad-upcase-noinfo"
+fixture = "fs.ntfs.bad-upcase-noinfo.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[UpCaseInfoMissing]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.bad-secid-beside"
+fixture = "fs.ntfs.bad-secid-beside.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SecurityIdBeside]"]
+
+# Changes chkdsk accepts, so ours are warnings.
+
+[[case]]
+id = "fsck.ntfs.odd-owner"
+fixture = "fs.ntfs.odd-owner.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[QuotaOwnerUnknown]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.odd-links"
+fixture = "fs.ntfs.odd-links.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LinkCount]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.odd-links-attrlist"
+fixture = "fs.ntfs.odd-links-attrlist.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LinkCount]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.odd-links-low"
+fixture = "fs.ntfs.odd-links-low.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LinkCount]"]
+stdout_not_contains = ["ERROR"]
+
+# Volume states: dirty, and read raw while Windows still had them mounted.
+
+[[case]]
+id = "fsck.ntfs.win11-dirty"
+fixture = "fs.ntfs.win11-dirty.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[VolumeDirty]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.win11-unclean"
+fixture = "fs.ntfs.win11-unclean.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LogFileNotClean]", "[UpCaseInfoMissing]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.win11-unclean-flushed"
+fixture = "fs.ntfs.win11-unclean-flushed.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 0
+stdout_contains = ["[LogFileNotClean]"]
+stdout_not_contains = ["ERROR"]
+
+[[case]]
+id = "fsck.ntfs.win11-dirty-unclean"
+fixture = "fs.ntfs.win11-dirty-unclean.hd"
+[[case.step]]
+args = ["fsck", "{fixture}@1", "--checkonly"]
+expect_exit = 1
+stdout_contains = ["[SystemRecordName]", "[VolumeDirty]", "[LogFileNotClean]"]

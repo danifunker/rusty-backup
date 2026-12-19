@@ -3021,13 +3021,16 @@ mod commander_remote {
         assert_eq!(vm.volume().label, "DESTVOL");
         assert!(vm.base_stage_source().is_some());
 
-        // Delete and rename do not travel over the wire; a new folder does.
+        // A delete stages like a local one and undoes the same way; a rename is refused.
         vm.apply(A::Click {
             name: "SEED.BIN".into(),
             ctrl: false,
             shift: false,
         });
-        assert!(messages(&vm.apply(A::Delete))[0].contains("not supported"));
+        vm.apply(A::Delete);
+        assert_eq!(vm.queue.len(), 1);
+        vm.apply(A::Delete);
+        assert!(vm.queue.is_empty(), "a second Delete undoes it");
         assert!(
             messages(&vm.apply(A::RequestRename("SEED.BIN".into())))[0].contains("not supported")
         );
@@ -3110,6 +3113,32 @@ mod commander_remote {
         settle(&mut vm);
         assert!(vm.queue.is_empty(), "{:?}", vm.apply_report());
         assert_eq!(seed(&vm), b"replacement".len() as u64);
+    }
+
+    #[test]
+    fn delete_removes_the_file_from_the_remote_image() {
+        let (_dir, addr) = serve();
+        let mut vm = BrowserPaneController::new();
+        connect(&mut vm, &addr);
+        let click = |name: &str| A::Click {
+            name: name.into(),
+            ctrl: false,
+            shift: false,
+        };
+        // The daemon's own folders are not an image: nothing there can be deleted.
+        vm.apply(click("disk.img"));
+        assert!(messages(&vm.apply(A::Delete))[0].contains("remote folder"));
+        assert!(vm.queue.is_empty());
+
+        vm.apply(A::OpenRemoteImage("disk.img".into()));
+        settle(&mut vm);
+        vm.apply(click("SEED.BIN"));
+        vm.apply(A::Delete);
+        vm.apply(A::Apply);
+        let said = settle(&mut vm);
+        assert!(said.iter().any(|m| m == "applied 1 edit(s)."), "{said:?}");
+        assert!(vm.apply_report().is_none(), "{:?}", vm.apply_report());
+        assert!(names(&vm).is_empty(), "{:?}", names(&vm));
     }
 
     #[test]
@@ -3508,6 +3537,258 @@ fn folder_and_file(
     let sub = find(fs.list_directory(&root).unwrap(), "SUB");
     let prog = find(fs.list_directory(&sub).unwrap(), "PROG");
     [sub, prog]
+}
+
+/// A daemon over a temp folder holding a blank 4 MiB HFS image, and a session on that image.
+fn hfs_daemon() -> (
+    tempfile::TempDir,
+    String,
+    rusty_backup::model::browse_session::BrowseSession,
+) {
+    use rusty_backup::model::format::{format_to_file, FormatOptions, FsKind};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mac.img");
+    let opts = FormatOptions {
+        label: "VOL".into(),
+        ..Default::default()
+    };
+    format_to_file(&path, 4 << 20, FsKind::Hfs, &opts).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let root = dir.path().canonicalize().unwrap();
+    std::thread::spawn(move || {
+        let _ = serve_on(listener, root, None, true);
+    });
+    let session = rusty_backup::model::browse_session::BrowseSession {
+        source_path: Some(path),
+        partition_type_string: Some("Apple_HFS".into()),
+        ..Default::default()
+    };
+    (dir, addr, session)
+}
+
+/// Every path on the volume, and its fsck errors.
+fn tree_of(on: &rusty_backup::model::browse_session::BrowseSession) -> (Vec<String>, Vec<String>) {
+    let mut fs = on.open().unwrap();
+    let mut todo = vec![fs.root().unwrap()];
+    let mut paths = Vec::new();
+    while let Some(dir) = todo.pop() {
+        for e in fs.list_directory(&dir).unwrap() {
+            paths.push(e.path.clone());
+            if e.is_directory() {
+                todo.push(e);
+            }
+        }
+    }
+    paths.sort();
+    let report = fs.fsck().unwrap().unwrap();
+    let errors = report.errors.iter().map(|e| e.message.clone()).collect();
+    (paths, errors)
+}
+
+/// `/Keep`, `/Old` and `/Plug-ins/{In/Out, Deep/Inner}` on the volume.
+fn seed_for_deletes(on: &rusty_backup::model::browse_session::BrowseSession) {
+    use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions};
+    let (mut efs, commit) = on.open_editable().unwrap();
+    let root = efs.root().unwrap();
+    let (d, f) = (
+        CreateDirectoryOptions::default(),
+        CreateFileOptions::default(),
+    );
+    let plug = efs.create_directory(&root, "Plug-ins", &d).unwrap();
+    let deep = efs.create_directory(&plug, "Deep", &d).unwrap();
+    for (parent, name) in [
+        (&root, "Keep"),
+        (&root, "Old"),
+        (&plug, "In/Out"),
+        (&deep, "Inner"),
+    ] {
+        let mut data = std::io::Cursor::new(vec![7u8; 9000]);
+        efs.create_file(parent, name, &mut data, 9000, &f).unwrap();
+    }
+    efs.sync_metadata().unwrap();
+    drop(efs);
+    commit.commit().unwrap();
+}
+
+#[test]
+fn remote_deletes_take_files_folders_and_slash_names_in_one_batch_with_a_copy() {
+    use rusty_backup::model::commander_ops::apply_edits_to_remote_image;
+    use rusty_backup::model::edit_queue::StagedEdit;
+    use rusty_backup::model::img_at::PartSelector;
+
+    let (_dir, addr, on) = hfs_daemon();
+    seed_for_deletes(&on);
+    let blob = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(blob.path(), vec![9u8; 20_000]).unwrap();
+    let none: Option<PartSelector> = None;
+
+    let (mut remote, root, _) = RemoteFilesystem::open(&addr, "/mac.img", None).unwrap();
+    let list = remote.list_directory(&root).unwrap();
+    let find = |list: &[disk_core::entry::FileEntry], name: &str| {
+        list.iter().find(|e| e.name == name).expect(name).clone()
+    };
+    let plug = find(&list, "Plug-ins");
+    let inside = remote.list_directory(&plug).unwrap();
+    drop(remote);
+    let edits = [
+        StagedEdit::DeleteEntry {
+            parent: plug.clone(),
+            entry: find(&inside, "In/Out"),
+        },
+        StagedEdit::DeleteRecursive {
+            parent: plug,
+            entry: find(&inside, "Deep"),
+        },
+        StagedEdit::DeleteEntry {
+            parent: root.clone(),
+            entry: find(&list, "Old"),
+        },
+        // A new file under a deleted one's name.
+        StagedEdit::AddFile {
+            source: None,
+            parent: root,
+            name: "Old".into(),
+            host_path: blob.path().to_path_buf(),
+            size: 20_000,
+            prodos_type: None,
+            prodos_aux: None,
+            resource_fork: None,
+            hfs_type_override: None,
+            hfs_creator_override: None,
+            dates: None,
+            on_conflict: rusty_backup::fs::replace::OnConflict::Fail,
+        },
+    ];
+    apply_edits_to_remote_image(&addr, "/mac.img", none, &edits).unwrap();
+    let (paths, errors) = tree_of(&on);
+    assert_eq!(paths, ["/Keep", "/Old", "/Plug-ins"]);
+    assert_eq!(errors, Vec::<String>::new());
+    let mut fs = on.open().unwrap();
+    let root = fs.root().unwrap();
+    let old = find(&fs.list_directory(&root).unwrap(), "Old");
+    assert_eq!(old.size, 20_000);
+}
+
+/// A raw image is written in place, so a batch that stops must save what landed: otherwise the
+/// catalog still points a deleted file at space the batch reused.
+#[test]
+fn a_stopped_remote_batch_keeps_a_sound_volume_and_can_be_retried() {
+    let (_dir, addr, on) = hfs_daemon();
+    seed_for_deletes(&on);
+    let blob = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(blob.path(), vec![9u8; 9000]).unwrap();
+    let mut session = rusty_backup::remote::RemoteSession::connect(&addr).unwrap();
+    let sid = session.open_session("/mac.img", None).unwrap();
+    session.stage_delete(sid, "/", "Old", false).unwrap();
+    session
+        .stage_upload(sid, "/", "New", blob.path(), false, None, None)
+        .unwrap();
+    // A folder cannot take a file's name, so the batch stops here.
+    session.stage_mkdir(sid, "/", "Keep", None).unwrap();
+    let err = format!("{:#}", session.apply(sid).unwrap_err());
+    assert!(
+        err.contains("stopped after 2 edit(s); those were kept"),
+        "{err}"
+    );
+    let (paths, errors) = tree_of(&on);
+    assert!(paths.contains(&"/New".into()) && !paths.contains(&"/Old".into()));
+    assert_eq!(errors, Vec::<String>::new());
+
+    // Retrying finds "Old" already gone, which is what was asked for.
+    let sid = session.open_session("/mac.img", None).unwrap();
+    session.stage_delete(sid, "/", "Old", false).unwrap();
+    assert_eq!(session.apply(sid).unwrap(), 0);
+    // A folder needs `recursive`, and the root cannot be named.
+    let sid = session.open_session("/mac.img", None).unwrap();
+    for name in ["", "/", ".", ".."] {
+        assert!(
+            session.stage_delete(sid, "/", name, true).is_err(),
+            "{name:?}"
+        );
+    }
+    session.stage_delete(sid, "/", "Plug-ins", false).unwrap();
+    let err = format!("{:#}", session.apply(sid).unwrap_err());
+    assert!(err.contains("is a directory"), "{err}");
+    assert!(tree_of(&on).0.contains(&"/Plug-ins/Deep/Inner".into()));
+}
+
+/// A daemon from before deletes is refused before anything is sent, so no half batch lands.
+#[test]
+fn an_old_daemon_refuses_a_delete_before_any_upload() {
+    use rusty_backup::model::commander_ops::apply_edits_to_remote_image;
+    use rusty_backup::model::edit_queue::StagedEdit;
+    use rusty_backup::remote::protocol::{
+        read_control, write_control, Request, Response, CAP_FAMILY_F, CAP_METADATA,
+        PROTOCOL_VERSION,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let daemon = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut seen = Vec::new();
+        while let Ok(req) = read_control::<_, Request>(&mut conn) {
+            let reply = match &req {
+                Request::Hello { .. } => Response::Hello {
+                    version: PROTOCOL_VERSION,
+                    capabilities: CAP_FAMILY_F | CAP_METADATA,
+                    platform: "old".into(),
+                },
+                Request::OpenSession { .. } => Response::SessionOpened { session: 1 },
+                _ => Response::Ok,
+            };
+            let name = format!("{req:?}");
+            seen.push(name.split([' ', '{']).next().unwrap().to_string());
+            // The client hangs up without waiting for the answer to its goodbye.
+            if write_control(&mut conn, &reply).is_err() {
+                break;
+            }
+        }
+        seen
+    });
+    let root = disk_core::entry::FileEntry::root();
+    let new_folder = StagedEdit::CreateDirectory {
+        source: None,
+        parent: root.clone(),
+        name: "New".into(),
+        dates: None,
+    };
+    let entry = disk_core::entry::FileEntry::new_file("Old".into(), "/Old".into(), 1, 9);
+    let delete = StagedEdit::DeleteEntry {
+        parent: root,
+        entry,
+    };
+    let err = apply_edits_to_remote_image(&addr, "/x.img", None, &[new_folder, delete]);
+    let err = format!("{:#}", err.unwrap_err());
+    assert!(err.contains("too old to delete files"), "{err}");
+    let seen = daemon.join().unwrap();
+    assert!(
+        !seen.iter().any(|r| r.starts_with("Stage") || r == "Apply"),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn rm_works_on_a_remote_image() {
+    use std::process::Command;
+    let (_dir, addr, on) = hfs_daemon();
+    seed_for_deletes(&on);
+    let image = format!("rb://{addr}/mac.img");
+    let rm = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rb-cli"));
+        cmd.args(["rm", &image]).args(args).output().unwrap()
+    };
+    let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(rm(&["/Plug-ins/In\\/Out"]).status.success());
+    let out = rm(&["/Plug-ins"]);
+    assert!(!out.status.success() && said(&out).contains("is a directory"));
+    let out = rm(&["/Nope"]);
+    assert!(!out.status.success() && said(&out).contains("not found"));
+    let out = rm(&["/*"]);
+    assert!(!out.status.success() && said(&out).contains("patterns"));
+    assert_eq!(tree_of(&on).0.len(), 5);
+    assert!(rm(&["-r", "/Plug-ins"]).status.success());
+    assert_eq!(tree_of(&on).0, ["/Keep", "/Old"]);
 }
 
 /// Copies into and out of a remote image keep what a local copy keeps, on every family: all the

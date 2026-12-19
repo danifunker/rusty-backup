@@ -623,6 +623,30 @@ pub fn write_table<W: Write + Seek>(
     }
 }
 
+/// Sixty-four bits no other disk is likely to have, from the standard library's own seeding.
+fn fresh_bits() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
+/// An MBR disk signature of its own for each new disk: Windows tells disks apart by it, and
+/// from Vista on keeps the second of two that share one offline.
+pub fn fresh_disk_signature() -> u32 {
+    (fresh_bits() as u32).max(1)
+}
+
+/// A random (version 4) GUID, on disk in GPT's mixed-endian order.
+fn fresh_guid() -> gpt::Guid {
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&fresh_bits().to_le_bytes());
+    b[8..].copy_from_slice(&fresh_bits().to_le_bytes());
+    b[7] = (b[7] & 0x0F) | 0x40;
+    b[8] = (b[8] & 0x3F) | 0x80;
+    gpt::Guid::from_bytes(b)
+}
+
 fn write_mbr<W: Write + Seek>(out: &mut W, placed: &[Placed]) -> Result<()> {
     let mut entries: Vec<(u8, u32, u32, bool)> = Vec::with_capacity(placed.len());
     for p in placed {
@@ -640,7 +664,7 @@ fn write_mbr<W: Write + Seek>(out: &mut W, placed: &[Placed]) -> Result<()> {
             p.bootable,
         ));
     }
-    let bytes = mbr::build_minimal_mbr(0x5253_5459, &entries, 255, 63);
+    let bytes = mbr::build_minimal_mbr(fresh_disk_signature(), &entries, 255, 63);
     out.seek(SeekFrom::Start(0))?;
     out.write_all(&bytes).context("writing the MBR")?;
     Ok(())
@@ -655,7 +679,11 @@ fn write_gpt<W: Write + Seek>(out: &mut W, placed: &[Placed], disk_size: u64) ->
         let last = first + p.size_bytes / SECTOR - 1;
         entries.push((guid, first, last, p.name.clone()));
     }
-    let table = gpt::build_minimal_gpt(&entries, disk_size);
+    let mut table = gpt::build_minimal_gpt(&entries, disk_size);
+    table.header.disk_guid = fresh_guid();
+    for e in &mut table.entries {
+        e.unique_guid = fresh_guid();
+    }
     let disk_sectors = disk_size / SECTOR;
 
     // Protective MBR at LBA 0, primary GPT at 1..34, backup at the last 33.
@@ -1284,7 +1312,7 @@ fn write_solaris_x86<W: Write + Seek>(
     });
 
     let mbr = mbr::build_minimal_mbr(
-        0x5253_5459,
+        fresh_disk_signature(),
         &[(
             MBR_TYPE_SUNIXOS,
             part_start as u32,
@@ -1501,6 +1529,32 @@ mod tests {
             size,
             ..Default::default()
         }
+    }
+
+    /// Two disks built alike used to share one id, and Windows 7 kept the second offline.
+    #[test]
+    fn every_new_disk_has_its_own_id() {
+        use crate::partition::PartitionTable;
+        let built = |kind: TableKind, type_text: &str| {
+            let placed = [Placed {
+                start_lba: 2048,
+                size_bytes: 4 << 20,
+                type_text: type_text.into(),
+                name: "DATA".into(),
+                bootable: false,
+            }];
+            let mut out = std::io::Cursor::new(vec![0u8; 16 << 20]);
+            write_table(&mut out, kind, &placed, 16 << 20, Geometry::default()).unwrap();
+            PartitionTable::detect(&mut out).unwrap()
+        };
+        let mbr = || built(TableKind::Mbr, "0x07").disk_signature();
+        assert!(mbr() != 0 && mbr() != mbr());
+        let gpt = || match built(TableKind::Gpt, "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7") {
+            PartitionTable::Gpt { gpt, .. } => (gpt.header.disk_guid, gpt.entries[0].unique_guid),
+            _ => panic!("no GPT"),
+        };
+        let (a, b) = (gpt(), gpt());
+        assert!(a.0 != b.0 && a.1 != b.1 && a.0 != a.1);
     }
 
     #[test]

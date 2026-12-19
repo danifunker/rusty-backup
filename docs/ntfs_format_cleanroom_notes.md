@@ -42,6 +42,7 @@ reproduced verbatim from observed `mkntfs` output and the published tables:
 | `SECURE_SDH_IDXROOT` / `SECURE_SII_IDXROOT` | `$Secure` `$SDH`/`$SII` `$INDEX_ROOT` values. | Index over security ids/hashes → `$SDS` byte offsets. |
 | `UPCASE_INFO` | `$UpCase:$Info` (a CRC of the `$UpCase` table). | A checksum of `UPCASE`, geometry-independent. |
 | `EXTEND_I30_IDXROOT` | `$Extend` directory `$I30` `$INDEX_ROOT`. | MFT-reference index, no cluster references. |
+| `$Quota`, `$ObjId`, `$Reparse` | Records 24-26 and their view indexes, built in code. | Observed on volumes Windows 11 formatted; only the dates are ours. |
 
 The three **geometry-dependent** blobs that previously backed the formatter —
 `boot.bin`, `mft_records.bin`, `root_index.bin` — have been **deleted**; the
@@ -165,9 +166,9 @@ layout choices; the contiguous layout of the 3.1 formatter is kept.
 | `$AttrDef` | 36000 bytes, identical on all three (`nt4_attrdef.bin`) |
 | `$UpCase` table | NT writes the running build's table: Terminal Server and PowerPC agree, Workstation differs in 39 code points (Georgian, final sigma); the majority table is `nt4_upcase.bin` |
 | `$FILE_NAME` sizes | allocated and real sizes filled in for the metafiles (3.1 leaves them 0) |
-| User files | from record 16 (the MFT bitmap reserves 0-15; 3.x reserves 0-23) |
+| User files | from record 16 (the MFT bitmap reserves 0-15). 3.x puts them from 24 but, as Server 2003 formats it, marks only 0-15 in use: 12-15 like NT's 11-15, 16-23 free (zeroed) and kept for `$MFT`'s own extension records |
 | Boot sector | same BPB as 3.1; media 0xF8; drive 0x80 with the 0x80 signature; MFT and index records 1024 / 4096 bytes. NT wrote 32 sectors/track, 64 heads and the partition's offset as hidden sectors; we write zeros there, as for 3.1 (they only matter to boot code, and the volume does not boot) |
-| `$LogFile` | NT 4.0 wrote restart areas of log version 1.1 (page size = the CPU's: 8 KiB on Alpha, 4 KiB on PowerPC). We write the log 0xFF-filled, as for 3.1: no restart area is better than one naming log records that do not exist. Whether NT 4.0 initialises such a log as XP does is open until a real NT mounts one |
+| `$LogFile` | NT 4.0 wrote restart areas of log version 1.1 (page size = the CPU's: 8 KiB on Alpha, 4 KiB on PowerPC). We write the log 0xFF-filled, as for 3.1: no restart area is better than one naming log records that do not exist. NT 4.0 and 3.51 both initialise such a log |
 | Version flags | `$VOLUME_INFORMATION` 1.2, flags 0 (clean) |
 
 Our formatter's records 0-15 were compared field by field with Workstation's: flags, link counts,
@@ -199,8 +200,110 @@ hands out user records from 16. This also applies to volumes NT 4.0 formatted.
 - The Terminal Server volume cloned with the defragmenting clone (4590 files, 373 directories)
   comes out 1.2; our fsck and ntfs-3g find it clean, and system files compare byte for byte.
 
-### Not yet validated (required before merging)
+### On real Windows NT (2026-12-18)
 
-A real NT mounting the volumes: NT 4.0 (x86 in QEMU, or PINT) and NT 3.5, each attaching a
-formatted image, writing files and running `chkdsk X:`; again after `rb-cli resize` grows it; and
-the cloned Terminal Server volume. Record the NT builds and results here.
+NT 4.0 Workstation (build 1381, SP1) and NT 3.51 Workstation, x86 in VMware. Each had five of our
+1.2 volumes attached: empty 64 MB, 8 MB, 400 MB at 4 KiB clusters, 300 MB, and 64 MB grown to
+512 MB with `rb-cli resize`; three held 605 files. NT compared our files with the originals, then
+copied in 260 DLLs and a 9 MB file, deleted 100, renamed, appended, compressed, added a named
+stream and changed an ACL.
+
+- **NT 4.0: `chkdsk` finds all five clean** before and after the writes, and our fsck agrees.
+- **NT 3.51 mounts and writes them all.** Its `chkdsk` corrects the boot file, the uppercase
+  table and the volume bitmap, as it does (with more besides) on a genuine NT 4.0 disk: 3.51
+  expects its own table and the backup boot sector in the middle of the volume.
+- Both initialise a 0xFF-filled `$LogFile`. `chkdsk /f` leaves restart pages signed `CHKD`.
+- An NT 3.51 system volume trimmed to its minimum on restore mounts in both. NT 4.0 says of it
+  what it says of the untouched original.
+- Found and fixed on the way (fs-pc 0.2.8): bits set in `$MFT:$BITMAP` past the last record,
+  which made NT 4.0 call `$MFT` corrupt; a bitmap length that was not a multiple of 8; NT 3.51's
+  backup boot sector; and minimum-size restores that kept the old volume size.
+
+A second round (2026-12-19) started NT from restored disks and tested the defragmenting clone:
+
+- **Both NTs start from a disk we restored**: at original size from zstd, at minimum size from
+  zstd and from CHD. NT 4.0's `chkdsk` finds its C: clean each time.
+- **The clone**, grown to 800 MB in place, holds every file of the source byte for byte; NT 4.0
+  finds it clean before and after copying 260 DLLs in and compressing three files. It was then
+  a data copy that did not start; it has since kept the boot code, ACLs, dates, streams and 8.3
+  names too ([below](#converting-between-versions)).
+- A folder of 2000 small files is clean too. Files NT compressed read back identical.
+- NT's first look at the clone, "inserting data attribute", exposed a writer that dropped a
+  small file's contents when the record had no room for them (fs-pc 0.2.8).
+
+Not tried: NT 3.5 itself. 3.51 added compression; Microsoft's Q130795 describes 3.5 (SP2) and
+3.51 sharing an NTFS volume, with only the compressed files out of 3.5's reach.
+
+## NTFS 3.0 and 3.1 by Windows version
+
+Windows 2000 Advanced Server and Server 2003 (volumes they made, and volumes of ours they
+upgraded, 2026-12-19):
+
+| | 2000 (`3.0`) | XP / Server 2003 (`xp`) | Windows 7 to 11 (`3.1`) |
+|---|---|---|---|
+| `$VOLUME_INFORMATION` | 3.0 | 3.1 | 3.1 |
+| Record header | 1.2's: update sequence at 0x2A, no record number | 0x30, record number at 0x2C | as 2003 |
+| `$UpCase` | NT 4.0's, but U+03C2 folds to U+03A3 and Georgian U+10D0-10F5 does not fold | as 2000 | its own, 390 bytes apart |
+| `$UpCase:$Info` | none | none | a checksum (Windows 8 and later) |
+| `$AttrDef`, `$Extend`, records 12-23 | the same in all three | | |
+
+- 2000 writes the older header even on a 3.1 volume and leaves the version alone. 2003 upgrades
+  1.2 and 3.0 to 3.1 on mount and gives new records the newer header, so a volume can hold both.
+- A volume upgraded from 1.2 keeps its files in records 16-23, which 3.x otherwise leaves free.
+- **Each `chkdsk` rejects another Windows' `$UpCase`** and replaces it with `/f`. That was 2000's
+  and 2003's only complaint about our `3.1` volumes, hence a version to pick per Windows.
+
+Tested on both systems: `3.0` and `xp` volumes at 512 B and 4 KiB clusters (605 files, 2000 files,
+empty) are clean before and after they copied, compressed, renamed, deleted and changed ACLs;
+so are volumes they upgraded that we then edited. The files they compressed read back the same.
+Both start from their system disk restored at its minimum size (50 to 29 GB, 20 to 10 GB).
+Their `chkdsk` prints no closing line while a descriptor in `$Secure` is unused, whoever deleted
+its last file. Windows 7 (build 7601) holds exactly the `$UpCase` of our `3.1`, and finds all
+four versions clean; it replaces another Windows' table with its own without a word. XP itself
+was not run.
+
+**Windows 7 against 11.** One entry covers both. Volumes each made hold the same version number,
+`$UpCase`, `$AttrDef`, record header and boot layout, and Windows 11 leaves its log in the old
+format (1.1) when it dismounts cleanly. It adds `$UpCase:$Info`, an `$Extend\$Deleted` folder and
+volume flag 0x80. Windows 7 finds four Windows 11 volumes clean before and after writing to them,
+one of them not cleanly dismounted. The other way, Windows 11's `chkdsk` wants the `$Info` that
+Windows 7 never writes; our `3.1` has it.
+
+## Converting between versions
+
+`rb-cli convert-ntfs`, and "NTFS Version..." on Inspect's partition row, remake a volume as
+another Windows makes it (`fs_pc::ntfs::convert`).
+
+- **Between 3.0, XP's 3.1 and 3.1: in place.** They differ in `$UpCase`, `$UpCase:$Info`, the
+  version number and the `$LogFile` format of Windows 8 and later. A folder whose order changes
+  under the new table is rebuilt. Two names in one folder that the new table makes one refuse the
+  conversion, before anything is written.
+- **To or from 1.2: by copying** into a new volume of the same size, written back over the old.
+  Names (8.3 too), hard links, dates, attributes, permissions, named streams, the boot code and
+  the serial number come along. Links and mount points do not; each is named in the log. Object
+  ids, quotas and the change journal are dropped silently. Encrypted files refuse the conversion.
+  Compressed and sparse files are written out in full, so they need the room.
+- An MFT record holds only so many names, and 1.2's permissions sit there too: past four or five
+  hard links to a file, the further ones become copies of it, each named in the log.
+- A damaged volume, or one not shut down cleanly, is left alone.
+- Windows 2000 and later upgrade a 1.2 volume when they mount it, and Server 2003 a 3.0 one. After
+  that it needs converting again. NT 4.0 mounts 3.x only from SP4 on.
+- The partition table is not touched: NT 4.0 and 2000 cannot read a GPT disk.
+
+Tested 2026-12-19, each with that system's own `chkdsk` before and after it wrote to the volume:
+
+| Converted | Read by | Result |
+|---|---|---|
+| Three Windows 11 volumes (8000 files in a folder, 300 hard links, streams and odd names) to 1.2 | NT 4.0 | clean |
+| The same to `xp`, and one 3.1 to 1.2 to `xp` | Server 2003 | no complaints |
+| The same, 3.1 to 1.2 to 3.1 and `xp` to 3.1 | Windows 7 | clean |
+| NT 4.0's system disk, 1.2 to 3.0 to 1.2 | NT 4.0 | starts from it; clean |
+| Server 2003's system disk, cloned to its smallest size, then `xp` to 3.0 | Server 2003 | starts from it; no complaints |
+| Windows 2000's system disk (14,475 files, shared with Macs once), cloned to 4.2 GB | 2000 | starts from it; no complaints |
+| The same, 3.0 to 1.2 to 3.0 | 2000 | starts from it |
+| The three Windows 11 volumes to `3.0`, and one 3.1 to 1.2 to 3.0 | 2000 | no complaints |
+
+"No complaints" is a `chkdsk` that reports nothing wrong but omits its closing line, as above.
+Found on the way, and fixed: a `$Bitmap` not whole quadwords long on volumes of an odd size, a
+long name left marked as having an 8.3 one, a `$Secure` too big for one record, and folders whose
+named stream took the room their index grows into.

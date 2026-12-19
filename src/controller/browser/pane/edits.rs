@@ -5,8 +5,8 @@
 //! then (straight away when clean, or after the user answers the review) the write. What
 //! landed leaves the queue, the rest stays staged, and a run that did not land everything
 //! leaves a report. The partition is reopened afterwards because its cached catalog
-//! predates the write. A remote image takes the same flow through the daemon, copies
-//! and new folders only (`remote.rs`). A host pane writes immediately instead: delete (after a
+//! predates the write. A remote image takes the same flow through the daemon: copies,
+//! new folders and deletes (`remote.rs`). A host pane writes immediately instead: delete (after a
 //! confirmation), rename and new folder run as jobs through [`crate::model::host_ops`].
 //! Rename and new folder ask for the name with [`Effect::AskText`]; its validator
 //! ([`validate_entry_name`]) runs in the view as the user types and again here on the
@@ -227,8 +227,8 @@ pub fn validate_entry_name(spec: &TextSpec, text: &str) -> Result<(), String> {
 }
 
 /// Why a remote pane refuses an edit the daemon's write path does not carry.
-const REMOTE_COPIES_ONLY: &str =
-    "remote panes take copied files and new folders only; this edit is not supported over the wire yet.";
+const REMOTE_UNSUPPORTED: &str =
+    "a remote image takes copies, new folders and deletes; this edit is not supported there yet.";
 
 fn msg(text: impl Into<String>) -> Vec<Effect> {
     vec![Effect::Message(text.into())]
@@ -737,8 +737,8 @@ impl BrowserPaneController {
         if self.is_archive() {
             return msg("archive panes are read-only.");
         }
-        if self.is_remote() {
-            return msg(REMOTE_COPIES_ONLY);
+        if self.is_remote_host() {
+            return msg("files in a remote folder can't be deleted; open a disk image there.");
         }
         if self.is_busy() {
             return msg("wait for the current operation to finish.");
@@ -931,7 +931,7 @@ impl BrowserPaneController {
 
     fn request_rename(&mut self, name: &str) -> Vec<Effect> {
         if self.is_remote() {
-            return msg(REMOTE_COPIES_ONLY);
+            return msg(REMOTE_UNSUPPORTED);
         }
         let (Some(entry), Some(cwd)) = (self.entry_named(name), self.listing.cwd().cloned()) else {
             return Vec::new();
@@ -941,7 +941,7 @@ impl BrowserPaneController {
 
     fn request_rename_entry(&mut self, entry: FileEntry, parent: FileEntry) -> Vec<Effect> {
         if self.is_remote() {
-            return msg(REMOTE_COPIES_ONLY);
+            return msg(REMOTE_UNSUPPORTED);
         }
         if !self.can_edit_names() {
             return Vec::new();
@@ -1216,14 +1216,8 @@ impl BrowserPaneController {
         let Some(target) = self.apply_target() else {
             return msg("no source to apply to.");
         };
-        let copies_only = |e: &StagedEdit| {
-            matches!(
-                e,
-                StagedEdit::AddFile { .. } | StagedEdit::CreateDirectory { .. }
-            )
-        };
-        if self.is_remote() && !self.queue.iter().all(copies_only) {
-            return msg(REMOTE_COPIES_ONLY);
+        if self.is_remote() && !self.queue.iter().all(commander_ops::remote_carries) {
+            return msg(REMOTE_UNSUPPORTED);
         }
         let edits: Vec<StagedEdit> = self.queue.iter().cloned().collect();
         let n = edits.len();

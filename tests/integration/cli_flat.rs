@@ -1255,6 +1255,49 @@ fn restore_at_minimum_actually_shrinks_a_fat16_partition_from_chd() {
     restore_at_minimum_shrinks_with_format("chd");
 }
 
+/// A volume restored at its minimum declares no more sectors than its partition holds.
+#[test]
+fn restore_at_minimum_shrinks_the_volume_with_its_partition() {
+    // 64 MB of ext is one block group, 200 MB two that a backup repacks into one.
+    for (fs, format, mb) in [
+        ("ntfs", "zstd", 64),
+        ("ntfs", "chd", 64),
+        ("exfat", "raw", 64),
+        ("exfat", "chd", 64),
+        ("ext", "zstd", 64),
+        ("ext", "chd", 64),
+        ("ext4", "zstd", 200),
+        ("ext4", "chd", 200),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+        let (disk, backups, restored) = (at("disk.img"), at("bk"), at("out.img"));
+        let spec = format!("1={fs}");
+        #[rustfmt::skip]
+        run(&["build", &disk, "--size", &format!("{}M", mb + 1), "--table", "mbr",
+              "--partition", &format!("{mb}M"), "--format", &spec]);
+        run(&["backup", &disk, &backups, "--name", "b", "--format", format]);
+        run(&["restore", &at("bk/b"), &restored, "--size", "minimum"]);
+
+        let img = std::fs::read(&restored).unwrap();
+        let word = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap()) as u64;
+        let (start, sectors) = (word(0x1C6), word(0x1CA));
+        let vbr = start as usize * 512;
+        let wide = |o: usize| u64::from_le_bytes(img[o..o + 8].try_into().unwrap());
+        let declared = match fs {
+            "ntfs" => wide(vbr + 0x28),
+            "exfat" => wide(vbr + 0x48),
+            _ => word(vbr + 1024 + 4) * ((1024 << word(vbr + 1024 + 24)) / 512),
+        };
+        assert!(sectors < mb * 2048, "{fs} {format}: the partition shrank");
+        assert!(
+            declared > 0 && declared <= sectors,
+            "{fs} {format}: {declared} of {sectors}"
+        );
+        run(&["fsck", &format!("{restored}@1"), "--checkonly"]);
+    }
+}
+
 fn restore_at_minimum_shrinks_with_format(format: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let vol = dir.path().join("vol.img");
@@ -1684,4 +1727,39 @@ fn new_hd_with_a_vhd_name_carries_a_fixed_vhd_footer() {
     let out = String::from_utf8(run(&["inspect", img_s]).stdout).unwrap();
     assert!(out.contains("MBR"), "{out}");
     assert!(out.contains("2048"), "{out}");
+}
+
+#[test]
+fn convert_ntfs_writes_a_copy_and_leaves_the_image() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let img = dir.path().join("vol.img");
+    let img_s = img.to_str().unwrap();
+    let file = dir.path().join("hello.txt");
+    std::fs::write(&file, b"hello from 3.1").unwrap();
+    run(&["new", "volume", "ntfs", img_s, "--size", "16M"]);
+    run(&["put", img_s, file.to_str().unwrap(), "/hello.txt"]);
+    let before = std::fs::read(&img).unwrap();
+
+    // Over and back: each converts the one before.
+    let mut from = img.clone();
+    for to in ["3.0", "1.2", "3.1"] {
+        run(&["convert-ntfs", from.to_str().unwrap(), "--to", to]);
+        let stem = from.file_stem().unwrap().to_str().unwrap().to_string();
+        let out = dir.path().join(format!("{stem}-ntfs-{to}.img"));
+        let out_s = out.to_str().unwrap();
+        run(&["fsck", "--checkonly", out_s]);
+        let got = dir.path().join(format!("got-{to}.txt"));
+        run(&["get", out_s, "/hello.txt", got.to_str().unwrap()]);
+        assert_eq!(std::fs::read(&got).unwrap(), b"hello from 3.1", "{to}");
+        from = out;
+    }
+    assert!(std::fs::read(&img).unwrap() == before, "the source changed");
+
+    let said = run_expect_fail(&["convert-ntfs", img_s, "--to", "3.0"]);
+    let said = String::from_utf8_lossy(&said.stderr).to_string();
+    assert!(said.contains("--overwrite"), "{said}");
+    let same = run(&["convert-ntfs", img_s, "--to", "win7"]).stdout;
+    assert!(String::from_utf8_lossy(&same).contains("already NTFS 3.1"));
+    run(&["convert-ntfs", img_s, "--to", "nt4", "--in-place"]);
+    run(&["fsck", "--checkonly", img_s]);
 }

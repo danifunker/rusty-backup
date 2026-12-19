@@ -2528,7 +2528,7 @@ dependencies = [
 
 [[package]]
 name = "fs-mac"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -2550,14 +2550,14 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.2"
+version = "0.2.8"
 dependencies = [
  "anyhow",
  "byteorder",
  "disk-core",
  "encoding_rs",
  "tempfile",
- "zstd 0.14.3",
+ "zstd 0.13.3",
 ]
 
 [[package]]
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -2625,13 +2625,13 @@ dependencies = [
 
 [[package]]
 name = "fs-xfs"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "byteorder",
  "crc32c",
  "disk-core",
  "tempfile",
- "zstd 0.14.3",
+ "zstd 0.13.3",
 ]
 
 [[package]]

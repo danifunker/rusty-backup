@@ -176,6 +176,15 @@ fn actions_column(send: &ActionFn, alto: &Rc<dyn Fn()>) -> gtk::ColumnViewColumn
         );
         defragment.set_tooltip_text(Some(hints::DEFRAGMENT));
         cell.append(&defragment);
+        let ntfs = row_button(
+            item,
+            rusty_backup::controller::inspect::labels::ROW_NTFS_VERSION,
+            ids::ROW_NTFS_VERSION,
+            &send,
+            InspectAction::NtfsVersion,
+        );
+        ntfs.set_tooltip_text(Some(hints::NTFS_VERSION));
+        cell.append(&ntfs);
         let resize = gtk::Button::with_label("Resize...");
         resize.add_css_class("flat");
         resize.set_widget_name(ids::ROW_RESIZE_ALTO);
@@ -196,6 +205,7 @@ fn actions_column(send: &ActionFn, alto: &Rc<dyn Fn()>) -> gtk::ColumnViewColumn
             acts.browse && acts.check,
             acts.browse && acts.expand_hfs,
             acts.browse && acts.defragment,
+            acts.browse && acts.ntfs_version,
             acts.browse && acts.resize_alto,
         ];
         let mut child = cell.first_child();

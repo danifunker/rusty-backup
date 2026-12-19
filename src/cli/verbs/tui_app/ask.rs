@@ -9,7 +9,7 @@ use ratatui::text::Line;
 use ratatui::Frame;
 
 use super::App;
-use crate::controller::{ConfirmSpec, TextSpec};
+use crate::controller::{ChoiceSpec, ConfirmSpec, TextSpec};
 
 pub(super) enum Ask<W> {
     Confirm(W, ConfirmSpec),
@@ -66,7 +66,31 @@ impl<W> Ask<W> {
     }
 }
 
+/// The answer `code` gives `spec`: one of its keys, or Esc for the one that dismisses it.
+pub(super) fn choice_key(spec: &ChoiceSpec, code: KeyCode) -> Option<usize> {
+    match code {
+        KeyCode::Esc => Some(spec.dismiss),
+        KeyCode::Char(k) => {
+            let is = |c: &crate::controller::Choice| c.key.eq_ignore_ascii_case(&k);
+            spec.choices.iter().position(is)
+        }
+        _ => None,
+    }
+}
+
 impl App {
+    /// A question with several answers, each behind a key.
+    pub(super) fn draw_choice(&self, frame: &mut Frame, area: Rect, spec: &ChoiceSpec) {
+        let text = spec.message.lines().map(|l| Line::raw(format!(" {l}")));
+        let mut lines: Vec<Line<'static>> = text.collect();
+        lines.push(Line::raw(""));
+        for c in &spec.choices {
+            let line = format!(" {}  {}", c.key, c.label);
+            lines.push(Line::styled(line, self.palette.accent()));
+        }
+        self.draw_cmd_box_auto(frame, area, 76, spec.title.as_str(), lines);
+    }
+
     /// The question's box; `device_note` adds the elevation line a device write may need.
     pub(super) fn draw_ask<W>(
         &self,

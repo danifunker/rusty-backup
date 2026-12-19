@@ -171,13 +171,13 @@ pub(super) fn analyze_partitions(
             sizing.compact_sizes.push(Some(result.compacted_size));
             sizing.is_layout_preserving_flags.push(is_lp);
 
-            // Packed: data_size is the tightest possible image.
+            // Packed: the repacked volume, its own metadata included; data_size leaves that out.
             // LP: ask the filesystem for last-used-block via effective_partition_size.
             let minimum = if wrapped {
                 // Trimming would cut off the wrapper's alternate MDB; its free space is zeros anyway.
                 None
-            } else if !is_lp && result.data_size < part.size_bytes {
-                Some(result.data_size)
+            } else if !is_lp && result.compacted_size < part.size_bytes {
+                Some(result.compacted_size)
             } else {
                 // Report a failure here rather than swallowing it. For a
                 // layout-preserving filesystem this value *is* the imaged size
