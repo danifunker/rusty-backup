@@ -246,6 +246,8 @@ pub(crate) fn bad_clusters_per_block(
 pub(crate) struct IndexScan {
     links: Vec<u16>,
     names: Vec<u16>,
+    /// Win32 names less DOS names, for the files where the two differ.
+    unpaired: HashMap<u64, i32>,
     noted: Vec<u8>,
     damaged: Vec<u8>,
     hashes: HashMap<u64, u64>,
@@ -273,6 +275,7 @@ impl IndexScan {
         IndexScan {
             links: vec![0; n],
             names: vec![0; n],
+            unpaired: HashMap::new(),
             noted: vec![0; n.div_ceil(8)],
             damaged: vec![0; n.div_ceil(8)],
             hashes: HashMap::new(),
@@ -308,6 +311,16 @@ impl IndexScan {
             };
             self.names[owner as usize] = self.names[owner as usize].saturating_add(1);
             self.hashes.entry(h).or_insert(owner);
+            let step = match key.get(0x41) {
+                Some(1) => 1,
+                Some(2) => -1,
+                _ => continue,
+            };
+            let sum = self.unpaired.entry(owner).or_insert(0);
+            *sum += step;
+            if *sum == 0 {
+                self.unpaired.remove(&owner);
+            }
         }
     }
 
@@ -408,6 +421,14 @@ impl IndexScan {
         }
         // The unmatched name sits in an extension record.
         Ok("a name held in an extension record".into())
+    }
+
+    /// Records with a Win32 name that has no DOS name beside it, or the reverse.
+    pub(crate) fn unpaired_names(&self) -> Vec<u64> {
+        let judged = |n: &u64| bit(&self.noted, *n) && !bit(&self.damaged, *n);
+        let mut out: Vec<u64> = self.unpaired.keys().copied().filter(judged).collect();
+        out.sort_unstable();
+        out
     }
 
     fn link_counts(&mut self, live: &dyn Fn(u64) -> bool, is_ext: &dyn Fn(u64) -> bool) {

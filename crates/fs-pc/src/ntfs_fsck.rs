@@ -65,6 +65,8 @@ const LOGFILE_PREFIX: u64 = 64 * 1024;
 enum Fix {
     /// Rewrite `$Bitmap`'s $DATA from these computed bytes.
     Bitmap(Vec<u8>),
+    /// Bring `$Bitmap` to the length the volume's clusters need.
+    BitmapLength,
     /// Rewrite the boot backup (last sector) from sector 0.
     BackupBoot,
     /// Rewrite `$MFTMirr` from the current first-4 MFT records.
@@ -577,6 +579,20 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
                 ),
             );
         }
+        let lone = index.unpaired_names();
+        if !lone.is_empty() {
+            let ex: Vec<String> = lone.iter().take(EXAMPLES).map(u64::to_string).collect();
+            a.err(
+                "DosNameMissing",
+                format!(
+                    "{} file(s) whose long name is marked as having a DOS name that is not \
+                     there, or the reverse, e.g. record {}",
+                    lone.len(),
+                    ex.join(", ")
+                ),
+                false,
+            );
+        }
         if !ordered {
             a.warn(
                 "IndexOrderUnchecked",
@@ -758,6 +774,17 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         }
     }
 
+    // Windows keeps whole quadwords, and chkdsk calls any other length incorrect.
+    let wanted = total_clusters.div_ceil(64) * 8;
+    if (on_disk.len() as u64) < wanted || on_disk.len() % 8 != 0 {
+        a.err(
+            "BitmapLength",
+            format!("$Bitmap is {} bytes long, expected {wanted}", on_disk.len()),
+            true,
+        );
+        a.fixes.push(Fix::BitmapLength);
+    }
+
     // ---- $MFTMirr. ----
     let first4 = fs.fsck_read_first_mft_records()?;
     let mirr_off = fs.fsck_mftmirr_offset();
@@ -897,6 +924,9 @@ pub fn repair_ntfs<R: Read + Write + Seek + Send>(
                     a.bitmap_used_but_free, a.bitmap_leaked
                 )
             }),
+            Fix::BitmapLength => fs
+                .fsck_fit_volume_bitmap()
+                .map(|_| "brought $Bitmap to its full length".into()),
             Fix::MftMirror => {
                 let first4 = fs.fsck_read_first_mft_records()?;
                 fs.fsck_write_raw(fs.fsck_mftmirr_offset(), &first4)

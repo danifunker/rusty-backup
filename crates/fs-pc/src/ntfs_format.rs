@@ -293,6 +293,15 @@ impl NtfsVersion {
         Some(version)
     }
 
+    /// The `$UpCase` volumes of this kind hold.
+    pub(crate) fn upcase_table(self) -> Vec<u8> {
+        match self {
+            NtfsVersion::V1_2 => NT4_UPCASE.to_vec(),
+            NtfsVersion::V3_0 | NtfsVersion::V3_1Xp => upcase_2000(),
+            NtfsVersion::V3_1 => UPCASE.to_vec(),
+        }
+    }
+
     /// "1.2", "3.0", "3.1 (XP)" or "3.1".
     pub fn label(self) -> &'static str {
         match self {
@@ -1000,7 +1009,8 @@ pub fn create_ntfs_version<W: Write + Seek>(
     let mftmirr_c = cdiv(mftmirr_real, cluster);
     let log_size = logfile_size(total_size, cluster);
     let log_c = log_size / cluster;
-    let clusterbm_real = cdiv(tc, 8);
+    // Whole quadwords: chkdsk calls any other length incorrect.
+    let clusterbm_real = cdiv(tc, 64) * 8;
     let bm_c = cdiv(clusterbm_real, cluster).max(1);
     let attrdef_c = cdiv(attrdef.len() as u64, cluster);
     let upcase_c = cdiv(upcase.len() as u64, cluster);

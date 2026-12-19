@@ -20,7 +20,18 @@ All notable changes to this crate are documented here. This project follows
   `$UpCase`, which those systems' chkdsk insists on, no `$UpCase:$Info`, and for 3.0 the older
   record header. `V3_1` stays Windows 7's and later. The clone keeps its source's kind.
 
+- `ntfs::convert` makes a volume another version: `convert_in_place` between the 3.x kinds
+  (`$UpCase`, the order of every folder it changes, `$UpCase:$Info`, the version number, a log in
+  Windows 8's format), and `copy_volume` / `ntfs_clone::rebuild_ntfs` to or from 1.2.
+- fsck reports a `$Bitmap` that is not whole quadwords long (`BitmapLength`, repaired) and a long
+  name marked as having a DOS name that is not there (`DosNameMissing`).
+
 ### Changed
+- The defragmenting clone keeps hard links, 8.3 names, all four dates, DOS attributes,
+  permissions, named streams, the boot code and the serial number. It used to copy data only, and
+  skipped whatever in the root began with `$`, such as `$Recycle.Bin`.
+- Adding a file no longer rereads and rewrites the folder's whole index and the volume's whole
+  bitmap, so filling a folder takes time in proportion to its files.
 - NTFS fsck warns, instead of reporting an error, when a link count differs from the file's
   names: chkdsk accepts it. This replaces `LinkCountAboveNames`.
 
@@ -67,6 +78,11 @@ All notable changes to this crate are documented here. This project follows
   `SiiEntryBad` and `SdhEntryBad` on a sound volume.
 - Files added to an NTFS 3.0 volume get the record header Windows 2000 writes, not 3.1's. fsck's
   file count includes records 16-23, which hold files on a volume upgraded from 1.2.
+- The formatter gave `$Bitmap` a length that was not whole quadwords on volumes whose size is not
+  a multiple of 64 clusters; chkdsk called it incorrect.
+- A named stream is no longer read as a file's contents when it comes before them, and files
+  kept by Windows 10's `compact.exe` or Server's deduplication are refused instead of reading as
+  zeros.
 - Deleting a file frees every MFT record and cluster it has, not only its base record's.
   Adding to or renaming in a directory spread over several records, and renaming or unlinking
   one of many hard links in a file that is, are refused before anything is written; unlinking
