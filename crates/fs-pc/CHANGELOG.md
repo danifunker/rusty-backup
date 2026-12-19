@@ -27,6 +27,10 @@ All notable changes to this crate are documented here. This project follows
   hold `$Quota`, `$ObjId` and `$Reparse` with the indexes Windows gives a fresh volume.
 - Its `$LogFile` was about a third of a megabyte on a small volume, which chkdsk wants to
   resize. It is now the size Windows picks: 1% of the volume, 2 MiB to 64 MiB.
+- A volume formatted by NT 3.51 fills its partition and keeps its backup boot sector in the
+  middle, where its `$Boot` lists it. fsck reported that as `BackupBootMismatch`, and a
+  repair, `ensure_backup_boot_sector` or a hidden-sectors patch wrote the copy one sector
+  past the volume, onto the next partition.
 
 ## 0.2.7
 

@@ -721,15 +721,18 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         a.fixes.push(Fix::MftMirror);
     }
 
-    // ---- Boot backup: one sector past the last one the VBR counts. ----
+    // ---- Boot backup: one sector past the last one the VBR counts, or where NT 3.x put it. ----
     let bps = g.bytes_per_sector;
     let vbr = fs.fsck_read_raw(g.partition_offset, bps as usize)?;
-    let backup_off = g.partition_offset + g.total_sectors * bps;
+    let backup_off = fs.fsck_backup_boot_offset()?;
     let backup = fs.fsck_read_raw(backup_off, bps as usize)?;
     if backup != vbr {
         a.err(
             "BackupBootMismatch",
-            "backup boot sector (last sector) does not match the VBR".into(),
+            format!(
+                "backup boot sector (sector {}) does not match the VBR",
+                (backup_off - g.partition_offset) / bps
+            ),
             true,
         );
         a.fixes.push(Fix::BackupBoot);
@@ -851,7 +854,7 @@ pub fn repair_ntfs<R: Read + Write + Seek + Send>(
             }
             Fix::BackupBoot => {
                 let vbr = fs.fsck_read_raw(g.partition_offset, g.bytes_per_sector as usize)?;
-                let backup_off = g.partition_offset + g.total_sectors * g.bytes_per_sector;
+                let backup_off = fs.fsck_backup_boot_offset()?;
                 fs.fsck_write_raw(backup_off, &vbr)
                     .map(|_| "rewrote backup boot sector from the VBR".into())
             }
@@ -1108,7 +1111,7 @@ mod tests {
         {
             let mut fs = open(&mut img);
             let g = fs.fsck_geometry();
-            let backup_off = g.partition_offset + g.total_sectors * g.bytes_per_sector;
+            let backup_off = fs.fsck_backup_boot_offset().unwrap();
             fs.fsck_write_raw(backup_off, &vec![0xAA; g.bytes_per_sector as usize])
                 .unwrap();
             fs.fsck_flush_writer().unwrap();
@@ -1123,6 +1126,87 @@ mod tests {
         let rep = run_repair(&mut img);
         assert!(rep.fixes_failed.is_empty(), "{:?}", rep.fixes_failed);
         assert!(run_fsck(&mut img).is_clean());
+    }
+
+    /// A volume as NT 3.51 lays it out: it fills its partition, and `$Boot` lists the backup
+    /// boot sector in the middle. A sentinel sector stands for the next partition.
+    fn nt351_volume() -> (Vec<u8>, usize) {
+        use crate::ntfs_format::{
+            create_ntfs_version, NtfsFormatParams, NtfsGeometry, NtfsVersion,
+        };
+        const SIZE: usize = 16 * 1024 * 1024;
+        const MID: usize = SIZE / 512 / 2;
+        let mut cur = Cursor::new(Vec::new());
+        let params = NtfsFormatParams {
+            total_size: SIZE as u64,
+            geometry: NtfsGeometry::with_cluster_size(512, 512).unwrap(),
+            mft_records_hint: 64,
+            label: None,
+        };
+        create_ntfs_version(&mut cur, &params, NtfsVersion::V1_2).unwrap();
+        let mut img = cur.into_inner();
+        img[0x28..0x30].copy_from_slice(&((SIZE / 512) as u64).to_le_bytes());
+        img.copy_within(0..512, MID * 512);
+        img[SIZE - 512..].fill(0);
+
+        let lcn = u64::from_le_bytes(img[0x30..0x38].try_into().unwrap()) as usize;
+        let rec = &mut img[lcn * 512 + 7 * 1024..][..1024];
+        let mut a = u16::from_le_bytes([rec[20], rec[21]]) as usize;
+        while rec[a] != 0x80 {
+            a += u32::from_le_bytes(rec[a + 4..a + 8].try_into().unwrap()) as usize;
+        }
+        rec[a + 24] = 16; // last VCN
+        for size in [40, 48, 56] {
+            rec[a + size..a + size + 8].copy_from_slice(&8704u64.to_le_bytes());
+        }
+        let runs = a + u16::from_le_bytes([rec[a + 32], rec[a + 33]]) as usize;
+        rec[runs..runs + 8].copy_from_slice(&[0x11, 16, 0, 0x21, 1, 0x00, 0x40, 0]);
+
+        let mut fs = NtfsFilesystem::open(Cursor::new(&mut img), 0).unwrap();
+        let bitmap = fs.fsck_bitmap_data_runs().unwrap()[0].cluster_offset as usize * 512;
+        drop(fs);
+        img[bitmap + MID / 8] |= 1 << (MID % 8);
+        img[bitmap + SIZE / 512 / 8 - 1] &= 0x7F;
+        img.extend_from_slice(&[0xEE; 512]);
+        (img, MID * 512)
+    }
+
+    #[test]
+    fn nt351_backup_boot_sector_sits_in_the_middle() {
+        use crate::ntfs::{
+            ensure_backup_boot_sector, patch_ntfs_hidden_sectors, resize_ntfs_in_place,
+        };
+        let (good, mid) = nt351_volume();
+        let intact = |img: &[u8], what: &str| {
+            assert_eq!(
+                &img[img.len() - 512..],
+                &[0xEE; 512],
+                "{what}: next partition"
+            );
+            assert_eq!(&img[mid..mid + 512], &img[..512], "{what}: backup");
+        };
+        let mut img = Cursor::new(good.clone());
+        let r = run_fsck(&mut img);
+        assert!(r.is_clean() && r.warnings.is_empty(), "{r:?}");
+
+        img.get_mut()[mid..mid + 512].fill(0);
+        assert_eq!(codes(&run_fsck(&mut img)), ["BackupBootMismatch"]);
+        run_repair(&mut img);
+        intact(img.get_ref(), "repair");
+        assert!(run_fsck(&mut img).is_clean());
+
+        assert!(!ensure_backup_boot_sector(&mut img, 0, &mut |_| {}).unwrap());
+        patch_ntfs_hidden_sectors(&mut img, 0, 63, &mut |_| {}).unwrap();
+        intact(img.get_ref(), "hidden sectors");
+        let sectors = good.len() as u64 / 512 - 1;
+        assert!(!resize_ntfs_in_place(&mut img, 0, sectors, &mut |_| {}).unwrap());
+        intact(img.get_ref(), "same size");
+
+        // A real resize moves to the layout of NT 4.0 and later.
+        assert!(resize_ntfs_in_place(&mut img, 0, sectors - 2048, &mut |_| {}).unwrap());
+        assert!(img.get_ref().ends_with(&[0xEE; 512]));
+        let r = run_fsck(&mut img);
+        assert!(r.is_clean(), "{r:?}");
     }
 
     #[test]

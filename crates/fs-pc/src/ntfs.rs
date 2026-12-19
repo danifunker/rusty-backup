@@ -19,6 +19,7 @@ const NTFS_BLOCK_SIZE: usize = 512;
 
 // Well-known MFT record numbers
 const MFT_RECORD_LOGFILE: u64 = 2;
+const MFT_RECORD_BOOT: u64 = 7;
 const MFT_RECORD_VOLUME: u64 = 3;
 const MFT_RECORD_ROOT: u64 = 5;
 const MFT_RECORD_BITMAP: u64 = 6;
@@ -1302,7 +1303,6 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             partition_offset: self.partition_offset,
             bytes_per_sector: self.bytes_per_sector,
             cluster_size: self.cluster_size,
-            total_sectors: self.total_sectors,
             total_clusters: (self.total_sectors * self.bytes_per_sector) / self.cluster_size,
             mft_cluster: self.mft_cluster,
             mft_record_size: self.mft_record_size,
@@ -1476,6 +1476,12 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
     }
 
     /// Read `n` raw bytes at absolute offset `off` in the underlying reader.
+    pub(crate) fn fsck_backup_boot_offset(&mut self) -> Result<u64, FilesystemError> {
+        let vbr = self.fsck_read_raw(self.partition_offset, 512)?;
+        let sector = backup_boot_sector(&mut self.reader, self.partition_offset, &vbr);
+        Ok(self.partition_offset + sector * self.bytes_per_sector)
+    }
+
     pub(crate) fn fsck_read_raw(&mut self, off: u64, n: usize) -> Result<Vec<u8>, FilesystemError> {
         let mut buf = vec![0u8; n];
         self.reader.seek(SeekFrom::Start(off))?;
@@ -1504,7 +1510,6 @@ pub(crate) struct NtfsGeom {
     pub(crate) partition_offset: u64,
     pub(crate) bytes_per_sector: u64,
     pub(crate) cluster_size: u64,
-    pub(crate) total_sectors: u64,
     pub(crate) total_clusters: u64,
     pub(crate) mft_cluster: u64,
     pub(crate) mft_record_size: u32,
@@ -5311,6 +5316,12 @@ pub fn resize_ntfs_in_place(
         vbr[0x28], vbr[0x29], vbr[0x2A], vbr[0x2B], vbr[0x2C], vbr[0x2D], vbr[0x2E], vbr[0x2F],
     ]);
 
+    if old_total == new_total_sectors
+        && backup_boot_sector(file, partition_offset, &vbr) != old_total
+    {
+        return Ok(false);
+    }
+
     // The caller passes the partition's sector count; NTFS keeps its backup
     // boot sector in the last one, so the volume itself is a sector shorter.
     let new_total_sectors = new_total_sectors.saturating_sub(1);
@@ -5375,6 +5386,13 @@ pub fn resize_ntfs_in_place(
     let backup_offset = partition_offset + new_total_sectors * bytes_per_sector;
     file.seek(SeekFrom::Start(backup_offset))?;
     file.write_all(&vbr)?;
+    let listed = backup_boot_sector(file, partition_offset, &vbr);
+    if listed != new_total_sectors {
+        file.seek(SeekFrom::Start(
+            partition_offset + listed * bytes_per_sector,
+        ))?;
+        file.write_all(&vbr)?;
+    }
 
     log_cb(&format!(
         "NTFS: patched VBR and backup boot sector (total sectors: {})",
@@ -5394,8 +5412,46 @@ pub fn resize_ntfs_in_place(
     Ok(true)
 }
 
-/// Rewrite the backup boot sector (the sector after the volume) when it no
-/// longer matches the VBR; a packed stream ends before it. Ok(true) if written.
+/// The sector of the backup boot sector: the one after the volume, or on a volume NT 3.x
+/// formatted the middle one, which its `$Boot` lists. There "after" is the next partition.
+fn backup_boot_sector(file: &mut (impl Read + Seek), partition_offset: u64, vbr: &[u8]) -> u64 {
+    let total = u64::from_le_bytes(vbr[0x28..0x30].try_into().unwrap());
+    let per_cluster = vbr[0x0D] as u64;
+    let cluster = per_cluster * u16::from_le_bytes([vbr[0x0B], vbr[0x0C]]) as u64;
+    let record_size = match mft_record_bytes(vbr[0x40] as i8, cluster as u32) {
+        Some(n) if (1..=128).contains(&per_cluster) => n as usize,
+        _ => return total,
+    };
+    let mft = u64::from_le_bytes(vbr[0x30..0x38].try_into().unwrap());
+    let at = mft
+        .checked_mul(cluster)
+        .and_then(|b| b.checked_add(partition_offset + MFT_RECORD_BOOT * record_size as u64));
+    let mut record = vec![0u8; record_size];
+    let read = at.is_some_and(|at| {
+        file.seek(SeekFrom::Start(at)).is_ok() && file.read_exact(&mut record).is_ok()
+    });
+    if !read || &record[..4] != b"FILE" || apply_fixup(&mut record).is_err() {
+        return total;
+    }
+    let middle = total / 2;
+    let lcn = (middle / per_cluster) as i64;
+    let listed = parse_mft_attributes(&record, record_size as u32)
+        .iter()
+        .filter(|a| a.attr_type == ATTR_DATA && !a.resident)
+        .flat_map(|a| &a.data_runs)
+        .any(|r| {
+            let first = r.cluster_offset;
+            !r.sparse && first > 0 && (first..first + r.length as i64).contains(&lcn)
+        });
+    if listed {
+        middle
+    } else {
+        total
+    }
+}
+
+/// Rewrite the backup boot sector when it no longer matches the VBR; a packed stream
+/// ends before it. Ok(true) if written.
 pub fn ensure_backup_boot_sector(
     file: &mut (impl Read + Write + Seek),
     partition_offset: u64,
@@ -5411,20 +5467,11 @@ pub fn ensure_backup_boot_sector(
     if !(512..=4096).contains(&bytes_per_sector) {
         return Ok(false);
     }
-    let total_sectors = u64::from_le_bytes([
-        probe[0x28],
-        probe[0x29],
-        probe[0x2A],
-        probe[0x2B],
-        probe[0x2C],
-        probe[0x2D],
-        probe[0x2E],
-        probe[0x2F],
-    ]);
+    let backup_sector = backup_boot_sector(file, partition_offset, &probe);
     let mut vbr = vec![0u8; bytes_per_sector as usize];
     file.seek(SeekFrom::Start(partition_offset))?;
     file.read_exact(&mut vbr)?;
-    let backup_offset = partition_offset + total_sectors * bytes_per_sector;
+    let backup_offset = partition_offset + backup_sector * bytes_per_sector;
     let mut backup = vec![0u8; bytes_per_sector as usize];
     file.seek(SeekFrom::Start(backup_offset))?;
     match file.read_exact(&mut backup) {
@@ -5437,7 +5484,7 @@ pub fn ensure_backup_boot_sector(
     file.write_all(&vbr)?;
     log_cb(&format!(
         "NTFS: rewrote the backup boot sector at sector {}",
-        total_sectors
+        backup_sector
     ));
     Ok(true)
 }
@@ -5582,8 +5629,8 @@ pub fn patch_ntfs_hidden_sectors(
         ]);
         let bytes_per_sector = u16::from_le_bytes([vbr[0x0B], vbr[0x0C]]) as u64;
         if total_sectors > 0 && bytes_per_sector > 0 {
-            // TotalSectors excludes the backup boot sector, which follows it.
-            let backup_offset = partition_offset + total_sectors * bytes_per_sector;
+            let backup_sector = backup_boot_sector(file, partition_offset, &vbr);
+            let backup_offset = partition_offset + backup_sector * bytes_per_sector;
             crate::patch::write_sector_at(file, backup_offset, &vbr)?;
         }
 
