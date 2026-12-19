@@ -317,14 +317,12 @@ folder of tape files.
 
 ### 3.7 NTFS fsck — from v1 to Windows-written volumes
 
-The v1 checker (`crates/fs-pc/src/ntfs_fsck.rs`) is trustworthy only on volumes
-our formatter wrote. [`ntfs_fsck_plan.md`](ntfs_fsck_plan.md) has the phases and
-the fixture list. Phase 0 (2026-12-17): `scripts/ntfs-chkdsk.ps1` (host
-chkdsk, read-only attach) and `scripts/ntfs-fixtures.ps1` (Windows 11 fixtures
-with verdicts) are written; neither has run elevated yet, and the fixtures are
-not in the corpus. Phase 1 (2026-12-17, fs-pc 0.2.3) is done but for two
-fixture-gated checks: a clean `$LogFile` 2.0 volume and a fragmented `$MFT`
-(see the plan's Phase 1 status). Phase 2 (fs-pc 0.2.4): per-record checks and
+All phases of [`ntfs_fsck_plan.md`](ntfs_fsck_plan.md) are done; it lists the fixtures
+and chkdsk's verdicts. Still open there: the optional Windows 7, XP and 2000 fixtures.
+Phase 0 (2026-12-17): `scripts/ntfs-chkdsk.ps1` (host chkdsk, read-only attach) and
+`scripts/ntfs-fixtures.ps1` (Windows 11 fixtures with verdicts, now in the corpus).
+Phase 1 (fs-pc 0.2.3): the volume-level checks and the refusal to repair an unclean volume.
+Phase 2 (fs-pc 0.2.4): per-record checks and
 `$MFT:$BITMAP` repair, clean on every real disk. The 3.1 formatter now lays out
 records 12-23 as Server 2003 does (fs-pc 0.2.5). Phase 3 (fs-pc 0.2.6): index checks,
 report-only; chkdsk accepts what `LinkCount` warns of.
