@@ -287,9 +287,7 @@ impl Screen {
 
     fn erase_line(&mut self, r: usize, from: usize, to: usize) {
         let to = to.min(self.cols);
-        for c in from.min(to)..to {
-            self.cells[r][c] = BLANK;
-        }
+        self.cells[r][from.min(to)..to].fill(BLANK);
     }
 
     fn sgr(&mut self, n: &[usize]) {

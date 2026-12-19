@@ -215,6 +215,8 @@ fn apply_host_mtime(path: &Path, entry: &FileEntry) {
         return;
     };
     let ft = filetime::FileTime::from_unix_time(secs as i64, 0);
+    // The std call that replaces it is newer than Rust 1.73.
+    #[allow(deprecated)]
     let _ = filetime::set_file_times(path, ft, ft);
 }
 
