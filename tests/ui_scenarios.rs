@@ -476,7 +476,7 @@ impl Target for InspectTarget {
                     p
                 } else if arg == "$ntfs" {
                     let p = self.dir.path().join("ntfs.img");
-                    let mut f = std::fs::File::create_new(&p).map_err(|e| e.to_string())?;
+                    let mut f = std::fs::File::create(&p).map_err(|e| e.to_string())?;
                     fs_pc::ntfs_format::create_blank_ntfs(&mut f, 16 << 20, 64, None)
                         .map_err(|e| e.to_string())?;
                     p

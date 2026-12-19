@@ -311,7 +311,7 @@ impl IndexScan {
             };
             self.names[owner as usize] = self.names[owner as usize].saturating_add(1);
             self.hashes.entry(h).or_insert(owner);
-            let step = match key.get(0x41) {
+            let step: i32 = match key.get(0x41) {
                 Some(1) => 1,
                 Some(2) => -1,
                 _ => continue,

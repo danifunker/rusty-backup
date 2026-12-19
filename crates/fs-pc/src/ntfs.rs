@@ -2846,7 +2846,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             if found >= records {
                 return Ok(None);
             }
-            let byte = part[i] | 1 << bit;
+            let byte = part[i] | (1u8 << bit);
             if attr.resident {
                 let mut value = attr.value.clone();
                 value[at + i] = byte;
@@ -3181,15 +3181,14 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
             let mut part = self.read_in_runs(&runs, at as u64, WINDOW.min(len - at))?;
             let mut dirty = false;
             for (i, byte) in part.iter_mut().enumerate().filter(|(_, b)| **b != 0xFF) {
-                for bit in (0..8)
-                    .filter(|bit| *byte & (1 << bit) == 0)
-                    .collect::<Vec<_>>()
-                {
-                    if left == 0 {
-                        break;
+                for bit in 0..8u32 {
+                    let mask = 1u8 << bit;
+                    if left == 0 || *byte & mask != 0 {
+                        continue;
                     }
-                    *byte |= 1 << bit;
-                    (left, dirty) = (left - 1, true);
+                    *byte |= mask;
+                    left -= 1;
+                    dirty = true;
                     let cluster = (at + i) as u64 * 8 + bit as u64;
                     match taken.last_mut() {
                         Some(last) if last.0 + last.1 == cluster => last.1 += 1,

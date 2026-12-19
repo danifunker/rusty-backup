@@ -126,7 +126,9 @@ pub fn convert_in_place<R: Read + Write + Seek + Send>(
     let (at, _) = find_attr_pos(&record, ATTR_VOLUME_INFORMATION, true)
         .ok_or_else(|| FilesystemError::Parse("$Volume has no version".into()))?;
     let value = value_at(&record, at);
-    (record[value + 8], record[value + 9]) = to.major_minor();
+    let (major, minor) = to.major_minor();
+    record[value + 8] = major;
+    record[value + 9] = minor;
     fs.write_mft_record(MFT_RECORD_VOLUME, &mut record)?;
     fs.ntfs_version = to.major_minor();
 
@@ -235,7 +237,7 @@ fn directory_entries<R: Read + Seek + Send>(
         };
         let stream = fs.read_attribute_data(&tree, None)?;
         for (i, block) in stream.chunks_exact(size).enumerate() {
-            let in_use = used.get(i / 8).map_or(true, |b| b & (1 << (i % 8)) != 0);
+            let in_use = used.get(i / 8).map_or(true, |b| *b & (1u8 << (i % 8)) != 0);
             if !in_use || &block[..4] != b"INDX" {
                 continue;
             }
@@ -913,7 +915,7 @@ fn fit_secure(parts: &mut Vec<Part>, room: usize, cluster: u64) -> Result<(), Fi
         prepare_fixup(&mut block);
         blocks.extend(block);
         used.resize(used.len().max((index / 64 + 1) * 8), 0);
-        used[index / 8] |= 1 << (index % 8);
+        used[index / 8] |= 1u8 << (index % 8);
 
         let pointer = internal_end_sentinel(vcn);
         let mut small = value[..ROOT_HEAD].to_vec();

@@ -417,10 +417,15 @@ fn task_dialog(
             pszButtonText: PCWSTR(l.as_ptr()),
         })
         .collect();
+    let mut flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    // A row of long buttons outgrows the screen: list them one under the other.
+    if buttons.iter().map(String::len).sum::<usize>() > 60 {
+        flags |= TDF_USE_COMMAND_LINKS_NO_ICON;
+    }
     let mut cfg = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: owner,
-        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        dwFlags: flags,
         pszWindowTitle: PCWSTR(title_w.as_ptr()),
         pszContent: PCWSTR(message_w.as_ptr()),
         cButtons: specs.len() as u32,
@@ -428,10 +433,6 @@ fn task_dialog(
         nDefaultButton: if cancel { IDCANCEL.0 } else { FIRST_BUTTON },
         ..Default::default()
     };
-    // A row of long buttons outgrows the screen: list them one under the other.
-    if buttons.iter().map(String::len).sum::<usize>() > 60 {
-        cfg.dwFlags = cfg.dwFlags | TDF_USE_COMMAND_LINKS_NO_ICON;
-    }
     if cancel {
         cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
     }
