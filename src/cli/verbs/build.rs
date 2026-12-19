@@ -266,7 +266,8 @@ pub struct BuildArgs {
     pub geometry: Option<String>,
 
     /// The on-disk version of every NTFS volume or partition this builds: `1.2`
-    /// (alias `nt4`) for Windows NT 3.5 / 3.51 / 4.0, `3.1` (alias `xp`, the default).
+    /// (alias `nt4`) for Windows NT 3.5 / 3.51 / 4.0, `3.0` (alias `2000`) for Windows 2000,
+    /// `xp` (alias `2003`) for XP and Server 2003, `3.1` (the default) for Windows 7 and later.
     #[arg(long = "ntfs-version", value_enum)]
     pub ntfs_version: Option<crate::cli::verbs::new::NtfsVersionArg>,
 

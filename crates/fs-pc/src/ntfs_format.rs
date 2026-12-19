@@ -245,12 +245,17 @@ impl NtfsGeometry {
 }
 
 /// The on-disk NTFS version a volume is formatted as. Windows NT 3.5 / 3.51 / 4.0 (before SP4)
-/// mount only major version 1; Windows 2000 and later read both and upgrade 1.2 on first mount.
+/// mount only major version 1; Windows 2000 and later read them all and upgrade on first mount.
+/// Each Windows' `chkdsk` calls another's `$UpCase` damaged, so the table goes with the choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NtfsVersion {
     /// NTFS 1.2: Windows NT 3.5, 3.51 and 4.0.
     V1_2,
-    /// NTFS 3.1: Windows XP and later (what Windows 2000 SP and up write).
+    /// NTFS 3.0: Windows 2000. Records keep 1.2's header.
+    V3_0,
+    /// NTFS 3.1 with the `$UpCase` of Windows XP and Server 2003.
+    V3_1Xp,
+    /// NTFS 3.1 with the `$UpCase` of Windows 7 and later.
     #[default]
     V3_1,
 }
@@ -260,7 +265,8 @@ impl NtfsVersion {
     pub fn major_minor(self) -> (u8, u8) {
         match self {
             NtfsVersion::V1_2 => (1, 2),
-            NtfsVersion::V3_1 => (3, 1),
+            NtfsVersion::V3_0 => (3, 0),
+            NtfsVersion::V3_1Xp | NtfsVersion::V3_1 => (3, 1),
         }
     }
 
@@ -268,15 +274,31 @@ impl NtfsVersion {
     pub fn from_major_minor(major: u8, minor: u8) -> Option<Self> {
         match (major, minor) {
             (1, _) => Some(NtfsVersion::V1_2),
+            (3, 0) => Some(NtfsVersion::V3_0),
             (3, _) => Some(NtfsVersion::V3_1),
             _ => None,
         }
     }
 
-    /// "1.2" / "3.1".
+    /// The version to format as for a volume like one with this version and `$UpCase` table.
+    pub(crate) fn like(major: u8, minor: u8, upcase: &[u16]) -> Option<Self> {
+        let version = Self::from_major_minor(major, minor)?;
+        let old = upcase_2000();
+        let mut old = old
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]));
+        if version == NtfsVersion::V3_1 && old.by_ref().eq(upcase.iter().copied()) {
+            return Some(NtfsVersion::V3_1Xp);
+        }
+        Some(version)
+    }
+
+    /// "1.2", "3.0", "3.1 (XP)" or "3.1".
     pub fn label(self) -> &'static str {
         match self {
             NtfsVersion::V1_2 => "1.2",
+            NtfsVersion::V3_0 => "3.0",
+            NtfsVersion::V3_1Xp => "3.1 (XP)",
             NtfsVersion::V3_1 => "3.1",
         }
     }
@@ -285,7 +307,9 @@ impl NtfsVersion {
     pub fn readers(self) -> &'static str {
         match self {
             NtfsVersion::V1_2 => "Windows NT 3.5, 3.51 and 4.0, and every later Windows",
-            NtfsVersion::V3_1 => "Windows 2000 and later (and NT 4.0 SP4 or later, read-write)",
+            NtfsVersion::V3_0 => "Windows 2000 and later; made as Windows 2000 makes it",
+            NtfsVersion::V3_1Xp => "Windows 2000 and later; made as XP and Server 2003 make it",
+            NtfsVersion::V3_1 => "Windows 2000 and later; made as Windows 7 and later make it",
         }
     }
 
@@ -310,12 +334,14 @@ impl NtfsVersion {
         None
     }
 
-    /// Where a `FILE` record's update sequence array starts: 1.2 has no record-number field.
+    /// Where a `FILE` record's update sequence array starts: only 3.1 has a record-number field.
     fn usa_offset(self) -> u16 {
-        match self {
-            NtfsVersion::V1_2 => 0x2A,
-            NtfsVersion::V3_1 => 0x30,
-        }
+        let (major, minor) = self.major_minor();
+        crate::ntfs::usa_offset(major, minor)
+    }
+
+    fn numbers_records(self) -> bool {
+        self.major_minor() == (3, 1)
     }
 }
 
@@ -620,7 +646,7 @@ fn quota_entry(sid: &[u8]) -> Vec<u8> {
 
 /// Records 24-26, `$Extend`'s `$Quota`, `$ObjId` and `$Reparse` with the indexes a fresh Windows
 /// volume has; chkdsk reports a volume without them. Returns the records and `$Extend`'s entries.
-fn extend_files(geo: &NtfsGeometry) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+fn extend_files(version: NtfsVersion, geo: &NtfsGeometry) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let default = quota_entry(&[]);
     let admins = quota_entry(&ADMINISTRATORS);
     let admins_id = 0x100u32.to_le_bytes();
@@ -645,7 +671,7 @@ fn extend_files(geo: &NtfsGeometry) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         for (view, root, instance) in views {
             all.push(resident_attr(0x90, view, root, *instance, false));
         }
-        build_record(n, 0x0D, geo, &all) // in use | in $Extend | view index
+        build_record(version, n, 0x0D, geo, &all) // in use | in $Extend | view index
     };
     let empty = || small_view_root(geo, 0x13, &[]);
     let recs = vec![
@@ -689,8 +715,14 @@ fn mft_ref(rec_no: u64) -> u64 {
 }
 
 /// Assemble an in-use system `FILE` record from its attributes.
-fn build_record(rec_no: u64, mft_flags: u16, geo: &NtfsGeometry, attrs: &[Vec<u8>]) -> Vec<u8> {
-    build_record_as(NtfsVersion::V3_1, rec_no, mft_flags, 1, geo, attrs)
+fn build_record(
+    version: NtfsVersion,
+    rec_no: u64,
+    mft_flags: u16,
+    geo: &NtfsGeometry,
+    attrs: &[Vec<u8>],
+) -> Vec<u8> {
+    build_record_as(version, rec_no, mft_flags, 1, geo, attrs)
 }
 
 /// [`build_record`] for `version`, with its hard-link count (0 for NT's reserved records).
@@ -716,8 +748,8 @@ fn build_record_as(
     wu16(&mut r, 0x16, mft_flags);
     wu32(&mut r, 0x1C, rs as u32); // allocated size
     wu16(&mut r, 0x28, attrs.len() as u16); // next attribute instance
-    if version == NtfsVersion::V3_1 {
-        wu32(&mut r, 0x2C, rec_no as u32); // MFT record number (3.x header only)
+    if version.numbers_records() {
+        wu32(&mut r, 0x2C, rec_no as u32); // MFT record number (3.1 header only)
     }
     let mut o = attrs_off;
     for a in attrs {
@@ -745,7 +777,7 @@ fn blank_record(version: NtfsVersion, rec_no: u64, geo: &NtfsGeometry) -> Vec<u8
     wu16(&mut r, 0x14, attrs_off as u16);
     wu16(&mut r, 0x16, 0); // not in use
     wu32(&mut r, 0x1C, rs as u32);
-    if version == NtfsVersion::V3_1 {
+    if version.numbers_records() {
         wu32(&mut r, 0x2C, rec_no as u32);
     }
     wu32(&mut r, attrs_off, 0xFFFF_FFFF);
@@ -817,6 +849,16 @@ fn build_boot(
     b[0x1FE] = 0x55;
     b[0x1FF] = 0xAA;
     b
+}
+
+/// The `$UpCase` Windows 2000, XP and Server 2003 write: NT 4.0's, but for the final sigma,
+/// which folds to the capital, and the Georgian letters, which no longer fold.
+fn upcase_2000() -> Vec<u8> {
+    let mut table = NT4_UPCASE.to_vec();
+    let mut set = |from: u16, to: u16| wu16(&mut table, from as usize * 2, to);
+    set(0x03C2, 0x03A3);
+    (0x10D0..=0x10F5).for_each(|c| set(c, c));
+    table
 }
 
 // =====================================================================
@@ -940,8 +982,10 @@ pub fn create_ntfs_version<W: Write + Seek>(
     let total_sectors = tc * spc - 1; // last sector holds the backup boot
 
     // 1.2 has no $Secure stream and keeps the root's descriptor resident.
+    let old_upcase = upcase_2000();
     let (attrdef, upcase, sds, rootsd): (&[u8], &[u8], &[u8], &[u8]) = match version {
         NtfsVersion::V3_1 => (ATTRDEF, UPCASE, SECURE_SDS, ROOT_SECDESC),
+        NtfsVersion::V3_0 | NtfsVersion::V3_1Xp => (ATTRDEF, &old_upcase, SECURE_SDS, ROOT_SECDESC),
         NtfsVersion::V1_2 => (NT4_ATTRDEF, NT4_UPCASE, &[], &[]),
     };
 
@@ -1010,8 +1054,8 @@ pub fn create_ntfs_version<W: Write + Seek>(
 
     let label = params.label.as_deref();
     let (mut recs, listing) = match version {
-        NtfsVersion::V3_1 => system_records_v31(&geo, &l, label),
         NtfsVersion::V1_2 => system_records_v12(&geo, &l, label),
+        _ => system_records_v3(version, &geo, &l, label),
     };
     // The rest are free (sequence 0).
     for n in recs.len() as u64..mft_records {
@@ -1309,7 +1353,12 @@ fn system_records_v12(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
 }
 
 /// The NTFS 3.1 system records 0-15 ($Secure, $Extend, four reserved) and the root listing.
-fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> SystemRecords {
+fn system_records_v3(
+    version: NtfsVersion,
+    geo: &NtfsGeometry,
+    l: &Layout,
+    label: Option<&str>,
+) -> SystemRecords {
     let geo = *geo;
     let Layout {
         cluster,
@@ -1348,6 +1397,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
 
     // 0: $MFT
     recs.push(build_record(
+        version,
         0,
         0x01,
         &geo,
@@ -1378,6 +1428,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 1: $MFTMirr
     recs.push(build_record(
+        version,
         1,
         0x01,
         &geo,
@@ -1398,6 +1449,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 2: $LogFile
     recs.push(build_record(
+        version,
         2,
         0x01,
         &geo,
@@ -1420,6 +1472,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     {
         let label = label.unwrap_or("");
         recs.push(build_record(
+            version,
             3,
             0x01,
             &geo,
@@ -1428,13 +1481,14 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
                 resident_attr(0x30, "", &file_name_value("$Volume", sys_flags), 1, true),
                 resident_attr(0x50, "", SEC_DESC_100, 2, false),
                 resident_attr(0x60, "", &volume_name_value(label), 3, false),
-                resident_attr(0x70, "", &volume_info_value(NtfsVersion::V3_1), 4, false),
+                resident_attr(0x70, "", &volume_info_value(version), 4, false),
                 resident_attr(0x80, "", &[], 5, false),
             ],
         ));
     }
     // 4: $AttrDef
     recs.push(build_record(
+        version,
         4,
         0x01,
         &geo,
@@ -1459,6 +1513,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     // resident "large" $INDEX_ROOT pointing at that block.
     {
         recs.push(build_record(
+            version,
             5,
             0x03, // in use | directory
             &geo,
@@ -1499,6 +1554,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     }
     // 6: $Bitmap
     recs.push(build_record(
+        version,
         6,
         0x01,
         &geo,
@@ -1519,6 +1575,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 7: $Boot
     recs.push(build_record(
+        version,
         7,
         0x01,
         &geo,
@@ -1540,6 +1597,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 8: $BadClus (sparse $Bad spanning the whole volume)
     recs.push(build_record(
+        version,
         8,
         0x01,
         &geo,
@@ -1561,6 +1619,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 9: $Secure
     recs.push(build_record(
+        version,
         9,
         0x09, // in use | view index
         &geo,
@@ -1593,30 +1652,29 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
             ),
         ],
     ));
-    // 10: $UpCase
-    recs.push(build_record(
-        10,
-        0x01,
-        &geo,
-        &[
-            resident_attr(0x10, "", &std_info(sys_flags, SECURITY_ID), 0, false),
-            resident_attr(0x30, "", &file_name_value("$UpCase", sys_flags), 1, true),
-            nonresident_attr(
-                0x80,
-                "",
-                &runlist(upcase_c, Some(upcase_lcn)),
-                upcase_c - 1,
-                upcase_c * cluster,
-                UPCASE.len() as u64,
-                2,
-                0,
-            ),
-            resident_attr(0x80, "$Info", UPCASE_INFO, 3, false),
-        ],
-    ));
+    // 10: $UpCase; its $Info checksum came with Windows 8.
+    let mut upcase = vec![
+        resident_attr(0x10, "", &std_info(sys_flags, SECURITY_ID), 0, false),
+        resident_attr(0x30, "", &file_name_value("$UpCase", sys_flags), 1, true),
+        nonresident_attr(
+            0x80,
+            "",
+            &runlist(upcase_c, Some(upcase_lcn)),
+            upcase_c - 1,
+            upcase_c * cluster,
+            UPCASE.len() as u64,
+            2,
+            0,
+        ),
+    ];
+    if version == NtfsVersion::V3_1 {
+        upcase.push(resident_attr(0x80, "$Info", UPCASE_INFO, 3, false));
+    }
+    recs.push(build_record(version, 10, 0x01, &geo, &upcase));
     // 11: $Extend
-    let (extend_recs, extend_entries) = extend_files(&geo);
+    let (extend_recs, extend_entries) = extend_files(version, &geo);
     recs.push(build_record(
+        version,
         11,
         0x03, // in use | directory
         &geo,
@@ -1641,7 +1699,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     // 12-15: in use, unnamed and unlinked, as Windows Server 2003 formats them; 16-23 stay free.
     for n in 12..16 {
         recs.push(build_record_as(
-            NtfsVersion::V3_1,
+            version,
             n,
             0x01,
             0,
@@ -1653,7 +1711,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
             ],
         ));
     }
-    recs.extend((16..24).map(|n| blank_record(NtfsVersion::V3_1, n, &geo)));
+    recs.extend((16..24).map(|n| blank_record(version, n, &geo)));
     recs.extend(extend_recs);
     let listing = vec![
         (4, "$AttrDef", false),
@@ -1942,6 +2000,51 @@ mod tests {
         );
         let res = fs.fsck().unwrap().unwrap();
         assert!(res.errors.is_empty() && res.warnings.is_empty(), "{res:?}");
+    }
+
+    /// As Windows 2000 and Server 2003 leave a volume: header, version, `$UpCase`, no `$Info`.
+    #[test]
+    fn volumes_for_2000_and_xp_are_made_as_they_make_them() {
+        for (version, numbered, info) in [
+            (NtfsVersion::V3_0, false, false),
+            (NtfsVersion::V3_1Xp, true, false),
+            (NtfsVersion::V3_1, true, true),
+        ] {
+            let img = format_as(16 * 1024 * 1024, 4096, version).into_inner();
+            let mut fs = NtfsFilesystem::open(Cursor::new(img), 0).unwrap();
+            assert_eq!(fs.ntfs_version(), version.major_minor());
+            let table = crate::ntfs_fsck_index::read_upcase(&mut fs).unwrap();
+            assert_eq!((table[0x3C2] == 0x3A3, table[0x10D0]), (!info, 0x10D0));
+            let (major, minor) = version.major_minor();
+            assert_eq!(NtfsVersion::like(major, minor, &table), Some(version));
+            let rec = fs.fsck_read_in_use_record(10).unwrap().unwrap();
+            let streams = crate::ntfs::parse_mft_attributes(&rec, 1024);
+            let data = streams.iter().filter(|a| a.attr_type == 0x80).count();
+            assert_eq!(data, 1 + info as usize, "{version:?}: $UpCase:$Info");
+
+            // Files and folders we add carry the same header as the formatter's records.
+            let root = fs.root().unwrap();
+            let dir = fs
+                .create_directory(&root, "d", &CreateDirectoryOptions::default())
+                .unwrap();
+            let opts = CreateFileOptions::default();
+            for i in 0..90 {
+                fs.create_file(&dir, &format!("f{i}"), &mut Cursor::new(b"x"), 1, &opts)
+                    .unwrap();
+            }
+            for n in [0, 5, 25, dir.location, dir.location + 80] {
+                let r = fs.fsck_read_in_use_record(n).unwrap().unwrap();
+                let own = u32::from_le_bytes(r[0x2C..0x30].try_into().unwrap()) as u64;
+                let start = if numbered { 0x30 } else { 0x2A };
+                assert_eq!(r[4], start, "{version:?} record {n}");
+                assert!(!numbered || own == n, "{version:?} record {n} says {own}");
+            }
+            let res = fs.fsck().unwrap().unwrap();
+            assert!(
+                res.errors.is_empty() && res.warnings.is_empty(),
+                "{version:?} {res:?}"
+            );
+        }
     }
 
     #[test]

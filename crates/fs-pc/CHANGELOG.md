@@ -16,6 +16,10 @@ All notable changes to this crate are documented here. This project follows
   come out as raw LZNT1 data of the right length, with no error. `MftAttribute` gains `flags`,
   `compression_unit` and `initialized_size`.
 
+- `NtfsVersion::V3_0` formats as Windows 2000 does and `V3_1Xp` as XP and Server 2003 do: their
+  `$UpCase`, which those systems' chkdsk insists on, no `$UpCase:$Info`, and for 3.0 the older
+  record header. `V3_1` stays Windows 7's and later. The clone keeps its source's kind.
+
 ### Changed
 - NTFS fsck warns, instead of reporting an error, when a link count differs from the file's
   names: chkdsk accepts it. This replaces `LinkCountAboveNames`.
@@ -59,6 +63,8 @@ All notable changes to this crate are documented here. This project follows
   directory with no index at all is an error. fsck no longer counts such records twice.
 - A file's size comes from its own record, not its directory entry, which Windows updates
   lazily: a 202 KB `setuplog.txt` used to extract as its first 4 KB.
+- Files added to an NTFS 3.0 volume get the record header Windows 2000 writes, not 3.1's. fsck's
+  file count includes records 16-23, which hold files on a volume upgraded from 1.2.
 - Deleting a file frees every MFT record and cluster it has, not only its base record's.
   Adding to or renaming in a directory spread over several records, and renaming or unlinking
   one of many hard links in a file that is, are refused before anything is written; unlinking

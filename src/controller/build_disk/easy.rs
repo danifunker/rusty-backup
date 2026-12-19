@@ -76,7 +76,7 @@ impl PresetKind {
             ),
             PresetKind::WinXp => disk(
                 TableKind::Mbr,
-                ntfs(NtfsVersion::V3_1),
+                ntfs(NtfsVersion::V3_1Xp),
                 "WINXP",
                 None,
                 "winxp.img",

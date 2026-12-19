@@ -368,7 +368,6 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     };
 
     let cap = fs.fsck_mft_records();
-    let first_user = fs.first_user_record() as u64;
     let mut cross_linked = 0u64;
     let mut out_of_range = 0u64;
     let mut cross_ex: Vec<(u64, u64)> = Vec::new();
@@ -442,7 +441,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         a.records_in_use += 1;
 
         let flags = u16::from_le_bytes([record[0x16], record[0x17]]);
-        // System records sit below the first user record: 16 on NTFS 1.x, 24 on 3.x.
+        // 3.x hands out records from 24, but a volume upgraded from 1.2 has its files from 16.
         // Flag 0x04 marks Windows' own files in $Extend; an extension record is no file of its own.
         let extends = record[0x20..0x28] != [0u8; 8];
         if parse_mft_attributes(&record, g.mft_record_size)
@@ -457,7 +456,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
             };
             has_data.insert(owner);
         }
-        if rec_num >= first_user && flags & 0x0004 == 0 && !extends {
+        if rec_num >= 16 && flags & 0x0004 == 0 && !extends {
             if flags & 0x0002 != 0 {
                 a.dirs_checked += 1;
             } else {

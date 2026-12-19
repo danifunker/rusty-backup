@@ -159,7 +159,8 @@ where
 
     // Keep the source's version: an NT 4.0 volume cloned to 3.1 no longer mounts on NT 4.0.
     let (major, minor) = source.ntfs_version();
-    let version = NtfsVersion::from_major_minor(major, minor).unwrap_or_default();
+    let upcase = crate::ntfs_fsck_index::read_upcase(source).unwrap_or_default();
+    let version = NtfsVersion::like(major, minor, &upcase).unwrap_or_default();
     log_cb(&format!(
         "NTFS clone: formatting blank {} MiB NTFS {} target volume (cluster {}, sector {})",
         target_size / (1024 * 1024),

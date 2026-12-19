@@ -2397,27 +2397,27 @@ fn build_nonresident_attr(attr_type: u32, runs: &[(u64, u64)], real_size: u64) -
     attr
 }
 
-/// Where a `FILE` record's update sequence array starts: NTFS 1.x headers have no
-/// record-number field, so theirs starts at 0x2A (as NT 4.0 writes it), 3.x at 0x30.
-fn usa_offset(ntfs_major: u8) -> u16 {
-    if ntfs_major == 1 {
+/// Where a `FILE` record's update sequence array starts: 0x2A as NT 4.0 and Windows 2000 write
+/// it, 0x30 from 3.1 on, whose header has the record's own number before it.
+pub(crate) fn usa_offset(major: u8, minor: u8) -> u16 {
+    if (major, minor) < (3, 1) {
         0x2A
     } else {
         0x30
     }
 }
 
-/// Assemble a complete MFT record from attribute blobs, with `ntfs_major`'s header.
+/// Assemble a complete MFT record from attribute blobs, with `version`'s header.
 fn assemble_mft_record(
     attrs: &[Vec<u8>],
     flags: u16,
     record_size: u32,
     record_num: u64,
     seq: u16,
-    ntfs_major: u8,
+    version: (u8, u8),
 ) -> Result<Vec<u8>, FilesystemError> {
     let mut record = vec![0u8; record_size as usize];
-    let usa = usa_offset(ntfs_major);
+    let usa = usa_offset(version.0, version.1);
 
     // FILE magic
     record[0..4].copy_from_slice(b"FILE");
@@ -2440,7 +2440,7 @@ fn assemble_mft_record(
     // Next attribute ID (offset 0x28) — count of attrs
     record[0x28..0x2A].copy_from_slice(&(attrs.len() as u16).to_le_bytes());
     // NTFS 3.1 records carry their own index here; chkdsk rejects the record without it.
-    if ntfs_major != 1 {
+    if version >= (3, 1) {
         record[0x2C..0x30].copy_from_slice(&(record_num as u32).to_le_bytes());
     }
 
@@ -2712,7 +2712,7 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// A fresh FILE record with sequence `seq`, not in use, holding only the end marker.
     fn blank_mft_record(&self, seq: u16) -> Vec<u8> {
         let mut blank = vec![0u8; self.mft_record_size as usize];
-        let usa = usa_offset(self.ntfs_version.0);
+        let usa = usa_offset(self.ntfs_version.0, self.ntfs_version.1);
         blank[0..4].copy_from_slice(b"FILE");
         blank[0x04..0x06].copy_from_slice(&usa.to_le_bytes());
         let fixup_count = (self.mft_record_size / NTFS_BLOCK_SIZE as u32 + 1) as u16;
@@ -3236,7 +3236,8 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// Bytes left for one more attribute in a new record already holding `attrs`.
     fn record_room(&self, attrs: &[Vec<u8>]) -> usize {
         let fixups = self.mft_record_size as usize / NTFS_BLOCK_SIZE + 1;
-        let first = (usa_offset(self.ntfs_version.0) as usize + fixups * 2 + 7) & !7;
+        let first =
+            (usa_offset(self.ntfs_version.0, self.ntfs_version.1) as usize + fixups * 2 + 7) & !7;
         let used: usize = attrs.iter().map(|a| a.len()).sum();
         (self.mft_record_size as usize).saturating_sub(first + used + 8)
     }
@@ -5037,7 +5038,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             self.mft_record_size,
             record_num,
             record_seq,
-            self.ntfs_version.0,
+            self.ntfs_version,
         )?;
         self.write_mft_record(record_num, &mut record)?;
 
@@ -5107,7 +5108,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             self.mft_record_size,
             record_num,
             record_seq,
-            self.ntfs_version.0,
+            self.ntfs_version,
         )?;
         self.write_mft_record(record_num, &mut record)?;
 

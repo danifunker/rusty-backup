@@ -318,7 +318,8 @@ folder of tape files.
 ### 3.7 NTFS fsck — from v1 to Windows-written volumes
 
 All phases of [`ntfs_fsck_plan.md`](ntfs_fsck_plan.md) are done; it lists the fixtures
-and chkdsk's verdicts. Still open there: the optional Windows 7, XP and 2000 fixtures.
+and chkdsk's verdicts. Still open there: the optional Windows 7 fixture. 2000 and Server 2003 were tested live
+([results](ntfs_format_cleanroom_notes.md#ntfs-30-and-31-by-windows-version)).
 Phase 0 (2026-12-17): `scripts/ntfs-chkdsk.ps1` (host chkdsk, read-only attach) and
 `scripts/ntfs-fixtures.ps1` (Windows 11 fixtures with verdicts, now in the corpus).
 Phase 1 (fs-pc 0.2.3): the volume-level checks and the refusal to repair an unclean volume.

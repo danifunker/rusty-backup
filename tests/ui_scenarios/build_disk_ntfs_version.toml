@@ -15,6 +15,18 @@ expect = { ntfs_version = "3.1" }
 
 [[step]]
 action = "VolumeFs"
+arg = "ntfs:3.0"
+effects = []
+expect = { ntfs_version = "3.0" }
+
+[[step]]
+action = "VolumeFs"
+arg = "ntfs:3.1 (XP)"
+effects = []
+expect = { ntfs_version = "3.1 (XP)" }
+
+[[step]]
+action = "VolumeFs"
 arg = "ntfs:1.2"
 effects = []
 expect = { ntfs_version = "1.2" }

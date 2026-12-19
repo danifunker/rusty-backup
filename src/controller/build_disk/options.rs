@@ -15,8 +15,10 @@ pub const AFFS_VARIANTS: [(u8, &str); 8] = [
 ];
 
 /// The NTFS versions on offer, newest first, with the Windows that mount each.
-pub const NTFS_VERSIONS: [(NtfsVersion, &str); 2] = [
-    (NtfsVersion::V3_1, "3.1 (Windows 2000 and later)"),
+pub const NTFS_VERSIONS: [(NtfsVersion, &str); 4] = [
+    (NtfsVersion::V3_1, "3.1 (Windows 7 and later)"),
+    (NtfsVersion::V3_1Xp, "3.1 (Windows XP and Server 2003)"),
+    (NtfsVersion::V3_0, "3.0 (Windows 2000)"),
     (NtfsVersion::V1_2, "1.2 (Windows NT 3.5 to 4.0)"),
 ];
 

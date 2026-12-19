@@ -470,7 +470,7 @@ Usage: build [OPTIONS] <TARGET>
 - `--sgi-label-only` — `--preset sgi-efs`: write the SGI volume header and partition table only, no EFS
 - `--label` — With no `--table`: the volume label (a volume's, or a `--preset`'s)
 - `--geometry` — With no `--table`: the fixed geometry of a floppy format, e.g. `d71` for a 1571 disk (`cbm`), `80` tracks (`dfs`, `rsdos`), `80ds` (`dragondos`). The default is the format's first
-- `--ntfs-version` — The on-disk version of every NTFS volume or partition this builds: `1.2` (alias `nt4`) for Windows NT 3.5 / 3.51 / 4.0, `3.1` (alias `xp`, the default)
+- `--ntfs-version` — The on-disk version of every NTFS volume or partition this builds: `1.2` (alias `nt4`) for Windows NT 3.5 / 3.51 / 4.0, `3.0` (alias `2000`) for Windows 2000, `xp` (alias `2003`) for XP and Server 2003, `3.1` (the default) for Windows 7 and later
 - `--container` — Container to encode an image target into: raw, vhd, vhd-dynamic, qcow2, vmdk, chd, 2mg, dc42, woz or moof. Defaults to the one the target's extension names (`.chd`, `.vhd`, ...), else raw
 - `--overwrite` — Replace an existing image file (`--force` is the old spelling)
 - `--yes` — Required to build on a device; everything on it is erased
@@ -1542,7 +1542,7 @@ Usage: volume [OPTIONS] <FS> <IMAGE>
 - `--bytes-per-inode` — EFS and UFS: inode density in bytes per inode (smaller = more inodes). UFS defaults to one inode per 4 fragments, as `newfs -i` does
 - `--cluster-size` — NTFS only: cluster (allocation unit) size, e.g. `4K`, `64K`. Auto when unset
 - `--sector-size` — NTFS only: bytes per sector - 512, 1024, 2048 or 4096. Defaults to 512
-- `--ntfs-version` — NTFS only: on-disk version. `1.2` (alias `nt4`) mounts on Windows NT 3.5 / 3.51 / 4.0 and every later Windows; `3.1` (alias `xp`, the default) needs Windows XP or later
+- `--ntfs-version` — NTFS only: on-disk version. `1.2` (alias `nt4`) mounts on Windows NT 3.5 / 3.51 / 4.0 and every later Windows. `3.0` (alias `2000`), `xp` (3.1 as XP and Server 2003 make it) and `3.1` (as Windows 7 and later make it, the default) mount on Windows 2000 and later; pick the Windows it is for, whose chkdsk then finds the volume clean
 
 ### `optical`
 

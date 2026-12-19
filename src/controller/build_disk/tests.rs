@@ -318,7 +318,9 @@ fn plain_ntfs_is_3_1_and_listed_once_per_version() {
     assert_eq!(
         ntfs,
         [
-            "NTFS 3.1 (Windows 2000 and later)",
+            "NTFS 3.1 (Windows 7 and later)",
+            "NTFS 3.1 (Windows XP and Server 2003)",
+            "NTFS 3.0 (Windows 2000)",
             "NTFS 1.2 (Windows NT 3.5 to 4.0)"
         ]
     );

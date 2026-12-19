@@ -232,3 +232,30 @@ A second round (2026-12-19) started NT from restored disks and tested the defrag
 
 Not tried: NT 3.5 itself. 3.51 added compression; Microsoft's Q130795 describes 3.5 (SP2) and
 3.51 sharing an NTFS volume, with only the compressed files out of 3.5's reach.
+
+## NTFS 3.0 and 3.1 by Windows version
+
+Windows 2000 Advanced Server and Server 2003 (volumes they made, and volumes of ours they
+upgraded, 2026-12-19):
+
+| | 2000 (`3.0`) | XP / Server 2003 (`xp`) | Windows 7 to 11 (`3.1`) |
+|---|---|---|---|
+| `$VOLUME_INFORMATION` | 3.0 | 3.1 | 3.1 |
+| Record header | 1.2's: update sequence at 0x2A, no record number | 0x30, record number at 0x2C | as 2003 |
+| `$UpCase` | NT 4.0's, but U+03C2 folds to U+03A3 and Georgian U+10D0-10F5 does not fold | as 2000 | its own, 390 bytes apart |
+| `$UpCase:$Info` | none | none | a checksum (Windows 8 and later) |
+| `$AttrDef`, `$Extend`, records 12-23 | the same in all three | | |
+
+- 2000 writes the older header even on a 3.1 volume and leaves the version alone. 2003 upgrades
+  1.2 and 3.0 to 3.1 on mount and gives new records the newer header, so a volume can hold both.
+- A volume upgraded from 1.2 keeps its files in records 16-23, which 3.x otherwise leaves free.
+- **Each `chkdsk` rejects another Windows' `$UpCase`** and replaces it with `/f`. That was 2000's
+  and 2003's only complaint about our `3.1` volumes, hence a version to pick per Windows.
+
+Tested on both systems: `3.0` and `xp` volumes at 512 B and 4 KiB clusters (605 files, 2000 files,
+empty) are clean before and after they copied, compressed, renamed, deleted and changed ACLs;
+so are volumes they upgraded that we then edited. The files they compressed read back the same.
+Both start from their system disk restored at its minimum size (50 to 29 GB, 20 to 10 GB).
+Their `chkdsk` prints no closing line while a descriptor in `$Secure` is unused, whoever deleted
+its last file. XP itself was not run,
+nor Windows 7: that its `$UpCase` is already the one Windows 11 writes is from memory, not a disk.
