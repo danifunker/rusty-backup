@@ -224,8 +224,9 @@ A second round (2026-12-19) started NT from restored disks and tested the defrag
 - **Both NTs start from a disk we restored**: at original size from zstd, at minimum size from
   zstd and from CHD. NT 4.0's `chkdsk` finds its C: clean each time.
 - **The clone**, grown to 800 MB in place, holds every file of the source byte for byte; NT 4.0
-  finds it clean before and after copying 260 DLLs in and compressing three files. It is a data
-  copy: no boot code, ACLs, dates, named streams or 8.3 names, so it does not start.
+  finds it clean before and after copying 260 DLLs in and compressing three files. It was then
+  a data copy that did not start; it has since kept the boot code, ACLs, dates, streams and 8.3
+  names too ([below](#converting-between-versions)).
 - A folder of 2000 small files is clean too. Files NT compressed read back identical.
 - NT's first look at the clone, "inserting data attribute", exposed a writer that dropped a
   small file's contents when the record had no room for them (fs-pc 0.2.8).
@@ -257,5 +258,45 @@ empty) are clean before and after they copied, compressed, renamed, deleted and 
 so are volumes they upgraded that we then edited. The files they compressed read back the same.
 Both start from their system disk restored at its minimum size (50 to 29 GB, 20 to 10 GB).
 Their `chkdsk` prints no closing line while a descriptor in `$Secure` is unused, whoever deleted
-its last file. XP itself was not run,
-nor Windows 7: that its `$UpCase` is already the one Windows 11 writes is from memory, not a disk.
+its last file. Windows 7 (build 7601) holds exactly the `$UpCase` of our `3.1`, and finds all
+four versions clean; it replaces another Windows' table with its own without a word. XP itself
+was not run.
+
+## Converting between versions
+
+`rb-cli convert-ntfs`, and "NTFS Version..." on Inspect's partition row, remake a volume as
+another Windows makes it (`fs_pc::ntfs::convert`).
+
+- **Between 3.0, XP's 3.1 and 3.1: in place.** They differ in `$UpCase`, `$UpCase:$Info`, the
+  version number and the `$LogFile` format of Windows 8 and later. A folder whose order changes
+  under the new table is rebuilt. Two names in one folder that the new table makes one refuse the
+  conversion, before anything is written.
+- **To or from 1.2: by copying** into a new volume of the same size, written back over the old.
+  Names (8.3 too), hard links, dates, attributes, permissions, named streams, the boot code and
+  the serial number come along. Links and mount points do not; each is named in the log. Object
+  ids, quotas and the change journal are dropped silently. Encrypted files refuse the conversion.
+  Compressed and sparse files are written out in full, so they need the room.
+- An MFT record holds only so many names, and 1.2's permissions sit there too: past four or five
+  hard links to a file, the further ones become copies of it, each named in the log.
+- A damaged volume, or one not shut down cleanly, is left alone.
+- Windows 2000 and later upgrade a 1.2 volume when they mount it, and Server 2003 a 3.0 one. After
+  that it needs converting again. NT 4.0 mounts 3.x only from SP4 on.
+- The partition table is not touched: NT 4.0 and 2000 cannot read a GPT disk.
+
+Tested 2026-12-19, each with that system's own `chkdsk` before and after it wrote to the volume:
+
+| Converted | Read by | Result |
+|---|---|---|
+| Three Windows 11 volumes (8000 files in a folder, 300 hard links, streams and odd names) to 1.2 | NT 4.0 | clean |
+| The same to `xp`, and one 3.1 to 1.2 to `xp` | Server 2003 | no complaints |
+| The same, 3.1 to 1.2 to 3.1 and `xp` to 3.1 | Windows 7 | clean |
+| NT 4.0's system disk, 1.2 to 3.0 to 1.2 | NT 4.0 | starts from it; clean |
+| Server 2003's system disk, cloned to its smallest size, then `xp` to 3.0 | Server 2003 | starts from it; no complaints |
+| Windows 2000's system disk (14,475 files, shared with Macs once), cloned to 4.2 GB | 2000 | starts from it; no complaints |
+| The same, 3.0 to 1.2 to 3.0 | 2000 | starts from it |
+| The three Windows 11 volumes to `3.0`, and one 3.1 to 1.2 to 3.0 | 2000 | no complaints |
+
+"No complaints" is a `chkdsk` that reports nothing wrong but omits its closing line, as above.
+Found on the way, and fixed: a `$Bitmap` not whole quadwords long on volumes of an odd size, a
+long name left marked as having an 8.3 one, a `$Secure` too big for one record, and folders whose
+named stream took the room their index grows into.

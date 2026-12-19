@@ -70,6 +70,7 @@ pub mod resolve;
 pub mod wrapper_tree;
 // The remote file-browser core depends on `crate::remote`, which is itself
 // behind the `remote` feature.
+pub mod ntfs_version;
 #[cfg(feature = "remote")]
 pub mod remote_browser;
 pub mod repack_runner;

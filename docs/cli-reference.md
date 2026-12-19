@@ -649,6 +649,25 @@ Usage: convert [OPTIONS] <IN> <OUT>
 - `--bincue-multi-bin` — For BIN/CUE output, write one .bin per track instead of a single concatenated .bin
 - `--overwrite` — Overwrite destination files that already exist. Without this they are skipped
 
+### `convert-ntfs`
+
+Convert an NTFS volume to the version another Windows uses: NT 4.0, 2000, XP / Server 2003, or Windows 7 and later. Writes a copy unless `--in-place`
+
+```
+Usage: convert-ntfs [OPTIONS] --to <TO> <IMAGE>
+```
+
+**Arguments**
+
+- `<IMAGE>` — Image reference (`path` or `path@N` for the 1-based partition index)
+
+**Options**
+
+- `--to` — The version to make it: `1.2` (NT 3.5 to 4.0), `3.0` (Windows 2000), `xp` (XP and Server 2003) or `3.1` (Windows 7 and later)
+- `--out` — Write the converted image here (default: `NAME-ntfs-VERSION.EXT` beside the image)
+- `--in-place` — Change the image itself instead of writing a copy
+- `--overwrite` — Replace the output file if it exists
+
 ### `cp`
 
 Copy files / directory trees between two disk images without staging through the host. SRC may be a glob; DST follows `cp` semantics (into an existing directory, or rename to a target)

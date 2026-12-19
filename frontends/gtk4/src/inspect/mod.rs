@@ -702,7 +702,8 @@ impl InspectScreen {
             }
             Reply::Confirmed { purpose, yes } => InspectAction::Confirmed { purpose, yes },
             // Inspect asks for neither text nor a choice and has no screen to leave.
-            Reply::Answered { .. } | Reply::Chose { .. } | Reply::CloseScreen => return,
+            Reply::Chose { purpose, choice } => InspectAction::Chose { purpose, choice },
+            Reply::Answered { .. } | Reply::CloseScreen => return,
         };
         self.apply(action);
     }

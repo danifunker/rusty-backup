@@ -39,6 +39,8 @@ pub mod hints {
     pub const DEFRAGMENT: &str = "Repack this Human68k volume so its files are stored \
                                   contiguously, reclaiming holes left by deleted files. \
                                   Rewrites the partition in place - back up first.";
+    pub const NTFS_VERSION: &str = "Convert this NTFS volume to the version another Windows \
+                                    uses: NT 4.0, 2000, XP / Server 2003, or 7 and later.";
 }
 
 /// One segment of a disk-layout bar; the view picks the colours.

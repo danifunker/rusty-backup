@@ -24,8 +24,8 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::{
     TaskDialogIndirect, EM_SETSEL, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDCBF_CANCEL_BUTTON,
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TD_INFORMATION_ICON,
-    TD_WARNING_ICON,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS_NO_ICON,
+    TD_INFORMATION_ICON, TD_WARNING_ICON,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
@@ -428,6 +428,10 @@ fn task_dialog(
         nDefaultButton: if cancel { IDCANCEL.0 } else { FIRST_BUTTON },
         ..Default::default()
     };
+    // A row of long buttons outgrows the screen: list them one under the other.
+    if buttons.iter().map(String::len).sum::<usize>() > 60 {
+        cfg.dwFlags = cfg.dwFlags | TDF_USE_COMMAND_LINKS_NO_ICON;
+    }
     if cancel {
         cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
     }

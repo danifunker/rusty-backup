@@ -24,7 +24,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-use super::ask::Ask;
+use super::ask::{choice_key, Ask};
 use super::dialogs::{DRow, DialogKey, DialogWindow, HINTS_ALTO_RESIZE, HINTS_EXPAND_HFS};
 use super::resize::{ResizeKey, ResizeWindow, HINTS_RESIZE};
 use super::resize_image::{WizardKey, WizardWindow, HINTS_RESIZE_IMAGE};
@@ -49,6 +49,7 @@ use crate::controller::inspect::{
 use crate::controller::remote_pick::{RemotePickAction, RemotePickController};
 use crate::controller::resize::{ResizeAction, ResizeController};
 use crate::controller::resize_image::{ResizeImageAction, ResizeImageController};
+use crate::controller::ChoiceSpec;
 use crate::controller::{Controller as _, Effect, PickSpec};
 
 /// Which controller asked a question.
@@ -101,6 +102,7 @@ pub(super) const HINTS_INSPECT_SOURCE: &[KeyHint] = &[
     hint("c", "Check the partition's filesystem"),
     hint("m", "Calc min: walk the volume for its minimum size"),
     hint("d", "Defragment a Human68k partition"),
+    hint("v", "Convert an NTFS partition for another Windows"),
     hint("r", "Re-inspect the source"),
     hint("e", "Export the disk image (and Physical Disk Export)"),
     hint(
@@ -189,6 +191,8 @@ pub(super) struct InspectState {
     pub(super) ask: Option<Ask<Who>>,
     /// Questions that came while one was up; each opens when the one before is answered (LTS-009).
     asks_waiting: std::collections::VecDeque<Ask<Who>>,
+    /// A question with several answers (which NTFS version).
+    pub(super) question: Option<ChoiceSpec>,
     picker: Option<(Pick, FilePicker)>,
     device_pick: bool,
     device_sel: usize,
@@ -251,6 +255,7 @@ impl InspectState {
             scroll: 0,
             ask: None,
             asks_waiting: std::collections::VecDeque::new(),
+            question: None,
             picker: None,
             device_pick: false,
             device_sel: 0,
@@ -367,10 +372,10 @@ impl InspectState {
                 Effect::PickFolder(spec) => self.open_picker(who, spec, true),
                 Effect::Confirm(spec) => self.offer(Ask::Confirm(who, spec)),
                 Effect::AskText(spec) => self.offer(Ask::text(who, spec)),
+                Effect::Choose(spec) => self.question = Some(spec),
                 Effect::Message(msg) => self.log.push(msg),
                 // None of the screen's controllers asks for these.
                 Effect::AskPassword(_)
-                | Effect::Choose(_)
                 | Effect::OpenUrl(_)
                 | Effect::CopyToClipboard(_)
                 | Effect::CloseScreen
@@ -1036,6 +1041,10 @@ impl InspectState {
                         Some("Defragment takes a Human68k partition of an image file.".into())
                 }
             },
+            KeyCode::Char('v') => match (self.selected(), actions) {
+                (Some(i), Some(a)) if a.ntfs_version => self.act(InspectAction::NtfsVersion(i)),
+                _ => self.note = Some("This takes an NTFS partition of an image file.".into()),
+            },
             KeyCode::Char('r') if self.ctl.can_reinspect() => {
                 self.plain = None;
                 self.plain_for = None;
@@ -1178,6 +1187,9 @@ impl App {
     /// The footer's short key strip while a source is open.
     pub(super) fn inspect_footer_keys(&self) -> Option<Vec<(&'static str, &'static str)>> {
         let s = self.inspect.as_ref()?;
+        if s.question.is_some() {
+            return Some(vec![("Key", "Answer"), ("Esc", "Cancel")]);
+        }
         if s.ask.is_some() {
             return Some(vec![("y/n", "Answer"), ("Esc", "Cancel")]);
         }
@@ -1307,6 +1319,15 @@ impl App {
         let ndisks = self.shell.devices().len();
         let devices = self.shell.devices().to_vec();
         let s = self.inspect_state();
+        if let Some(q) = &s.question {
+            if let Some(choice) = choice_key(q, code) {
+                let purpose = q.purpose;
+                s.question = None;
+                s.act(InspectAction::Chose { purpose, choice });
+            }
+            self.after_inspect();
+            return true;
+        }
         if s.ask.is_some() {
             if let Some((yes, text)) = s.ask.as_mut().and_then(|a| a.key(code)) {
                 s.answer(yes, text);
@@ -1696,6 +1717,9 @@ impl App {
         if s.device_pick {
             self.draw_device_pick(frame, area, s.device_sel, "Pick a target device");
         }
+        if let Some(q) = &s.question {
+            self.draw_choice(frame, area, q);
+        }
         if let Some(ask) = &s.ask {
             self.draw_ask(frame, area, ask, s.writer.is_open());
         }
@@ -1995,6 +2019,9 @@ impl App {
         }
         if a.defragment {
             keys.push("d defragment");
+        }
+        if a.ntfs_version {
+            keys.push("v NTFS version");
         }
         if a.expand_hfs {
             keys.push("H expand HFS");

@@ -599,6 +599,16 @@ pub enum NtfsVersionArg {
 }
 
 impl NtfsVersionArg {
+    /// The value as typed.
+    pub fn name(self) -> &'static str {
+        match self {
+            NtfsVersionArg::V1_2 => "1.2",
+            NtfsVersionArg::V3_0 => "3.0",
+            NtfsVersionArg::Xp => "xp",
+            NtfsVersionArg::V3_1 => "3.1",
+        }
+    }
+
     pub fn version(self) -> crate::model::format::NtfsVersion {
         match self {
             NtfsVersionArg::V1_2 => crate::model::format::NtfsVersion::V1_2,

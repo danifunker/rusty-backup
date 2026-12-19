@@ -1728,3 +1728,38 @@ fn new_hd_with_a_vhd_name_carries_a_fixed_vhd_footer() {
     assert!(out.contains("MBR"), "{out}");
     assert!(out.contains("2048"), "{out}");
 }
+
+#[test]
+fn convert_ntfs_writes_a_copy_and_leaves_the_image() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let img = dir.path().join("vol.img");
+    let img_s = img.to_str().unwrap();
+    let file = dir.path().join("hello.txt");
+    std::fs::write(&file, b"hello from 3.1").unwrap();
+    run(&["new", "volume", "ntfs", img_s, "--size", "16M"]);
+    run(&["put", img_s, file.to_str().unwrap(), "/hello.txt"]);
+    let before = std::fs::read(&img).unwrap();
+
+    // Over and back: each converts the one before.
+    let mut from = img.clone();
+    for to in ["3.0", "1.2", "3.1"] {
+        run(&["convert-ntfs", from.to_str().unwrap(), "--to", to]);
+        let stem = from.file_stem().unwrap().to_str().unwrap().to_string();
+        let out = dir.path().join(format!("{stem}-ntfs-{to}.img"));
+        let out_s = out.to_str().unwrap();
+        run(&["fsck", "--checkonly", out_s]);
+        let got = dir.path().join(format!("got-{to}.txt"));
+        run(&["get", out_s, "/hello.txt", got.to_str().unwrap()]);
+        assert_eq!(std::fs::read(&got).unwrap(), b"hello from 3.1", "{to}");
+        from = out;
+    }
+    assert!(std::fs::read(&img).unwrap() == before, "the source changed");
+
+    let said = run_expect_fail(&["convert-ntfs", img_s, "--to", "3.0"]);
+    let said = String::from_utf8_lossy(&said.stderr).to_string();
+    assert!(said.contains("--overwrite"), "{said}");
+    let same = run(&["convert-ntfs", img_s, "--to", "win7"]).stdout;
+    assert!(String::from_utf8_lossy(&same).contains("already NTFS 3.1"));
+    run(&["convert-ntfs", img_s, "--to", "nt4", "--in-place"]);
+    run(&["fsck", "--checkonly", img_s]);
+}
