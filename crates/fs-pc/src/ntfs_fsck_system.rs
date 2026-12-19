@@ -627,6 +627,11 @@ fn read_sds<R: Read + Seek + Send>(
                 break;
             }
             let at = primary + pos as u64;
+            // Windows 7's chkdsk drops an unused descriptor by zeroing all but its length.
+            if (hash, id, off) == (0, 0, 0) && at != 0 && pos + elen <= len {
+                pos = (pos + elen).next_multiple_of(16);
+                continue;
+            }
             if off != at || elen < SDS_HEADER + 20 || pos + elen > len {
                 report(
                     "SdsBad",
@@ -1053,6 +1058,22 @@ mod tests {
             ["SdsBad"],
             "hash and mirror both reported under one code"
         );
+    }
+
+    /// Windows 7's chkdsk blanks an unused descriptor and keeps its length.
+    #[test]
+    fn blanked_sds_entry_is_skipped() {
+        let (mut img, _) = volume();
+        let at = stream_at(&mut img, 9, "$SDS") + 0x80;
+        for copy in [at, at + SDS_CHUNK as usize] {
+            let e = &mut img.get_mut()[copy..];
+            let len = u32_at(e, 16) as usize;
+            e[..16].fill(0);
+            e[SDS_HEADER..len].fill(0);
+        }
+        // Our two entries are both in the indexes, so those object; the stream itself does not.
+        let c = codes(&mut img);
+        assert!(!c.contains(&"SdsBad".to_string()), "{c:?}");
     }
 
     #[test]

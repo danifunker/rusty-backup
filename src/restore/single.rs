@@ -277,7 +277,7 @@ pub fn run_single_partition_restore(
                     ),
                 );
                 let mbr = build_minimal_mbr(
-                    0x12345678, // arbitrary disk signature
+                    crate::partition::provision::fresh_disk_signature(),
                     &[(
                         new_disk.partition_type_byte,
                         fit(start_lba, "start LBA")?,

@@ -63,6 +63,8 @@ All notable changes to this crate are documented here. This project follows
   directory with no index at all is an error. fsck no longer counts such records twice.
 - A file's size comes from its own record, not its directory entry, which Windows updates
   lazily: a 202 KB `setuplog.txt` used to extract as its first 4 KB.
+- fsck reads past the `$SDS` entries Windows 7's chkdsk blanks, where it reported `SdsBad`,
+  `SiiEntryBad` and `SdhEntryBad` on a sound volume.
 - Files added to an NTFS 3.0 volume get the record header Windows 2000 writes, not 3.1's. fsck's
   file count includes records 16-23, which hold files on a volume upgraded from 1.2.
 - Deleting a file frees every MFT record and cluster it has, not only its base record's.
