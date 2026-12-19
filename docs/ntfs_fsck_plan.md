@@ -137,6 +137,8 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
   in every index root. Next it stopped
   at "The object id file is missing": `$Extend` was empty. The formatter now writes
   `$Quota`, `$ObjId` and `$Reparse` (records 24-26) as Windows 11 does on a fresh volume.
+  With those, chkdsk finishes all three stages and objects only to the size of `$LogFile`
+  (328 KB on 64 MB). The formatter now uses Windows' sizes: 1% of the volume, 2 to 64 MiB.
 - **`$UpCase:$Info`.** chkdsk rejects a missing stream and a wrong checksum, which also
   explains its complaint on `win11-unclean`. Our built-in table and checksum equal Windows
   11's, so a volume with that table is checked without knowing the algorithm: a wrong

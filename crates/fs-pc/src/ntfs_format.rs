@@ -848,11 +848,12 @@ pub fn ntfs_min_packed_size(used_bytes: u64, entries: u64, cluster_size: u64) ->
     total_c * cluster
 }
 
-/// `$LogFile` size for `total_size`: scaled with the volume, floor 256 KiB, cap
-/// 64 MiB, rounded up to a cluster. (ntfs-3g resets the log on first mount, so
-/// the exact size is not critical — only that it is valid and fits.)
+/// `$LogFile` size as Windows picks it: 1% of the volume, 2 MiB to 64 MiB, in whole clusters.
+/// chkdsk reports a smaller log as a problem. Below 16 MiB the floor is an eighth of the volume.
 fn logfile_size(total_size: u64, cluster: u64) -> u64 {
-    let raw = (total_size / 200).clamp(256 * 1024, 64 * 1024 * 1024);
+    const MIB: u64 = 1024 * 1024;
+    let floor = (total_size / 8).clamp(256 * 1024, 2 * MIB);
+    let raw = (total_size / 100).clamp(floor, 64 * MIB);
     cdiv(raw, cluster) * cluster
 }
 
@@ -1070,8 +1071,14 @@ pub fn create_ntfs_version<W: Write + Seek>(
     }
     put(target, l.mftmirr_lcn, &mirror)?;
     // $LogFile: 0xFF-filled, which Windows and ntfs-3g take as a log to initialise.
-    let logfile = vec![0xFFu8; log_size as usize];
-    put(target, l.log_lcn, &logfile)?;
+    target.seek(SeekFrom::Start(l.log_lcn * cluster))?;
+    let block = [0xFFu8; 4096];
+    let mut left = log_size;
+    while left > 0 {
+        let n = left.min(block.len() as u64);
+        target.write_all(&block[..n as usize])?;
+        left -= n;
+    }
     put(target, l.bm_lcn, &bm)?;
     put(target, l.attrdef_lcn, attrdef)?;
     put(target, l.upcase_lcn, upcase)?;
@@ -1880,6 +1887,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Sizes from volumes Windows 11 and Server 2003 formatted.
+    #[test]
+    fn logfile_size_matches_windows() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(logfile_size(64 * MIB, 4096), 2 * MIB);
+        assert_eq!(logfile_size(160 * MIB, 4096), 2 * MIB);
+        assert_eq!(logfile_size(255 * MIB, 65536), 2624 * 1024);
+        assert_eq!(logfile_size(20 * 1024 * MIB, 4096), 64 * MIB);
+        assert_eq!(logfile_size(2 * MIB, 512), 256 * 1024, "must still fit");
     }
 
     #[test]

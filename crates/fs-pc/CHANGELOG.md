@@ -25,6 +25,8 @@ All notable changes to this crate are documented here. This project follows
   the field in every index root.
 - It left `$Extend` empty, so chkdsk stopped at "The object id file is missing". New volumes
   hold `$Quota`, `$ObjId` and `$Reparse` with the indexes Windows gives a fresh volume.
+- Its `$LogFile` was about a third of a megabyte on a small volume, which chkdsk wants to
+  resize. It is now the size Windows picks: 1% of the volume, 2 MiB to 64 MiB.
 
 ## 0.2.7
 
