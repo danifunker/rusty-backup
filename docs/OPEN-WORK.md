@@ -326,12 +326,12 @@ not in the corpus. Phase 1 (2026-12-17, fs-pc 0.2.3) is done but for two
 fixture-gated checks: a clean `$LogFile` 2.0 volume and a fragmented `$MFT`
 (see the plan's Phase 1 status). Phase 2 (fs-pc 0.2.4): per-record checks and
 `$MFT:$BITMAP` repair, clean on every real disk. The 3.1 formatter now lays out
-records 12-23 as Server 2003 does (fs-pc 0.2.5; chkdsk check pending). Phase 3 (fs-pc 0.2.6): index checks,
+records 12-23 as Server 2003 does (fs-pc 0.2.5). Phase 3 (fs-pc 0.2.6): index checks,
 report-only; chkdsk accepts what `LinkCount` warns of.
 Phase 4 (fs-pc 0.2.8): system-file checks, report-only, matched against chkdsk on a set
-of damaged volumes. chkdsk calls new 3.1 volumes clean at every cluster size tried. Open:
-chkdsk on an 8 MB volume after the log-size fix, and on a genuine NT 4.0 volume (ours fails
-on `$UpCase` and `$AttrDef`, which match NT 4.0's).
+of damaged volumes. chkdsk calls new 3.1 volumes clean at every cluster size and volume size
+tried. New 1.2 volumes draw the two complaints a genuine NT 4.0 volume does (`$UpCase`,
+`$AttrDef`) and no others.
 
 The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
 through the volume's `$UpCase`); chkdsk finds a `win11-basic` copy with `st.txt`

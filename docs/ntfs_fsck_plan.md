@@ -48,7 +48,7 @@ leaves reserved records 12-15 in use and 16-23 free in `$MFT:$BITMAP`, while
 fs-pc 0.2.5 formats them as Server 2003 does (12-15 in use, unnamed, unlinked, with
 the NT 4.0 read/write descriptor that 2003 also writes; 16-23 free), and the checker
 no longer exempts the range. A volume made by an older formatter now reports
-`MftBitmapLeaked` for records 12-23, which a repair clears. Not yet checked by chkdsk.
+`MftBitmapLeaked` for records 12-23, which a repair clears. chkdsk accepts the new layout.
 
 ### First Windows 11 fixtures (2026-12-17)
 
@@ -142,11 +142,11 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
   **chkdsk calls the result clean** at 512 B, 4 KiB and 64 KiB clusters, empty and with
   files, at 512 MB, and grown from 64 to 512 MB (the log keeps its size). It also accepts a
   log of 0xFF bytes, as a formatter leaves it. A 1 MB log on 8 MB failed, so 2 MiB is the
-  floor from 4 MiB up.
+  floor from 4 MiB up; 4 and 8 MB volumes then came back clean.
 - **Our NTFS 1.2 volumes fail on two tables only**, `$UpCase` and `$AttrDef`. Both are byte
-  for byte what NT 4.0 wrote on two of our three reference disks, so they stay. chkdsk
-  seems to compare them with Windows 11's own; a genuine NT 4.0 volume is still to be run
-  as the control.
+  for byte what NT 4.0 wrote on two of our three reference disks, so they stay. The
+  control, the genuine NT 4.0 volume from `nt4-ppc`, draws the same two complaints and no
+  others: Windows 11's chkdsk does not accept NT 4.0's tables.
 - **`$UpCase:$Info`.** chkdsk rejects a missing stream and a wrong checksum, which also
   explains its complaint on `win11-unclean`. Our built-in table and checksum equal Windows
   11's, so a volume with that table is checked without knowing the algorithm: a wrong
