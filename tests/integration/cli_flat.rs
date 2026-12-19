@@ -1255,6 +1255,40 @@ fn restore_at_minimum_actually_shrinks_a_fat16_partition_from_chd() {
     restore_at_minimum_shrinks_with_format("chd");
 }
 
+/// A volume restored at its minimum declares no more sectors than its partition holds.
+#[test]
+fn restore_at_minimum_shrinks_the_ntfs_or_exfat_volume_too() {
+    for (fs, format) in [
+        ("ntfs", "zstd"),
+        ("ntfs", "chd"),
+        ("exfat", "raw"),
+        ("exfat", "chd"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+        let (disk, backups, restored) = (at("disk.img"), at("bk"), at("out.img"));
+        let spec = format!("1={fs}");
+        #[rustfmt::skip]
+        run(&["build", &disk, "--size", "65M", "--table", "mbr", "--partition", "64M",
+              "--format", &spec]);
+        run(&["backup", &disk, &backups, "--name", "b", "--format", format]);
+        run(&["restore", &at("bk/b"), &restored, "--size", "minimum"]);
+
+        let img = std::fs::read(&restored).unwrap();
+        let word = |o: usize| u32::from_le_bytes(img[o..o + 4].try_into().unwrap()) as u64;
+        let (start, sectors) = (word(0x1C6), word(0x1CA));
+        let vbr = start as usize * 512;
+        let field = vbr + if fs == "ntfs" { 0x28 } else { 0x48 };
+        let declared = u64::from_le_bytes(img[field..field + 8].try_into().unwrap());
+        assert!(sectors < 64 * 2048, "{fs} {format}: the partition shrank");
+        assert!(
+            declared > 0 && declared <= sectors,
+            "{fs} {format}: {declared} of {sectors}"
+        );
+        run(&["fsck", &format!("{restored}@1"), "--checkonly"]);
+    }
+}
+
 fn restore_at_minimum_shrinks_with_format(format: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let vol = dir.path().join("vol.img");

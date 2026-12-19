@@ -1302,7 +1302,14 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
         } else {
             pm.original_size_bytes
         };
-        let needs_resize = export_size != current_fs_bytes;
+        // A trimmed NTFS or exFAT stream still declares its original size in the boot sector.
+        let declares_original = pm.compacted
+            && export_size < pm.original_size_bytes
+            && matches!(
+                detect_partition_fs_type(inner_file, part_offset),
+                PartitionFsType::Ntfs | PartitionFsType::Exfat
+            );
+        let needs_resize = export_size != current_fs_bytes || declares_original;
         // For compacted HFS/HFS+ restored to original size: the backup stream was
         // trimmed to the last used block, so the partition tail was zero-filled above.
         // We must still call resize (with the same export_size) to write the correct
