@@ -3739,7 +3739,10 @@ fn an_old_daemon_refuses_a_delete_before_any_upload() {
             };
             let name = format!("{req:?}");
             seen.push(name.split([' ', '{']).next().unwrap().to_string());
-            write_control(&mut conn, &reply).unwrap();
+            // The client hangs up without waiting for the answer to its goodbye.
+            if write_control(&mut conn, &reply).is_err() {
+                break;
+            }
         }
         seen
     });
