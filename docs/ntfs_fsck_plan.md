@@ -144,7 +144,8 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
   log of 0xFF bytes, as a formatter leaves it. A 1 MB log on 8 MB failed, so 2 MiB is the
   floor from 4 MiB up; 4 and 8 MB volumes then came back clean. So did 128 MB
   volumes with 605 files at 512 B and 4 KiB clusters, whose `$MFT` grew from 512 to 640
-  records (a whole bitmap, so the bits past the end were checked only by NT 4.0, on 1.2).
+  records, and 256 MB ones with 2605 files, a 240-character name, a rename and a delete, whose
+  3125 and 3128 records leave bits past the end (2026-12-19).
 - **Our NTFS 1.2 volumes fail on two tables only**, `$UpCase` and `$AttrDef`. Both are byte
   for byte what NT 4.0 wrote on two of our three reference disks, so they stay. The
   control, the genuine NT 4.0 volume from `nt4-ppc`, draws the same two complaints and no
