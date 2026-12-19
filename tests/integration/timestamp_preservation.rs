@@ -69,6 +69,7 @@ fn dir_import_preserves_host_mtime() {
     std::fs::write(&host, b"aged content").unwrap();
     // Backdate the host file to a known point in 2018.
     let ft = filetime::FileTime::from_unix_time(YEAR_2018 as i64, 0);
+    #[allow(deprecated)] // The std call that replaces it is newer than Rust 1.73.
     filetime::set_file_times(&host, ft, ft).unwrap();
 
     let mut fs = fresh_efs();
@@ -199,6 +200,7 @@ fn host_to_image_to_tar_preserves_mtime_end_to_end() {
     let host = tmp.path().join("old.txt");
     std::fs::write(&host, b"end-to-end").unwrap();
     let ft = filetime::FileTime::from_unix_time(YEAR_2018 as i64, 0);
+    #[allow(deprecated)] // The std call that replaces it is newer than Rust 1.73.
     filetime::set_file_times(&host, ft, ft).unwrap();
 
     let mut fs = fresh_efs();
