@@ -219,5 +219,16 @@ stream and changed an ACL.
   which made NT 4.0 call `$MFT` corrupt; a bitmap length that was not a multiple of 8; NT 3.51's
   backup boot sector; and minimum-size restores that kept the old volume size.
 
-Not tried: NT 3.5 itself, a volume from the defragmenting clone, and booting NT from a restored
-disk.
+A second round (2026-12-19) started NT from restored disks and tested the defragmenting clone:
+
+- **Both NTs start from a disk we restored**: at original size from zstd, at minimum size from
+  zstd and from CHD. NT 4.0's `chkdsk` finds its C: clean each time.
+- **The clone**, grown to 800 MB in place, holds every file of the source byte for byte; NT 4.0
+  finds it clean before and after copying 260 DLLs in and compressing three files. It is a data
+  copy: no boot code, ACLs, dates, named streams or 8.3 names, so it does not start.
+- A folder of 2000 small files is clean too. Files NT compressed read back identical.
+- NT's first look at the clone, "inserting data attribute", exposed a writer that dropped a
+  small file's contents when the record had no room for them (fs-pc 0.2.8).
+
+Not tried: NT 3.5 itself. 3.51 added compression; Microsoft's Q130795 describes 3.5 (SP2) and
+3.51 sharing an NTFS volume, with only the compressed files out of 3.5's reach.

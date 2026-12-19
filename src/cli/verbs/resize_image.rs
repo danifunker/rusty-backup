@@ -63,8 +63,9 @@ fn part_arg(text: &str) -> Result<(usize, PartMode, Option<String>)> {
         "fill" => (n, PartMode::Fill, None),
         "min" | "minimum" => (n, PartMode::Minimum, None),
         "keep" => (n, PartMode::Keep, None),
-        size => {
-            let bytes = parse_size(size).with_context(|| format!("--part {text}"))?;
+        // As typed: a size's suffix is a capital.
+        _ => {
+            let bytes = parse_size(what.trim()).with_context(|| format!("--part {text}"))?;
             (n, PartMode::Custom, Some(stamp_mib(bytes)))
         }
     })
@@ -208,5 +209,21 @@ pub fn run(args: ResizeImageArgs) -> Result<()> {
         }
         Some(Err(e)) => bail!("{e}"),
         None => bail!("the resize did not run"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_takes_sizes_and_keywords() {
+        assert_eq!(
+            part_arg("2=300M").unwrap(),
+            (2, PartMode::Custom, Some(stamp_mib(300 << 20)))
+        );
+        assert_eq!(part_arg("1=FILL").unwrap().1, PartMode::Fill);
+        assert_eq!(part_arg("1=min").unwrap().1, PartMode::Minimum);
+        assert!(part_arg("0=1G").is_err() && part_arg("1=soon").is_err());
     }
 }
