@@ -849,10 +849,14 @@ pub fn ntfs_min_packed_size(used_bytes: u64, entries: u64, cluster_size: u64) ->
 }
 
 /// `$LogFile` size as Windows picks it: 1% of the volume, 2 MiB to 64 MiB, in whole clusters.
-/// chkdsk reports a smaller log as a problem. Below 16 MiB the floor is an eighth of the volume.
+/// chkdsk reports a smaller log as a problem, but below 4 MiB 2 MiB would not fit.
 fn logfile_size(total_size: u64, cluster: u64) -> u64 {
     const MIB: u64 = 1024 * 1024;
-    let floor = (total_size / 8).clamp(256 * 1024, 2 * MIB);
+    let floor = if total_size >= 4 * MIB {
+        2 * MIB
+    } else {
+        256 * 1024
+    };
     let raw = (total_size / 100).clamp(floor, 64 * MIB);
     cdiv(raw, cluster) * cluster
 }
@@ -1895,6 +1899,7 @@ mod tests {
         const MIB: u64 = 1024 * 1024;
         assert_eq!(logfile_size(64 * MIB, 4096), 2 * MIB);
         assert_eq!(logfile_size(160 * MIB, 4096), 2 * MIB);
+        assert_eq!(logfile_size(4 * MIB, 512), 2 * MIB);
         assert_eq!(logfile_size(255 * MIB, 65536), 2624 * 1024);
         assert_eq!(logfile_size(20 * 1024 * MIB, 4096), 64 * MIB);
         assert_eq!(logfile_size(2 * MIB, 512), 256 * 1024, "must still fit");

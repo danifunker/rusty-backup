@@ -139,6 +139,14 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
   `$Quota`, `$ObjId` and `$Reparse` (records 24-26) as Windows 11 does on a fresh volume.
   With those, chkdsk finishes all three stages and objects only to the size of `$LogFile`
   (328 KB on 64 MB). The formatter now uses Windows' sizes: 1% of the volume, 2 to 64 MiB.
+  **chkdsk calls the result clean** at 512 B, 4 KiB and 64 KiB clusters, empty and with
+  files, at 512 MB, and grown from 64 to 512 MB (the log keeps its size). It also accepts a
+  log of 0xFF bytes, as a formatter leaves it. A 1 MB log on 8 MB failed, so 2 MiB is the
+  floor from 4 MiB up.
+- **Our NTFS 1.2 volumes fail on two tables only**, `$UpCase` and `$AttrDef`. Both are byte
+  for byte what NT 4.0 wrote on two of our three reference disks, so they stay. chkdsk
+  seems to compare them with Windows 11's own; a genuine NT 4.0 volume is still to be run
+  as the control.
 - **`$UpCase:$Info`.** chkdsk rejects a missing stream and a wrong checksum, which also
   explains its complaint on `win11-unclean`. Our built-in table and checksum equal Windows
   11's, so a volume with that table is checked without knowing the algorithm: a wrong
