@@ -1271,6 +1271,11 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
             .inner_mut()
             .context("failed to access device for filesystem operations")?;
 
+        // The new start LBA went into the NTFS boot sector as it was written; its backup follows.
+        ensure_backup_boot_sector(inner_file, part_offset, &mut |m| {
+            log(&progress, LogLevel::Info, m)
+        })?;
+
         // Defragmented-clone partitions (Phase-8 / Step 22f-i) hold a
         // *complete* HFS+/HFSX volume image sized exactly at
         // `imaged_size_bytes`. The volume's primary + alt VHs are already
@@ -1302,13 +1307,8 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
         } else {
             pm.original_size_bytes
         };
-        // A trimmed NTFS or exFAT stream still declares its original size in the boot sector.
-        let declares_original = pm.compacted
-            && export_size < pm.original_size_bytes
-            && matches!(
-                detect_partition_fs_type(inner_file, part_offset),
-                PartitionFsType::Ntfs | PartitionFsType::Exfat
-            );
+        // A trimmed stream can still declare the size it was cut from, as NTFS, exFAT and ext do.
+        let declares_original = pm.compacted && export_size < pm.original_size_bytes;
         let needs_resize = export_size != current_fs_bytes || declares_original;
         // For compacted HFS/HFS+ restored to original size: the backup stream was
         // trimmed to the last used block, so the partition tail was zero-filled above.
@@ -1338,11 +1338,17 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
             let mac = matches!(fs_type, PartitionFsType::Hfs | PartitionFsType::HfsPlus);
             if needs_resize || mac {
                 let mut info = |msg: &str| log(&progress, LogLevel::Info, msg);
+                // Measured from what it declares, so one with no resizer is refused, not cut short.
+                let declared = if declares_original {
+                    pm.original_size_bytes
+                } else {
+                    current_fs_bytes
+                };
                 crate::fs::resize_filesystem_from(
                     inner_file,
                     part_offset,
                     pm.partition_type_string.as_deref(),
-                    current_fs_bytes,
+                    declared,
                     export_size,
                     &mut info,
                 )
