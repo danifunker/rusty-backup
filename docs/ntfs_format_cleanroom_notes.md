@@ -168,7 +168,7 @@ layout choices; the contiguous layout of the 3.1 formatter is kept.
 | `$FILE_NAME` sizes | allocated and real sizes filled in for the metafiles (3.1 leaves them 0) |
 | User files | from record 16 (the MFT bitmap reserves 0-15). 3.x puts them from 24 but, as Server 2003 formats it, marks only 0-15 in use: 12-15 like NT's 11-15, 16-23 free (zeroed) and kept for `$MFT`'s own extension records |
 | Boot sector | same BPB as 3.1; media 0xF8; drive 0x80 with the 0x80 signature; MFT and index records 1024 / 4096 bytes. NT wrote 32 sectors/track, 64 heads and the partition's offset as hidden sectors; we write zeros there, as for 3.1 (they only matter to boot code, and the volume does not boot) |
-| `$LogFile` | NT 4.0 wrote restart areas of log version 1.1 (page size = the CPU's: 8 KiB on Alpha, 4 KiB on PowerPC). We write the log 0xFF-filled, as for 3.1: no restart area is better than one naming log records that do not exist. Whether NT 4.0 initialises such a log as XP does is open until a real NT mounts one |
+| `$LogFile` | NT 4.0 wrote restart areas of log version 1.1 (page size = the CPU's: 8 KiB on Alpha, 4 KiB on PowerPC). We write the log 0xFF-filled, as for 3.1: no restart area is better than one naming log records that do not exist. NT 4.0 and 3.51 both initialise such a log |
 | Version flags | `$VOLUME_INFORMATION` 1.2, flags 0 (clean) |
 
 Our formatter's records 0-15 were compared field by field with Workstation's: flags, link counts,
@@ -200,8 +200,24 @@ hands out user records from 16. This also applies to volumes NT 4.0 formatted.
 - The Terminal Server volume cloned with the defragmenting clone (4590 files, 373 directories)
   comes out 1.2; our fsck and ntfs-3g find it clean, and system files compare byte for byte.
 
-### Not yet validated (required before merging)
+### On real Windows NT (2026-12-18)
 
-A real NT mounting the volumes: NT 4.0 (x86 in QEMU, or PINT) and NT 3.5, each attaching a
-formatted image, writing files and running `chkdsk X:`; again after `rb-cli resize` grows it; and
-the cloned Terminal Server volume. Record the NT builds and results here.
+NT 4.0 Workstation (build 1381, SP1) and NT 3.51 Workstation, x86 in VMware. Each had five of our
+1.2 volumes attached: empty 64 MB, 8 MB, 400 MB at 4 KiB clusters, 300 MB, and 64 MB grown to
+512 MB with `rb-cli resize`; three held 605 files. NT compared our files with the originals, then
+copied in 260 DLLs and a 9 MB file, deleted 100, renamed, appended, compressed, added a named
+stream and changed an ACL.
+
+- **NT 4.0: `chkdsk` finds all five clean** before and after the writes, and our fsck agrees.
+- **NT 3.51 mounts and writes them all.** Its `chkdsk` corrects the boot file, the uppercase
+  table and the volume bitmap, as it does (with more besides) on a genuine NT 4.0 disk: 3.51
+  expects its own table and the backup boot sector in the middle of the volume.
+- Both initialise a 0xFF-filled `$LogFile`. `chkdsk /f` leaves restart pages signed `CHKD`.
+- An NT 3.51 system volume trimmed to its minimum on restore mounts in both. NT 4.0 says of it
+  what it says of the untouched original.
+- Found and fixed on the way (fs-pc 0.2.8): bits set in `$MFT:$BITMAP` past the last record,
+  which made NT 4.0 call `$MFT` corrupt; a bitmap length that was not a multiple of 8; NT 3.51's
+  backup boot sector; and minimum-size restores that kept the old volume size.
+
+Not tried: NT 3.5 itself, a volume from the defragmenting clone, and booting NT from a restored
+disk. Files NT compressed read back wrong, as the reader has no LZNT1 support yet.

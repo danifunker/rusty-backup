@@ -146,7 +146,8 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
 - **Our NTFS 1.2 volumes fail on two tables only**, `$UpCase` and `$AttrDef`. Both are byte
   for byte what NT 4.0 wrote on two of our three reference disks, so they stay. The
   control, the genuine NT 4.0 volume from `nt4-ppc`, draws the same two complaints and no
-  others: Windows 11's chkdsk does not accept NT 4.0's tables.
+  others: Windows 11's chkdsk does not accept NT 4.0's tables. NT 4.0's own chkdsk finds our
+  1.2 volumes clean ([results](ntfs_format_cleanroom_notes.md#on-real-windows-nt-2026-12-18)).
 - **`$UpCase:$Info`.** chkdsk rejects a missing stream and a wrong checksum, which also
   explains its complaint on `win11-unclean`. Our built-in table and checksum equal Windows
   11's, so a volume with that table is checked without knowing the algorithm: a wrong
