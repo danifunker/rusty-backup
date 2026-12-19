@@ -149,7 +149,20 @@ pub struct MftAttribute {
     /// For non-resident: starting VCN.
     #[allow(dead_code)]
     pub starting_vcn: u64,
+    /// The attribute's id within its record, which an `$ATTRIBUTE_LIST` entry names.
+    pub instance: u16,
+    /// The attribute header's flags: compressed, encrypted, sparse.
+    pub flags: u16,
+    /// For non-resident: log2 of the clusters in a compression unit.
+    pub compression_unit: u8,
+    /// For non-resident: bytes written so far; the rest of the real size reads as zeros.
+    pub initialized_size: u64,
 }
+
+/// Attribute flags: the low byte is the compression method.
+const ATTR_FLAG_COMPRESSED: u16 = 0x00FF;
+const ATTR_FLAG_ENCRYPTED: u16 = 0x4000;
+const ATTR_FLAG_SPARSE: u16 = 0x8000;
 
 /// A single data run (cluster offset, length in clusters).
 #[derive(Debug, Clone)]
@@ -160,6 +173,16 @@ pub struct DataRun {
     pub length: u64,
     /// Hole (no offset field). LCN 0 alone cannot mean sparse: $Boot lives there.
     pub(crate) sparse: bool,
+}
+
+fn write_zeros(writer: &mut dyn std::io::Write, mut n: u64) -> std::io::Result<()> {
+    let zeros = [0u8; 4096];
+    while n > 0 {
+        let step = n.min(zeros.len() as u64) as usize;
+        writer.write_all(&zeros[..step])?;
+        n -= step as u64;
+    }
+    Ok(())
 }
 
 /// MFT record size from the boot sector's clusters-per-record byte: a negative
@@ -282,6 +305,8 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
         }
 
         let non_resident = record[pos + 8];
+        let flags = u16::from_le_bytes([record[pos + 0x0C], record[pos + 0x0D]]);
+        let instance = u16::from_le_bytes([record[pos + 0x0E], record[pos + 0x0F]]);
 
         if non_resident == 0 {
             // Resident attribute
@@ -308,6 +333,10 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
                 real_size: value_length as u64,
                 allocated_size: value_length as u64,
                 starting_vcn: 0,
+                instance,
+                flags,
+                compression_unit: 0,
+                initialized_size: value_length as u64,
             });
         } else {
             // Non-resident attribute
@@ -356,6 +385,11 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
                 0
             };
 
+            let initialized_size = match record.get(pos + 0x38..pos + 0x40) {
+                Some(b) => u64::from_le_bytes(b.try_into().unwrap()),
+                None => real_size,
+            };
+
             let run_offset = if pos + 0x22 <= record.len() {
                 u16::from_le_bytes([record[pos + 0x20], record[pos + 0x21]]) as usize
             } else {
@@ -376,6 +410,10 @@ pub fn parse_mft_attributes(record: &[u8], record_size: u32) -> Vec<MftAttribute
                 real_size,
                 allocated_size,
                 starting_vcn,
+                instance,
+                flags,
+                compression_unit: record.get(pos + 0x22).copied().unwrap_or(0),
+                initialized_size,
             });
             // Fix the resident flag
             if let Some(last) = attrs.last_mut() {
@@ -628,9 +666,9 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             return;
         }
         match self.collect_attrlist_data(0) {
-            Ok(Some((runs, _))) if !runs.is_empty() => {
+            Ok(Some(data)) => {
                 self.mft_cache.clear();
-                self.mft_data_runs = runs;
+                self.mft_data_runs = data.data_runs;
             }
             _ => self.mft_runs_partial = true,
         }
@@ -714,89 +752,97 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         None
     }
 
-    /// Collect the complete unnamed `$DATA` for a file whose base record uses an
-    /// `$ATTRIBUTE_LIST` to spill attributes into extension records (the case
-    /// for heavily-fragmented files like large registry hives, whose runlist no
-    /// longer fits in one MFT record).
-    ///
-    /// Returns `Ok(None)` when the base record has no `$ATTRIBUTE_LIST` — the
-    /// caller then uses the base record's own `$DATA` as before. Otherwise walks
-    /// the attribute list, gathers every unnamed `$DATA` fragment (matched by its
-    /// `(holding-record, starting-VCN)`), reads each holding record, and
-    /// concatenates the fragments' data runs in VCN order. The runs each carry
-    /// absolute LCNs, so concatenation reconstructs the whole file. `real_size`
-    /// comes from the `starting_vcn == 0` fragment (the only one that records it).
+    /// The base record's `$ATTRIBUTE_LIST`, or `None` when the record holds everything.
+    fn attribute_list(&mut self, base: &[u8]) -> Result<Option<Vec<u8>>, FilesystemError> {
+        let attrs = parse_mft_attributes(base, self.mft_record_size);
+        match attrs.iter().find(|a| a.attr_type == ATTR_ATTRIBUTE_LIST) {
+            Some(a) => self.read_attribute_data(a, None).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The attribute `attr_type` / `name` of a file whose `$ATTRIBUTE_LIST` spreads it over
+    /// several records: its first fragment, which carries the sizes, with every fragment's runs
+    /// in VCN order. `None` without a list, or when the list has no such attribute.
+    fn collect_listed_attribute(
+        &mut self,
+        record_number: u64,
+        attr_type: u32,
+        name: &str,
+    ) -> Result<Option<MftAttribute>, FilesystemError> {
+        let base = self.read_mft_record(record_number)?;
+        let Some(list) = self.attribute_list(&base)? else {
+            return Ok(None);
+        };
+        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+
+        // Entry: type(4) len(2) name_len(1) name_off(1) start_vcn(8) holder(8) id(2) [name].
+        let mut frags: Vec<(u64, u64, u16)> = Vec::new();
+        let mut p = 0usize;
+        while let Some(e) = list.get(p..p + 0x1A) {
+            let len = u16::from_le_bytes([e[4], e[5]]) as usize;
+            if len < 0x1A || p + len > list.len() {
+                break;
+            }
+            let at = p + e[7] as usize;
+            let same_name = e[6] as usize * 2 == name.len()
+                && (name.is_empty() || list.get(at..at + name.len()) == Some(&name[..]));
+            if u32::from_le_bytes(e[..4].try_into().unwrap()) == attr_type && same_name {
+                let vcn = u64::from_le_bytes(e[8..16].try_into().unwrap());
+                let holder = u64::from_le_bytes(e[16..24].try_into().unwrap());
+                let id = u16::from_le_bytes([e[24], e[25]]);
+                frags.push((vcn, holder & 0xFFFF_FFFF_FFFF, id));
+            }
+            p += len;
+        }
+        frags.sort_unstable();
+        frags.dedup();
+
+        let mut whole: Option<MftAttribute> = None;
+        for (vcn, holder, id) in frags {
+            let rec = if holder == record_number {
+                base.clone()
+            } else {
+                self.read_mft_record(holder)?
+            };
+            let found = parse_mft_attributes(&rec, self.mft_record_size)
+                .into_iter()
+                .find(|a| a.attr_type == attr_type && a.instance == id && a.starting_vcn == vcn)
+                .ok_or_else(|| {
+                    FilesystemError::Parse(format!(
+                        "MFT record {holder} lacks an attribute record {record_number} lists there"
+                    ))
+                })?;
+            match &mut whole {
+                Some(w) => w.data_runs.extend(found.data_runs),
+                None => whole = Some(found),
+            }
+        }
+        Ok(whole)
+    }
+
+    /// The unnamed `$DATA` of a file with an `$ATTRIBUTE_LIST`.
     fn collect_attrlist_data(
         &mut self,
         record_number: u64,
-    ) -> Result<Option<(Vec<DataRun>, u64)>, FilesystemError> {
+    ) -> Result<Option<MftAttribute>, FilesystemError> {
+        self.collect_listed_attribute(record_number, ATTR_DATA, "")
+    }
+
+    /// A directory's `$I30` attributes, from whichever records hold them.
+    fn directory_attributes(
+        &mut self,
+        record_number: u64,
+    ) -> Result<Vec<MftAttribute>, FilesystemError> {
         let base = self.read_mft_record(record_number)?;
-        let base_attrs = parse_mft_attributes(&base, self.mft_record_size);
-
-        let mut attrlist: Option<Vec<u8>> = None;
-        for a in &base_attrs {
-            if a.attr_type == ATTR_ATTRIBUTE_LIST {
-                attrlist = Some(if a.resident {
-                    a.value.clone()
-                } else {
-                    self.read_attribute_data(a, None)?
-                });
-                break;
-            }
+        if self.attribute_list(&base)?.is_none() {
+            return Ok(parse_mft_attributes(&base, self.mft_record_size));
         }
-        let Some(al) = attrlist else {
-            return Ok(None);
-        };
-
-        // Walk attribute-list entries; collect unnamed $DATA fragments as
-        // (holding mft record, starting VCN). Entry layout: type(4) len(2)
-        // name_len(1) name_off(1) start_vcn(8) base_ref(8) attr_id(2) [name].
-        let mut frags: Vec<(u64, u64)> = Vec::new();
-        let mut p = 0usize;
-        while p + 0x1A <= al.len() {
-            let atype = u32::from_le_bytes([al[p], al[p + 1], al[p + 2], al[p + 3]]);
-            let elen = u16::from_le_bytes([al[p + 4], al[p + 5]]) as usize;
-            if elen < 0x1A || p + elen > al.len() {
-                break;
-            }
-            let name_len = al[p + 6];
-            if atype == ATTR_DATA && name_len == 0 {
-                let svcn = u64::from_le_bytes(al[p + 8..p + 16].try_into().unwrap());
-                let mref = u64::from_le_bytes(al[p + 0x10..p + 0x18].try_into().unwrap())
-                    & 0xFFFF_FFFF_FFFF;
-                frags.push((mref, svcn));
-            }
-            p += elen;
+        let mut attrs = Vec::new();
+        for kind in [ATTR_INDEX_ROOT, ATTR_INDEX_ALLOCATION, ATTR_BITMAP] {
+            attrs.extend(self.collect_listed_attribute(record_number, kind, "$I30")?);
         }
-        if frags.is_empty() {
-            return Ok(None);
-        }
-        frags.sort_by_key(|&(_, svcn)| svcn);
-        frags.dedup();
-
-        let mut runs: Vec<DataRun> = Vec::new();
-        let mut real_size = 0u64;
-        for (mref, svcn) in &frags {
-            let rec = if *mref == record_number {
-                base.clone()
-            } else {
-                self.read_mft_record(*mref)?
-            };
-            let attrs = parse_mft_attributes(&rec, self.mft_record_size);
-            for a in &attrs {
-                if a.attr_type == ATTR_DATA && !a.resident && a.starting_vcn == *svcn {
-                    if *svcn == 0 {
-                        real_size = a.real_size;
-                    }
-                    runs.extend(a.data_runs.iter().cloned());
-                    break;
-                }
-            }
-        }
-        if runs.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some((runs, real_size)))
+        Ok(attrs)
     }
 
     /// Read attribute data (handles both resident and non-resident).
@@ -805,65 +851,136 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         attr: &MftAttribute,
         max_bytes: Option<u64>,
     ) -> Result<Vec<u8>, FilesystemError> {
-        if attr.resident {
-            let limit = max_bytes.map(|m| m as usize).unwrap_or(attr.value.len());
-            Ok(attr.value[..limit.min(attr.value.len())].to_vec())
-        } else {
-            self.read_data_runs(&attr.data_runs, attr.real_size, max_bytes)
-        }
+        let mut data = Vec::new();
+        self.write_attribute_data_to(attr, &mut data, max_bytes.unwrap_or(u64::MAX))?;
+        Ok(data)
     }
 
-    /// Stream attribute data to a writer up to `max_bytes`. Avoids the full
-    /// allocation in `read_attribute_data`; used by `write_file_to`.
+    /// Stream attribute data to a writer up to `max_bytes`: decompressed, holes and anything
+    /// past the initialized size as zeros. Encrypted data is refused, not passed off as the file.
     fn write_attribute_data_to(
         &mut self,
         attr: &MftAttribute,
         writer: &mut dyn std::io::Write,
         max_bytes: u64,
     ) -> Result<u64, FilesystemError> {
+        if attr.flags & ATTR_FLAG_ENCRYPTED != 0 {
+            return Err(FilesystemError::Unsupported(
+                "the file is encrypted (EFS); its key is in the user's Windows profile".into(),
+            ));
+        }
         if attr.resident {
             let n = (attr.value.len() as u64).min(max_bytes) as usize;
             writer.write_all(&attr.value[..n])?;
-            Ok(n as u64)
-        } else {
-            self.write_data_runs_to(&attr.data_runs, attr.real_size, writer, max_bytes)
+            return Ok(n as u64);
         }
+        // A damaged size must not outrun the clusters listed.
+        let clusters = attr.data_runs.iter().map(|r| r.length);
+        let mapped = clusters
+            .fold(0u64, |a, n| a.saturating_add(n))
+            .saturating_mul(self.cluster_size);
+        let limit = max_bytes.min(attr.real_size).min(mapped);
+        let stored = limit.min(attr.initialized_size);
+        let compressed = attr.flags & ATTR_FLAG_COMPRESSED != 0 && attr.compression_unit != 0;
+        let written = if compressed {
+            self.write_compressed_runs_to(attr, writer, stored)?
+        } else {
+            self.write_data_runs_to(&attr.data_runs, writer, stored)?
+        };
+        // Only data the runs reached is followed by zeros: a short run list stays short.
+        if written == stored {
+            write_zeros(writer, limit - stored)?;
+            return Ok(limit);
+        }
+        Ok(written)
     }
 
-    /// Stream non-resident data runs to a writer.
+    /// Stream `limit` bytes of a compressed attribute, one compression unit in memory at a time.
+    fn write_compressed_runs_to(
+        &mut self,
+        attr: &MftAttribute,
+        writer: &mut dyn std::io::Write,
+        limit: u64,
+    ) -> Result<u64, FilesystemError> {
+        const MAX_UNIT: u64 = 16 * 1024 * 1024;
+        let unit_bytes = 1u64
+            .checked_shl(attr.compression_unit as u32)
+            .and_then(|n| n.checked_mul(self.cluster_size))
+            .filter(|&n| n <= MAX_UNIT)
+            .ok_or_else(|| {
+                FilesystemError::Parse(format!(
+                    "compression unit 2^{} clusters is not valid",
+                    attr.compression_unit
+                ))
+            })?;
+        let unit_clusters = unit_bytes / self.cluster_size;
+        let mut plain = vec![0u8; unit_bytes as usize];
+        let mut packed: Vec<u8> = Vec::new();
+        let mut runs = attr.data_runs.iter().map(|r| (r, r.length));
+        let mut run = runs.next();
+        let mut written = 0u64;
+
+        while written < limit {
+            packed.clear();
+            let mut hole = false;
+            let mut left = unit_clusters;
+            while left > 0 {
+                let Some((r, rest)) = run else { break };
+                let n = rest.min(left);
+                if r.sparse {
+                    hole = true;
+                } else if n > 0 {
+                    let at = r.cluster_offset as u64 + (r.length - rest);
+                    let off = self.cluster_offset(at);
+                    self.reader.seek(SeekFrom::Start(off))?;
+                    let start = packed.len();
+                    packed.resize(start + (n * self.cluster_size) as usize, 0);
+                    self.reader.read_exact(&mut packed[start..])?;
+                }
+                left -= n;
+                run = if rest > n {
+                    Some((r, rest - n))
+                } else {
+                    runs.next()
+                };
+            }
+            if left == unit_clusters {
+                break;
+            }
+            // Only a unit with a hole is compressed; a full one is stored as it is.
+            if hole && !packed.is_empty() {
+                crate::ntfs_lznt1::decompress(&packed, &mut plain)?;
+            } else {
+                plain[..packed.len()].copy_from_slice(&packed);
+                plain[packed.len()..].fill(0);
+            }
+            let n = unit_bytes.min(limit - written);
+            writer.write_all(&plain[..n as usize])?;
+            written += n;
+        }
+        Ok(written)
+    }
+
+    /// Stream `limit` bytes of plain (uncompressed) data runs to a writer.
     fn write_data_runs_to(
         &mut self,
         runs: &[DataRun],
-        real_size: u64,
         writer: &mut dyn std::io::Write,
-        max_bytes: u64,
+        limit: u64,
     ) -> Result<u64, FilesystemError> {
-        let limit = max_bytes.min(real_size);
         let mut written: u64 = 0;
-        let zeros = vec![0u8; 64 * 1024];
+        let mut buf = vec![0u8; limit.min(64 * 1024) as usize];
 
         for run in runs {
             if written >= limit {
                 break;
             }
-            let run_bytes = run.length * self.cluster_size;
-            let remaining = limit - written;
-            let to_write = run_bytes.min(remaining);
-
+            let to_write = (run.length.saturating_mul(self.cluster_size)).min(limit - written);
             if run.sparse {
-                // Sparse run — emit zeros in chunks.
-                let mut left = to_write;
-                while left > 0 {
-                    let n = (zeros.len() as u64).min(left) as usize;
-                    writer.write_all(&zeros[..n])?;
-                    left -= n as u64;
-                }
+                write_zeros(writer, to_write)?;
             } else {
                 let offset = self.cluster_offset(run.cluster_offset as u64);
                 self.reader.seek(SeekFrom::Start(offset))?;
-                // Stream this run in 64 KiB chunks to avoid a per-run allocation
-                // for very large runs.
-                let mut buf = vec![0u8; 64 * 1024];
                 let mut left = to_write;
                 while left > 0 {
                     let n = (buf.len() as u64).min(left) as usize;
@@ -877,40 +994,29 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         Ok(written)
     }
 
-    /// Read data from data runs (non-resident attribute data).
-    fn read_data_runs(
-        &mut self,
-        runs: &[DataRun],
-        real_size: u64,
-        max_bytes: Option<u64>,
-    ) -> Result<Vec<u8>, FilesystemError> {
-        let limit = max_bytes.unwrap_or(real_size).min(real_size);
-        let mut data = Vec::with_capacity(limit as usize);
-
-        for run in runs {
-            if data.len() as u64 >= limit {
-                break;
+    /// What compressed and sparse files gain when a copy writes them out in full.
+    fn bytes_saved_by_holes(&mut self) -> Result<u64, FilesystemError> {
+        let mut saved = 0u64;
+        for n in 24..self.fsck_mft_records() {
+            let Ok(mut record) = self.fsck_read_raw_record(n) else {
+                continue;
+            };
+            if &record[..4] != b"FILE" || apply_fixup(&mut record).is_err() {
+                continue;
             }
-
-            let run_bytes = run.length * self.cluster_size;
-            let remaining = limit - data.len() as u64;
-            let to_read = run_bytes.min(remaining);
-
-            if run.sparse {
-                // Sparse run - fill with zeros
-                data.resize(data.len() + to_read as usize, 0);
-            } else {
-                let offset = self.cluster_offset(run.cluster_offset as u64);
-                self.reader.seek(SeekFrom::Start(offset))?;
-
-                let mut buf = vec![0u8; to_read as usize];
-                self.reader.read_exact(&mut buf)?;
-                data.extend_from_slice(&buf);
+            if u16::from_le_bytes([record[0x16], record[0x17]]) & MFT_RECORD_IN_USE == 0 {
+                continue;
+            }
+            for a in parse_mft_attributes(&record, self.mft_record_size) {
+                let holes = a.flags & (ATTR_FLAG_COMPRESSED | ATTR_FLAG_SPARSE) != 0;
+                if a.attr_type != ATTR_DATA || a.resident || !holes {
+                    continue;
+                }
+                let hole = a.data_runs.iter().filter(|r| r.sparse).map(|r| r.length);
+                saved = saved.saturating_add(hole.sum::<u64>().saturating_mul(self.cluster_size));
             }
         }
-
-        data.truncate(limit as usize);
-        Ok(data)
+        Ok(saved)
     }
 
     /// Populate `used_bytes` from $Bitmap if not already computed.
@@ -975,8 +1081,12 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         record_number: u64,
         parent_path: &str,
     ) -> Result<Vec<FileEntry>, FilesystemError> {
-        let record = self.read_mft_record(record_number)?;
-        let attrs = parse_mft_attributes(&record, self.mft_record_size);
+        let attrs = self.directory_attributes(record_number)?;
+        if !attrs.iter().any(|a| a.attr_type == ATTR_INDEX_ROOT) {
+            return Err(FilesystemError::Parse(format!(
+                "directory {parent_path} (MFT record {record_number}) has no index"
+            )));
+        }
 
         let mut entries = Vec::new();
 
@@ -1017,7 +1127,33 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
             }
         }
 
+        self.take_sizes_from_records(&mut entries);
         Ok(entries)
+    }
+
+    /// Windows updates the size in a directory entry lazily, and for one hard link only, so a
+    /// file's size comes from its `$DATA`. An unreadable record keeps the directory's figure.
+    fn take_sizes_from_records(&mut self, entries: &mut [FileEntry]) {
+        let mut files: Vec<&mut FileEntry> = entries.iter_mut().filter(|e| e.is_file()).collect();
+        // In record order, so a slow disk reads the MFT forwards.
+        files.sort_by_key(|e| e.location);
+        for e in files {
+            if let Ok(Some(size)) = self.data_size(e.location) {
+                e.size = size;
+            }
+        }
+    }
+
+    /// The real size of a file's unnamed `$DATA`; `None` when it has none.
+    fn data_size(&mut self, record_number: u64) -> Result<Option<u64>, FilesystemError> {
+        if let Some(data) = self.collect_attrlist_data(record_number)? {
+            return Ok(Some(data.real_size));
+        }
+        let record = self.read_mft_record(record_number)?;
+        Ok(parse_mft_attributes(&record, self.mft_record_size)
+            .iter()
+            .find(|a| a.attr_type == ATTR_DATA)
+            .map(|a| a.real_size))
     }
 
     /// Parse index entries from $INDEX_ROOT attribute value.
@@ -1579,8 +1715,8 @@ impl<R: Read + Seek + Send> Filesystem for NtfsFilesystem<R> {
         // no $ATTRIBUTE_LIST spilling the rest into extension records. Prefer the
         // attribute-list collection when present so fragmented files (large
         // registry hives, etc.) read in full.
-        if let Some((runs, real_size)) = self.collect_attrlist_data(record_number)? {
-            return self.read_data_runs(&runs, real_size, Some(max_bytes as u64));
+        if let Some(data) = self.collect_attrlist_data(record_number)? {
+            return self.read_attribute_data(&data, Some(max_bytes as u64));
         }
 
         for attr in &attrs {
@@ -1607,13 +1743,13 @@ impl<R: Read + Seek + Send> Filesystem for NtfsFilesystem<R> {
         let attrs = parse_mft_attributes(&record, self.mft_record_size);
         // Follow $ATTRIBUTE_LIST first (see read_file) so fragmented files whose
         // runlist spilled into extension records stream in full.
-        if let Some((runs, real_size)) = self.collect_attrlist_data(entry.location)? {
+        if let Some(data) = self.collect_attrlist_data(entry.location)? {
             let cap = if entry.size > 0 {
                 entry.size
             } else {
-                real_size
+                data.real_size
             };
-            return self.write_data_runs_to(&runs, real_size, writer, cap);
+            return self.write_attribute_data_to(&data, writer, cap);
         }
         for attr in &attrs {
             if attr.attr_type == ATTR_DATA {
@@ -1663,10 +1799,11 @@ impl<R: Read + Seek + Send> Filesystem for NtfsFilesystem<R> {
     /// See [`crate::ntfs_format::ntfs_min_packed_size`] and `ntfs_clone`.
     fn defragmented_minimum_size(&mut self) -> Result<u64, FilesystemError> {
         let entries = self.mft_record_capacity().saturating_sub(24);
+        let unpacked = self.bytes_saved_by_holes()?;
         // The defragmenting clone inherits the source volume's cluster size, so
         // size the target with the same cluster.
         Ok(crate::ntfs_format::ntfs_min_packed_size(
-            self.used_bytes,
+            self.used_bytes.saturating_add(unpacked),
             entries,
             self.cluster_size,
         ))
@@ -2720,6 +2857,48 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         record[0x12..0x14].copy_from_slice(&remaining.to_le_bytes());
         self.write_mft_record(record_number, &mut record)?;
         Ok(true)
+    }
+
+    /// The records an `$ATTRIBUTE_LIST` spreads `record_number` over, besides itself.
+    /// `None` when it has no list.
+    fn extension_records(
+        &mut self,
+        record_number: u64,
+    ) -> Result<Option<Vec<u64>>, FilesystemError> {
+        let base = self.read_mft_record(record_number)?;
+        let Some(list) = self.attribute_list(&base)? else {
+            return Ok(None);
+        };
+        let mut held: Vec<u64> = Vec::new();
+        let mut p = 0usize;
+        while let Some(e) = list.get(p..p + 0x1A) {
+            let len = u16::from_le_bytes([e[4], e[5]]) as usize;
+            if len < 0x1A {
+                break;
+            }
+            held.push(u64::from_le_bytes(e[16..24].try_into().unwrap()) & 0xFFFF_FFFF_FFFF);
+            p += len;
+        }
+        held.retain(|&n| n != record_number);
+        held.sort_unstable();
+        held.dedup();
+        Ok(Some(held))
+    }
+
+    /// Refuse, before anything is written, an edit of a record other records continue:
+    /// the writer would change the base record and leave its `$ATTRIBUTE_LIST` wrong.
+    fn refuse_listed_record(
+        &mut self,
+        record_number: u64,
+        what: &str,
+    ) -> Result<(), FilesystemError> {
+        match self.extension_records(record_number)? {
+            None => Ok(()),
+            Some(_) => Err(FilesystemError::Unsupported(format!(
+                "{what} is spread over several MFT records ($ATTRIBUTE_LIST); it can be read \
+                 but not changed"
+            ))),
+        }
     }
 
     /// Remove one name's index entry; a DOS alias with no entry is not an error.
@@ -4666,6 +4845,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             parent.location
         };
 
+        self.refuse_listed_record(parent_record_num, "the folder")?;
         if self.name_exists_in_index(parent_record_num, name)? {
             return Err(FilesystemError::AlreadyExists(name.to_string()));
         }
@@ -4780,6 +4960,7 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
             parent.location
         };
 
+        self.refuse_listed_record(parent_record_num, "the folder")?;
         if self.name_exists_in_index(parent_record_num, name)? {
             return Err(FilesystemError::AlreadyExists(name.to_string()));
         }
@@ -4873,39 +5054,51 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
         };
 
         let record_number = entry.location;
+        self.refuse_listed_record(parent_record_num, "the folder")?;
+        let listed = self.extension_records(record_number)?;
+        let mut records = vec![record_number];
+        records.extend(listed.iter().flatten());
+        let mut names = Vec::new();
+        for &n in &records {
+            names.extend(file_name_attrs(&self.read_mft_record(n)?));
+        }
+        let ours = Self::names_for(&names, parent_record_num, &entry.name);
+        if listed.is_some() && ours.len() != names.len() {
+            return Err(FilesystemError::Unsupported(
+                "the file has more hard links than one MFT record holds; removing one of them \
+                 is not supported"
+                    .into(),
+            ));
+        }
         if self.unlink_one_name(record_number, parent_record_num, &entry.name)? {
             return Ok(());
         }
 
         // Remove from parent's index, the DOS alias's entry included.
         self.remove_index_entry(parent_record_num, &entry.name)?;
-        if let Ok(record) = self.read_mft_record(record_number) {
-            let names = file_name_attrs(&record);
-            for i in Self::names_for(&names, parent_record_num, &entry.name) {
-                if names[i].namespace == 2 && !names[i].name.eq_ignore_ascii_case(&entry.name) {
-                    self.remove_alias_or_name(parent_record_num, &names[i])?;
-                }
+        for i in ours {
+            if names[i].namespace == 2 && !names[i].name.eq_ignore_ascii_case(&entry.name) {
+                self.remove_alias_or_name(parent_record_num, &names[i])?;
             }
         }
 
-        // Free data and index-allocation clusters if non-resident
-        if let Ok(record) = self.read_mft_record(record_number) {
-            let attrs = parse_mft_attributes(&record, self.mft_record_size);
-            for attr in &attrs {
-                if (attr.attr_type == ATTR_DATA || attr.attr_type == ATTR_INDEX_ALLOCATION)
-                    && !attr.resident
-                {
-                    let runs: Vec<(u64, u64)> = attr
-                        .data_runs
-                        .iter()
-                        .filter(|r| !r.sparse && r.cluster_offset >= 0)
-                        .map(|r| (r.cluster_offset as u64, r.length))
-                        .collect();
-                    if !runs.is_empty() {
-                        self.free_volume_clusters(&runs)?;
-                    }
+        // Free the clusters of every non-resident attribute, in every record.
+        for &n in &records {
+            let record = self.read_mft_record(n)?;
+            for attr in parse_mft_attributes(&record, self.mft_record_size) {
+                let runs: Vec<(u64, u64)> = attr
+                    .data_runs
+                    .iter()
+                    .filter(|r| !r.sparse && r.cluster_offset >= 0)
+                    .map(|r| (r.cluster_offset as u64, r.length))
+                    .collect();
+                if !runs.is_empty() {
+                    self.free_volume_clusters(&runs)?;
                 }
             }
+        }
+        for &n in listed.iter().flatten() {
+            self.free_mft_record(n)?;
         }
 
         // Free MFT record
@@ -4929,6 +5122,9 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for NtfsFilesystem<R> {
         } else {
             parent.location
         };
+
+        self.refuse_listed_record(parent_record_num, "the folder")?;
+        self.refuse_listed_record(entry.location, "the file")?;
 
         // The index reports the entry's own (case-folded) name, so reject a
         // collision only when the new name differs from the old one.
@@ -5652,6 +5848,115 @@ mod tests {
     use super::*;
     use disk_core::filesystem::{CreateDirectoryOptions, CreateFileOptions, EditableFilesystem};
     use std::io::Cursor;
+
+    /// Move a directory's `$I30` attributes, or a file's `$DATA`, to an extension record
+    /// behind an `$ATTRIBUTE_LIST`, as Windows does when the base record is full.
+    fn spill(fs: &mut NtfsFilesystem<Cursor<Vec<u8>>>, rec: u64, moved: &[u32]) -> u64 {
+        let (ext, _) = fs.allocate_mft_record().unwrap();
+        let mut base = fs.read_mft_record(rec).unwrap();
+        let is_dir = base[0x16] & 2;
+        let mut other = fs.read_mft_record(ext).unwrap();
+        let first = u16::from_le_bytes([base[0x14], base[0x15]]) as usize;
+        let (mut at, mut other_at) = (first, 0x38);
+        let (mut list, mut list_at) = (Vec::new(), first);
+        loop {
+            let kind = u32::from_le_bytes(base[at..at + 4].try_into().unwrap());
+            if kind == ATTR_END {
+                break;
+            }
+            let len = u32::from_le_bytes(base[at + 4..at + 8].try_into().unwrap()) as usize;
+            let attr = base[at..at + len].to_vec();
+            let name = &attr[attr[10] as usize..][..attr[9] as usize * 2];
+            let holder = if moved.contains(&kind) { ext } else { rec };
+            let size = (0x1A + name.len() + 7) & !7;
+            let mut e = vec![0u8; size];
+            e[..4].copy_from_slice(&attr[..4]);
+            e[4..6].copy_from_slice(&(size as u16).to_le_bytes());
+            e[6] = attr[9];
+            e[7] = 0x1A;
+            e[16..24].copy_from_slice(&fs.file_reference(holder).to_le_bytes());
+            e[24..26].copy_from_slice(&attr[14..16]);
+            e[0x1A..0x1A + name.len()].copy_from_slice(name);
+            list.extend(e);
+            if holder == ext {
+                insert_attr_at(&mut other, other_at, &attr).unwrap();
+                other_at += len;
+                remove_attr_at(&mut base, at).unwrap();
+            } else {
+                at += len;
+                if kind == ATTR_STANDARD_INFORMATION {
+                    list_at = at;
+                }
+            }
+        }
+        let mut attr = build_resident_attr(ATTR_ATTRIBUTE_LIST, &list);
+        attr[14..16].copy_from_slice(&[0x40, 0]);
+        insert_attr_at(&mut base, list_at, &attr).unwrap();
+        base[0x28..0x2A].copy_from_slice(&[0x41, 0]);
+        other[0x28..0x2A].copy_from_slice(&[0x41, 0]);
+        other[0x16] = 1 | is_dir;
+        other[0x2C..0x30].copy_from_slice(&(ext as u32).to_le_bytes());
+        set_record_used_size(&mut other, other_at + 8);
+        let base_ref = fs.file_reference(rec);
+        other[0x20..0x28].copy_from_slice(&base_ref.to_le_bytes());
+        fs.write_mft_record(rec, &mut base).unwrap();
+        fs.write_mft_record(ext, &mut other).unwrap();
+        ext
+    }
+
+    /// NT 3.51 left `Mozilla Firefox` so: it listed as empty, and its files went missing.
+    #[test]
+    fn records_behind_an_attribute_list_read_and_are_not_half_edited() {
+        let mut img = Cursor::new(Vec::new());
+        crate::ntfs_format::create_blank_ntfs(&mut img, 16 * 1024 * 1024, 128, None).unwrap();
+        let mut fs = NtfsFilesystem::open(img, 0).unwrap();
+        let root = fs.root().unwrap();
+        let opts = CreateFileOptions::default();
+        let body = vec![7u8; 9000];
+        let dir = fs
+            .create_directory(&root, "d", &CreateDirectoryOptions::default())
+            .unwrap();
+        let add = |fs: &mut NtfsFilesystem<_>, at: &FileEntry, name: &str| {
+            fs.create_file(at, name, &mut Cursor::new(&body), 9000, &opts)
+        };
+        for i in 0..60 {
+            add(&mut fs, &dir, &format!("file number {i}")).unwrap();
+        }
+        let file = add(&mut fs, &root, "spilled").unwrap();
+        let free = fs.free_space().unwrap();
+        let index = [ATTR_INDEX_ROOT, ATTR_INDEX_ALLOCATION, ATTR_BITMAP];
+        spill(&mut fs, dir.location, &index);
+        let ext = spill(&mut fs, file.location, &[ATTR_DATA]);
+
+        let check = |fs: &mut NtfsFilesystem<_>, files: u32| {
+            let r = fs.fsck().unwrap().unwrap();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert_eq!(
+                (r.stats.files_checked, r.stats.directories_checked),
+                (files, 1)
+            );
+        };
+        check(&mut fs, 61);
+        let inside = fs.list_directory(&dir).unwrap();
+        assert_eq!(inside.len(), 60);
+        assert_eq!(fs.read_file(&file, 10_000).unwrap(), body);
+
+        let refused = |r: Result<(), FilesystemError>| {
+            assert!(matches!(r, Err(FilesystemError::Unsupported(_))), "{r:?}");
+        };
+        refused(add(&mut fs, &dir, "new").map(|_| ()));
+        refused(fs.delete_entry(&dir, &inside[0]));
+        refused(fs.rename(&dir, &inside[0], "other"));
+        refused(fs.rename(&root, &file, "other"));
+        check(&mut fs, 61);
+
+        // Deleting the file frees its second record and the clusters that record lists.
+        fs.delete_entry(&root, &file).unwrap();
+        assert!(fs.free_space().unwrap() > free);
+        let bm = fs.read_mft_bitmap().unwrap();
+        assert_eq!(bm[(ext / 8) as usize] & (1 << (ext % 8)), 0);
+        check(&mut fs, 60);
+    }
 
     /// F-012: a thousand entries push the index root down a level (and then
     /// some); the directory lists them all, empties, takes one more, and the

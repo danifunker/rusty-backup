@@ -220,4 +220,4 @@ stream and changed an ACL.
   backup boot sector; and minimum-size restores that kept the old volume size.
 
 Not tried: NT 3.5 itself, a volume from the defragmenting clone, and booting NT from a restored
-disk. Files NT compressed read back wrong, as the reader has no LZNT1 support yet.
+disk.

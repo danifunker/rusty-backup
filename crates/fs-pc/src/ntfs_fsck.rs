@@ -439,8 +439,9 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
 
         let flags = u16::from_le_bytes([record[0x16], record[0x17]]);
         // System records sit below the first user record: 16 on NTFS 1.x, 24 on 3.x.
-        // Flag 0x04 marks Windows' own files in $Extend.
-        if rec_num >= first_user && flags & 0x0004 == 0 {
+        // Flag 0x04 marks Windows' own files in $Extend; an extension record is no file of its own.
+        let extends = record[0x20..0x28] != [0u8; 8];
+        if rec_num >= first_user && flags & 0x0004 == 0 && !extends {
             if flags & 0x0002 != 0 {
                 a.dirs_checked += 1;
             } else {
@@ -1451,6 +1452,125 @@ mod tests {
         bm[(rec / 8) as usize] ^= 1 << (rec % 8);
         fs.fsck_write_mft_bitmap(&bm).unwrap();
         fs.fsck_flush_writer().unwrap();
+    }
+
+    /// The flags, sizes and runs of a file's non-resident `$DATA`, edited in place.
+    fn edit_data_attr(img: &mut Img, rec: u64, edit: impl FnOnce(&mut [u8])) {
+        edit_record(img, rec, |r| {
+            let mut a = u16::from_le_bytes([r[0x14], r[0x15]]) as usize;
+            while r[a] != 0x80 {
+                a += u32::from_le_bytes(r[a + 4..a + 8].try_into().unwrap()) as usize;
+            }
+            assert_eq!(r[a + 8], 1, "non-resident");
+            edit(&mut r[a..])
+        });
+    }
+
+    #[test]
+    fn compressed_uninitialised_and_encrypted_data() {
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem};
+        const UNIT: usize = 65536;
+        let mut img = Cursor::new(Vec::new());
+        crate::ntfs_format::create_blank_ntfs(&mut img, 16 * 1024 * 1024, 64, None).unwrap();
+        // Sixteen 4 KiB chunks of one letter each, as LZNT1 stores them; 6 bytes a chunk.
+        let mut data = vec![0u8; UNIT + 5000];
+        for i in 0..16 {
+            data[i * 6..i * 6 + 6].copy_from_slice(&[3, 0xB0, 2, b'a' + i as u8, 0xFC, 0x0F]);
+        }
+        data[UNIT..].fill(b'z');
+        {
+            let mut fs = open(&mut img);
+            let root = fs.root().unwrap();
+            let opts = CreateFileOptions::default();
+            let len = data.len() as u64;
+            fs.create_file(&root, "c", &mut Cursor::new(&data), len, &opts)
+                .unwrap();
+            fs.sync_metadata().unwrap();
+        }
+        let read = |img: &mut Img| {
+            let mut fs = open(img);
+            let root = fs.root().unwrap();
+            let e = fs.list_directory(&root).unwrap().remove(0);
+            let mut out = Vec::new();
+            let streamed = fs.write_file_to(&e, &mut out).map(|_| out);
+            let whole = fs.read_file(&e, usize::MAX);
+            assert_eq!(whole.is_ok(), streamed.is_ok());
+            if let (Ok(a), Ok(b)) = (&whole, &streamed) {
+                assert!(a.starts_with(b), "read_file and write_file_to agree");
+                assert_eq!(fs.read_file(&e, 5000).unwrap(), a[..5000]);
+            }
+            streamed
+        };
+        assert_eq!(read(&mut img).unwrap(), data);
+        let rec = {
+            let mut fs = open(&mut img);
+            let root = fs.root().unwrap();
+            fs.list_directory(&root).unwrap()[0].location
+        };
+
+        // Unit 0 keeps its first cluster and a hole; unit 1 is full, so stored raw.
+        edit_data_attr(&mut img, rec, |a| {
+            assert_eq!((a[0x40], a[0x41]), (0x21, 18));
+            let lcn = [a[0x42], a[0x43]];
+            a[0x0C] = 1;
+            a[0x22] = 4;
+            let runs = [0x21, 1, lcn[0], lcn[1], 1, 15, 0x11, 16, 16, 0];
+            let len = u32::from_le_bytes(a[4..8].try_into().unwrap()) as usize;
+            let tail = a[len..].to_vec();
+            a[0x40..0x4A].copy_from_slice(&runs);
+            a[0x4A..0x50].fill(0);
+            a[4..8].copy_from_slice(&0x50u32.to_le_bytes());
+            let end = a.len();
+            a[0x50..].copy_from_slice(&tail[..end - 0x50]);
+        });
+        let mut want: Vec<u8> = (0..16).flat_map(|i| [b'a' + i as u8; 4096]).collect();
+        want.extend_from_slice(&[b'z'; 5000]);
+        assert!(read(&mut img).unwrap() == want, "decompressed");
+
+        // Past the initialised size a file reads as zeros.
+        edit_data_attr(&mut img, rec, |a| {
+            a[0x38..0x40].copy_from_slice(&(UNIT as u64 + 10).to_le_bytes());
+        });
+        want[UNIT + 10..].fill(0);
+        assert!(read(&mut img).unwrap() == want, "uninitialised tail");
+
+        // A damaged size cannot outrun the runs, and damaged chunks are an error.
+        edit_data_attr(&mut img, rec, |a| a[0x30..0x38].fill(0x7F));
+        let _ = read(&mut img);
+        edit_data_attr(&mut img, rec, |a| a[0x22] = 60);
+        assert!(read(&mut img).is_err());
+
+        // Encrypted data is refused, not handed out as the file.
+        edit_data_attr(&mut img, rec, |a| a[0x0C..0x0E].copy_from_slice(&[0, 0x40]));
+        let err = read(&mut img).unwrap_err().to_string();
+        assert!(err.contains("encrypted"), "{err}");
+    }
+
+    /// Windows leaves stale sizes in directory entries; NT's own `setuplog.txt` had one.
+    #[test]
+    fn a_files_size_comes_from_its_record() {
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem};
+        let mut img = Cursor::new(Vec::new());
+        crate::ntfs_format::create_blank_ntfs(&mut img, 16 * 1024 * 1024, 64, None).unwrap();
+        let mut fs = open(&mut img);
+        let root = fs.root().unwrap();
+        let opts = CreateFileOptions::default();
+        let body = [9u8; 5000];
+        let e = fs
+            .create_file(&root, "log", &mut Cursor::new(&body), 5000, &opts)
+            .unwrap();
+        fs.sync_metadata().unwrap();
+        drop(fs);
+        edit_data_attr(&mut img, e.location, |a| {
+            a[0x30..0x38].copy_from_slice(&6000u64.to_le_bytes());
+            a[0x38..0x40].copy_from_slice(&6000u64.to_le_bytes());
+        });
+        let mut fs = open(&mut img);
+        let listed = fs.list_directory(&root).unwrap().remove(0);
+        assert_eq!(listed.size, 6000);
+        let mut out = Vec::new();
+        fs.write_file_to(&listed, &mut out).unwrap();
+        assert_eq!(out.len(), 6000);
     }
 
     /// Bits set in `$MFT:$BITMAP` past the last record, and the number of bits there.

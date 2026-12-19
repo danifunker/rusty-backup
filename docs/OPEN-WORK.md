@@ -331,7 +331,8 @@ of damaged volumes. chkdsk calls new 3.1 volumes clean at every cluster size and
 tried. New 1.2 volumes draw the two complaints a genuine NT 4.0 volume does (`$UpCase`,
 `$AttrDef`) and no others. NT 4.0's own chkdsk finds them clean, and NT 3.51
 writes to them ([results](ntfs_format_cleanroom_notes.md#on-real-windows-nt-2026-12-18)).
-Open: files stored with NTFS compression extract as raw LZNT1 data, with no error.
+Open: a directory or hard-linked file spread over several MFT records (`$ATTRIBUTE_LIST`)
+reads, but adding to, renaming in or unlinking from it is refused.
 
 The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
 through the volume's `$UpCase`); chkdsk finds a `win11-basic` copy with `st.txt`

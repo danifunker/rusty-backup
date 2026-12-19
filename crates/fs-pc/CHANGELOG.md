@@ -12,6 +12,10 @@ All notable changes to this crate are documented here. This project follows
   id; and `$Extend`'s `$ObjId`, `$Reparse` and `$Quota` indexes against the records'
   object ids, reparse tags and owner ids. All report-only.
 
+- NTFS files stored compressed read back decompressed (new `ntfs_lznt1` module). They used to
+  come out as raw LZNT1 data of the right length, with no error. `MftAttribute` gains `flags`,
+  `compression_unit` and `initialized_size`.
+
 ### Changed
 - NTFS fsck warns, instead of reporting an error, when a link count differs from the file's
   names: chkdsk accepts it. This replaces `LinkCountAboveNames`.
@@ -38,6 +42,18 @@ All notable changes to this crate are documented here. This project follows
   and fsck warns of them (`MftBitmapSize`).
 - fsck reads the `$LogFile` pages `chkdsk /f` writes (signature `CHKD`) as clean, where it
   warned `LogFileUnreadable`.
+- Data past a file's initialized size reads as zeros, not as what the clusters last held, and
+  reading an encrypted (EFS) file is an error instead of its ciphertext.
+- The defragmenting clone's size counts compressed and sparse files in full, as it writes them.
+- A directory whose index sits in another MFT record, behind an `$ATTRIBUTE_LIST`, listed as
+  empty: browsing, extraction and the clone all missed its files. It lists in full now, and a
+  directory with no index at all is an error. fsck no longer counts such records twice.
+- A file's size comes from its own record, not its directory entry, which Windows updates
+  lazily: a 202 KB `setuplog.txt` used to extract as its first 4 KB.
+- Deleting a file frees every MFT record and cluster it has, not only its base record's.
+  Adding to or renaming in a directory spread over several records, and renaming or unlinking
+  one of many hard links in a file that is, are refused before anything is written; unlinking
+  one used to free the file under its other names.
 
 ## 0.2.7
 
