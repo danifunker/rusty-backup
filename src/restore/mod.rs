@@ -357,6 +357,9 @@ pub fn calculate_restore_layout(
 
     let mut overrides = Vec::new();
     let mut current_lba = first_partition_lba;
+    // Original keeps every start, off the grid or not, until a partition changes size; a
+    // cylinder-aligned disk's first one sits at LBA 63, which the grid would move to 16065.
+    let mut in_place = matches!(alignment, RestoreAlignment::Original);
 
     // GPT: partitions must start at or after LBA 34 (GPT header + entries)
     if is_gpt && current_lba < 34 {
@@ -383,7 +386,9 @@ pub fn calculate_restore_layout(
             .unwrap_or(&RestoreSizeChoice::Original);
 
         // Align current_lba to boundary
-        if alignment_sectors > 0 {
+        if in_place && pm.start_lba >= current_lba {
+            current_lba = pm.start_lba;
+        } else if alignment_sectors > 0 {
             let rem = current_lba % alignment_sectors;
             if rem != 0 {
                 current_lba += alignment_sectors - rem;
@@ -414,6 +419,7 @@ pub fn calculate_restore_layout(
             sectors_per_track: spt,
         });
 
+        in_place &= partition_size == pm.original_size_bytes;
         current_lba += partition_size / 512;
     }
 
@@ -423,7 +429,10 @@ pub fn calculate_restore_layout(
         let ext_info = metadata.extended_container.as_ref();
 
         // Align the extended container start
-        if alignment_sectors > 0 {
+        let container = ext_info.filter(|e| in_place && e.start_lba >= current_lba);
+        if let Some(ext) = container {
+            current_lba = ext.start_lba;
+        } else if alignment_sectors > 0 {
             let rem = current_lba % alignment_sectors;
             if rem != 0 {
                 current_lba += alignment_sectors - rem;
@@ -451,7 +460,9 @@ pub fn calculate_restore_layout(
             current_lba += 1;
 
             // Align the partition data (not the EBR) if needed
-            if alignment_sectors > 0 {
+            if container.is_some() && in_place && pm.start_lba >= current_lba {
+                current_lba = pm.start_lba;
+            } else if alignment_sectors > 0 {
                 let rem = current_lba % alignment_sectors;
                 if rem != 0 {
                     current_lba += alignment_sectors - rem;
@@ -482,12 +493,16 @@ pub fn calculate_restore_layout(
                 sectors_per_track: spt,
             });
 
+            in_place &= partition_size == pm.original_size_bytes;
             current_lba += partition_size / 512;
         }
 
         // Compute the extended container bounds: from extended_start_lba to
         // the end of the last logical partition.
-        let extended_end_lba = current_lba;
+        let extended_end_lba = match container {
+            Some(ext) if in_place => current_lba.max(ext.start_lba + ext.size_bytes / 512),
+            _ => current_lba,
+        };
         let extended_size = (extended_end_lba - extended_start_lba) * 512;
 
         // Add a synthetic override for the extended container entry in the MBR
@@ -4916,6 +4931,42 @@ mod clonezilla_layout_tests {
             let ov = ovs.iter().find(|o| o.index == *idx).unwrap();
             assert_eq!(*start, ov.effective_start_lba(), "logical {idx}");
             assert_eq!(start % 2048, 0, "logical {idx} keeps 1 MiB alignment");
+        }
+    }
+
+    /// A cylinder-aligned disk starts its first partition at LBA 63 and its container off the
+    /// grid's rounding; at original sizes nothing moves, and the disk fits where it came from.
+    #[test]
+    fn original_alignment_moves_nothing_until_a_size_changes() {
+        let mut meta = logical_backup_metadata();
+        meta.alignment.first_partition_lba = 63;
+        meta.alignment.alignment_sectors = 16065;
+        let mut at = 63;
+        for (pm, sectors) in meta.partitions.iter_mut().zip([16002u64, 16002, 32067]) {
+            (pm.start_lba, pm.original_size_bytes) = (at, sectors * 512);
+            at += sectors + 63;
+        }
+        let ext = meta.extended_container.as_mut().unwrap();
+        (ext.start_lba, ext.size_bytes) = (16065, 48195 * 512);
+        let (index, disk) = (ext.mbr_index, 64260 * 512);
+
+        let lay = |sizes: &[RestorePartitionSize], target| {
+            calculate_restore_layout(&meta, &RestoreAlignment::Original, sizes, target)
+        };
+        let ovs = lay(&[], disk).unwrap();
+        assert!(ovs.iter().all(|o| o.new_start_lba.is_none()), "{ovs:?}");
+        let container = ovs.iter().find(|o| o.index == index).unwrap();
+        assert_eq!(container.export_size, 48195 * 512);
+
+        // Shrinking the first one leaves it in place and packs the rest on the grid.
+        let shrunk = [RestorePartitionSize {
+            index: 0,
+            size_choice: RestoreSizeChoice::Custom(8192 * 512),
+        }];
+        let ovs = lay(&shrunk, 200_000 * 512).unwrap();
+        assert_eq!(ovs[0].effective_start_lba(), 63);
+        for o in ovs.iter().filter(|o| o.index == 4 || o.index == 5) {
+            assert_eq!(o.effective_start_lba() % 16065, 0, "{o:?}");
         }
     }
 
