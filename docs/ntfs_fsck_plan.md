@@ -142,7 +142,8 @@ Windows 11's chkdsk ran on set D and on two volumes of our own. What it changed 
   **chkdsk calls the result clean** at 512 B, 4 KiB and 64 KiB clusters, empty and with
   files, at 512 MB, and grown from 64 to 512 MB (the log keeps its size). It also accepts a
   log of 0xFF bytes, as a formatter leaves it. A 1 MB log on 8 MB failed, so 2 MiB is the
-  floor from 4 MiB up; 4 and 8 MB volumes then came back clean.
+  floor from 4 MiB up; 4 and 8 MB volumes then came back clean. So did 128 MB
+  volumes with 605 files at 512 B and 4 KiB clusters, after the `$MFT:$BITMAP` fix.
 - **Our NTFS 1.2 volumes fail on two tables only**, `$UpCase` and `$AttrDef`. Both are byte
   for byte what NT 4.0 wrote on two of our three reference disks, so they stay. The
   control, the genuine NT 4.0 volume from `nt4-ppc`, draws the same two complaints and no
