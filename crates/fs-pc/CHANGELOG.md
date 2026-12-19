@@ -36,6 +36,8 @@ All notable changes to this crate are documented here. This project follows
   (`MftBitmapPastEnd`) and repairs them, and a new file never takes a record past the end.
 - The formatter rounds `$MFT:$BITMAP` up to 8 bytes; NT 4.0's chkdsk corrects other lengths,
   and fsck warns of them (`MftBitmapSize`).
+- fsck reads the `$LogFile` pages `chkdsk /f` writes (signature `CHKD`) as clean, where it
+  warned `LogFileUnreadable`.
 
 ## 0.2.7
 

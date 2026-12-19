@@ -205,7 +205,7 @@ pub(crate) fn logfile_state(log: &[u8]) -> (LogState, Option<RestartArea>) {
     }
     // The second restart page sits one system page in; the first page's header names it.
     let mut offsets = vec![0usize];
-    if log.len() >= 0x14 && &log[0..4] == b"RSTR" {
+    if log.len() >= 0x14 && is_restart_page(log) {
         let sps = u32::from_le_bytes([log[0x10], log[0x11], log[0x12], log[0x13]]) as usize;
         if sps >= 512 && sps.is_power_of_two() {
             offsets.push(sps);
@@ -227,10 +227,15 @@ pub(crate) fn logfile_state(log: &[u8]) -> (LogState, Option<RestartArea>) {
     }
 }
 
+/// `RSTR`, or `CHKD` on the page chkdsk leaves after repairing a volume.
+fn is_restart_page(page: &[u8]) -> bool {
+    page.starts_with(b"RSTR") || page.starts_with(b"CHKD")
+}
+
 /// The restart area of the restart page at `off`, when it is one.
 fn restart_area(log: &[u8], off: usize) -> Option<RestartArea> {
     let page = log.get(off..)?;
-    if page.len() < 0x20 || &page[0..4] != b"RSTR" {
+    if page.len() < 0x20 || !is_restart_page(page) {
         return None;
     }
     let ra = u16::from_le_bytes([page[0x18], page[0x19]]) as usize;
@@ -1640,6 +1645,11 @@ mod tests {
         let c = two(restart_page(5, 0xFFFF, 0), restart_page(4, 0, 0));
         assert_eq!(logfile_state(&c).0, LogState::Clean);
         let c = two(restart_page(5, 0, 2), restart_page(4, 0, 2));
+        assert_eq!(logfile_state(&c).0, LogState::Clean);
+        // NT 4.0's and 3.51's `chkdsk /f` rewrite both pages under their own signature.
+        let mut c = two(restart_page(5, 0xFFFF, 1), restart_page(5, 0xFFFF, 1));
+        c[..4].copy_from_slice(b"CHKD");
+        c[4096..4100].copy_from_slice(b"CHKD");
         assert_eq!(logfile_state(&c).0, LogState::Clean);
         // The page with the newer LSN wins, whichever slot it is in.
         let (st, ra) = logfile_state(&two(restart_page(4, 0xFFFF, 0), restart_page(9, 0, 1)));
