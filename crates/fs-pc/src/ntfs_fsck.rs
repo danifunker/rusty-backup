@@ -45,7 +45,7 @@ use std::io::{Read, Seek, Write};
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ntfs::{apply_fixup, NtfsFilesystem, NtfsGeom};
+use crate::ntfs::{apply_fixup, parse_mft_attributes, NtfsFilesystem, NtfsGeom};
 use crate::ntfs_fsck_index::IndexScan;
 use crate::ntfs_fsck_record::{attribute_list_refs, check_fixup, check_record, classify, RawState};
 use crate::ntfs_fsck_system::SystemScan;
@@ -99,6 +99,7 @@ impl FindingLog {
 fn describe(code: &str) -> &'static str {
     match code {
         "RecordFixupMismatch" => "a torn write: the update sequence does not match",
+        "FileWithoutData" => "no $DATA: the file's contents were lost when it was written",
         "RecordBaad" => "marked BAAD by Windows after a torn write",
         "RecordMissing" => "in use in $MFT:$BITMAP but not a FILE record",
         "RecordAllocatedSize"
@@ -388,6 +389,9 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
     let mut flags_bm = vec![0u8; (cap as usize).div_ceil(8)];
     let mut seq = vec![0u16; cap as usize];
     let mut log = FindingLog::default();
+    // Every file has an unnamed $DATA, an empty one included.
+    let mut plain_files: Vec<u64> = Vec::new();
+    let mut has_data: HashSet<u64> = HashSet::new();
     // In-use records whose clusters are unknown: unreadable, or with a damaged run list.
     let mut unknown_in_use = 0u64;
     let (mut mft_used_free, mut mft_leaked) = (Vec::<u64>::new(), Vec::<u64>::new());
@@ -441,11 +445,24 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
         // System records sit below the first user record: 16 on NTFS 1.x, 24 on 3.x.
         // Flag 0x04 marks Windows' own files in $Extend; an extension record is no file of its own.
         let extends = record[0x20..0x28] != [0u8; 8];
+        if parse_mft_attributes(&record, g.mft_record_size)
+            .iter()
+            .any(|a| a.attr_type == 0x80)
+        {
+            let base = u64::from_le_bytes(record[0x20..0x28].try_into().unwrap());
+            let owner = if extends {
+                base & 0xFFFF_FFFF_FFFF
+            } else {
+                rec_num
+            };
+            has_data.insert(owner);
+        }
         if rec_num >= first_user && flags & 0x0004 == 0 && !extends {
             if flags & 0x0002 != 0 {
                 a.dirs_checked += 1;
             } else {
                 a.files_checked += 1;
+                plain_files.push(rec_num);
             }
         }
 
@@ -567,6 +584,9 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
                 "$UpCase could not be read, so index collation order was not checked".into(),
             );
         }
+    }
+    for rec in plain_files.iter().filter(|r| !has_data.contains(r)) {
+        log.add("FileWithoutData", *rec, String::new());
     }
     for code in &log.order {
         let (n, ex) = &log.by_code[code];
@@ -1571,6 +1591,92 @@ mod tests {
         let mut out = Vec::new();
         fs.write_file_to(&listed, &mut out).unwrap();
         assert_eq!(out.len(), 6000);
+    }
+
+    /// fs-pc before 0.2.8 dropped a small file's `$DATA` when it did not fit beside the name.
+    #[test]
+    fn a_file_keeps_its_data_at_every_name_and_size() {
+        use crate::ntfs_format::{
+            create_ntfs_version, NtfsFormatParams, NtfsGeometry, NtfsVersion,
+        };
+        use disk_core::filesystem::{
+            CreateDirectoryOptions, CreateFileOptions, EditableFilesystem,
+        };
+        for version in [NtfsVersion::V1_2, NtfsVersion::V3_1] {
+            let mut img = Cursor::new(Vec::new());
+            let params = NtfsFormatParams {
+                total_size: 32 * 1024 * 1024,
+                geometry: NtfsGeometry::with_cluster_size(512, 512).unwrap(),
+                mft_records_hint: 2048,
+                label: None,
+            };
+            create_ntfs_version(&mut img, &params, version).unwrap();
+            let mut fs = open(&mut img);
+            let root = fs.root().unwrap();
+            let dirs = CreateDirectoryOptions::default();
+            let opts = CreateFileOptions::default();
+            let body = |len: usize| -> Vec<u8> { (0..len).map(|i| (i % 251) as u8).collect() };
+            // A folder under the root inherits by id on 3.x, one in it by descriptor.
+            for name_len in [5usize, 12, 30, 31, 32, 60, 120, 200, 254, 255] {
+                let at = fs
+                    .create_directory(&root, &format!("in {name_len}"), &dirs)
+                    .unwrap();
+                let parent = if name_len == 12 { &root } else { &at };
+                let mut made = Vec::new();
+                {
+                    for len in (0..800).filter(|l| l % 37 == 0 || (600..700).contains(l)) {
+                        if name_len != 12 && name_len != 31 && len % 37 != 0 && len % 8 != 0 {
+                            continue;
+                        }
+                        let name = format!("{len:04}{}", "n".repeat(name_len - 4));
+                        let data = body(len);
+                        fs.create_file(parent, &name, &mut Cursor::new(&data), len as u64, &opts)
+                            .unwrap();
+                        made.push((name, len));
+                    }
+                }
+                let listed = fs.list_directory(parent).unwrap();
+                for (name, len) in &made {
+                    let e = listed.iter().find(|e| &e.name == name).unwrap();
+                    assert_eq!(e.size, *len as u64, "{version:?} {len}");
+                    assert!(
+                        fs.read_file(e, 9999).unwrap() == body(*len),
+                        "{version:?} {len}"
+                    );
+                }
+            }
+            // A folder whose own name leaves no room to grow its index refuses the file whole.
+            let full = fs.create_directory(&root, &"f".repeat(255), &dirs).unwrap();
+            for i in 0..60 {
+                let name = format!("{i:03}{}", "m".repeat(60));
+                let made = fs.create_file(&full, &name, &mut Cursor::new(b"x"), 1, &opts);
+                let there = fs.list_directory(&full).unwrap();
+                assert_eq!(there.iter().any(|e| e.name == name), made.is_ok());
+            }
+            // A longer name that no longer fits is refused with the file still in its place.
+            let data = body(600);
+            let e = fs
+                .create_file(&root, "short", &mut Cursor::new(&data), 600, &opts)
+                .unwrap();
+            let long = "L".repeat(255);
+            if fs.rename(&root, &e, &long).is_err() {
+                let found = fs.list_directory(&root).unwrap();
+                assert!(found.iter().any(|f| f.name == "short"));
+            }
+            fs.sync_metadata().unwrap();
+            drop(fs);
+            let r = run_fsck(&mut img);
+            assert!(r.is_clean(), "{version:?}: {:?}", r.errors);
+            edit_record(&mut img, e.location, |r| {
+                let mut a = u16::from_le_bytes([r[0x14], r[0x15]]) as usize;
+                while r[a] != 0x80 {
+                    a += u32::from_le_bytes(r[a + 4..a + 8].try_into().unwrap()) as usize;
+                }
+                r[a..a + 8].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
+                r[0x18..0x1C].copy_from_slice(&(a as u32 + 8).to_le_bytes());
+            });
+            assert!(codes(&run_fsck(&mut img)).contains(&"FileWithoutData".to_string()));
+        }
     }
 
     /// Bits set in `$MFT:$BITMAP` past the last record, and the number of bits there.

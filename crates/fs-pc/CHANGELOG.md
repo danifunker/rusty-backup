@@ -21,6 +21,15 @@ All notable changes to this crate are documented here. This project follows
   names: chkdsk accepts it. This replaces `LinkCountAboveNames`.
 
 ### Fixed
+- **Creating a file could lose its contents.** A file of up to 684 bytes was kept inside its MFT
+  record on an estimate of the room there; when its name, or the folder's security descriptor,
+  left less, the data was left out with no error. The room is now computed, the data goes to
+  clusters when it does not fit, and a record that overflows is an error. fsck reports files
+  already written this way (`FileWithoutData`); what they held is gone.
+- Renaming to a name that does not fit the record took the old directory entry away first. A
+  create or rename the folder has no room for is undone, its clusters included.
+- A folder filled one file at a time refused more after some 1300, its index in too many pieces
+  to list. The index moves into one piece instead.
 - The NTFS 3.1 formatter gave the root directory both a security id and its own
   `$SECURITY_DESCRIPTOR`, so chkdsk called the root's descriptor "missing or invalid" on
   every new volume. The root now has id 0, as Windows writes it.
