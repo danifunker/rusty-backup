@@ -1363,6 +1363,16 @@ impl<R: Read + Seek> NtfsFilesystem<R> {
         ))
     }
 
+    /// Records `$MFT`'s `$DATA` holds: its real size, which can end before its clusters do.
+    pub(crate) fn mft_record_count(&mut self) -> Result<u64, FilesystemError> {
+        let record = self.read_mft_record(0)?;
+        parse_mft_attributes(&record, self.mft_record_size)
+            .iter()
+            .find(|a| a.attr_type == ATTR_DATA && !a.resident)
+            .map(|a| a.real_size / self.mft_record_size as u64)
+            .ok_or_else(|| FilesystemError::Parse("$MFT has no non-resident $DATA".into()))
+    }
+
     /// MFT record `n` as stored: no magic check, no fixup, no cache.
     pub(crate) fn fsck_read_raw_record(&mut self, n: u64) -> Result<Vec<u8>, FilesystemError> {
         let mut record = vec![0u8; self.mft_record_size as usize];
@@ -2515,52 +2525,42 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
     /// A reused record keeps its bumped sequence so stale references stay stale.
     fn allocate_mft_record(&mut self) -> Result<(u64, u16), FilesystemError> {
         let mut bitmap = self.read_mft_bitmap()?;
-
-        // First free record past the system metafiles: 16 on NTFS 1.x (as NT 4.0), else 24.
-        let first_byte = self.first_user_record() / 8;
-        for byte_idx in first_byte..bitmap.len() {
-            if bitmap[byte_idx] != 0xFF {
-                for bit in 0..8u8 {
-                    if bitmap[byte_idx] & (1 << bit) == 0 {
-                        let record_num = byte_idx as u64 * 8 + bit as u64;
-                        // Set bit
-                        bitmap[byte_idx] |= 1 << bit;
-                        self.write_mft_bitmap(&bitmap)?;
-
-                        let seq = self
-                            .read_mft_record(record_num)
-                            .ok()
-                            .filter(|r| &r[0..4] == b"FILE")
-                            .map(|r| u16::from_le_bytes([r[0x10], r[0x11]]))
-                            .filter(|&s| s != 0)
-                            .unwrap_or(1);
-
-                        let mut blank = self.blank_mft_record(seq);
-                        self.write_mft_record(record_num, &mut blank)?;
-                        return Ok((record_num, seq));
-                    }
-                }
-            }
+        let mut found = self.next_free_record(&bitmap)?;
+        if found.is_none() {
+            // The MFT is full: grow it and hand out the first new record (F-012).
+            self.grow_mft()?;
+            bitmap = self.read_mft_bitmap()?;
+            found = self.next_free_record(&bitmap)?;
         }
+        let Some(record_num) = found else {
+            return Err(FilesystemError::DiskFull(
+                "no free MFT records available".into(),
+            ));
+        };
+        bitmap[(record_num / 8) as usize] |= 1 << (record_num % 8);
+        self.write_mft_bitmap(&bitmap)?;
 
-        // The MFT is full: grow it and hand out the first new record (F-012).
-        self.grow_mft()?;
-        let mut bitmap = self.read_mft_bitmap()?;
-        for byte_idx in self.first_user_record() / 8..bitmap.len() {
-            if bitmap[byte_idx] == 0xFF {
-                continue;
-            }
-            let bit = bitmap[byte_idx].trailing_ones();
-            let record_num = byte_idx as u64 * 8 + bit as u64;
-            bitmap[byte_idx] |= 1 << bit;
-            self.write_mft_bitmap(&bitmap)?;
-            let mut blank = self.blank_mft_record(1);
-            self.write_mft_record(record_num, &mut blank)?;
-            return Ok((record_num, 1));
-        }
-        Err(FilesystemError::DiskFull(
-            "no free MFT records available".into(),
-        ))
+        let seq = self
+            .read_mft_record(record_num)
+            .ok()
+            .filter(|r| &r[0..4] == b"FILE")
+            .map(|r| u16::from_le_bytes([r[0x10], r[0x11]]))
+            .filter(|&s| s != 0)
+            .unwrap_or(1);
+        let mut blank = self.blank_mft_record(seq);
+        self.write_mft_record(record_num, &mut blank)?;
+        Ok((record_num, seq))
+    }
+
+    /// The first record free in `bitmap` past the system's: from 16 on NTFS 1.x, else 24.
+    /// Bits past the MFT's last record are clear too, so the search ends at its real size.
+    fn next_free_record(&mut self, bitmap: &[u8]) -> Result<Option<u64>, FilesystemError> {
+        let records = self.mft_record_count()?;
+        let first = self.first_user_record() / 8;
+        let free = bitmap.iter().enumerate().skip(first).find(|b| *b.1 != 0xFF);
+        Ok(free
+            .map(|(at, b)| at as u64 * 8 + b.trailing_ones() as u64)
+            .filter(|&n| n < records))
     }
 
     /// A fresh FILE record with sequence `seq`, not in use, holding only the end marker.
@@ -2625,15 +2625,10 @@ impl<R: Read + Write + Seek> NtfsFilesystem<R> {
         if bitmap.len() < need {
             bitmap.resize(need, 0);
         }
-        // The new records are free; the padding past the last one stays
-        // marked in use, as Windows keeps it, so nothing is handed out there.
+        // The new records are free, and so are the bits past the last one: every Windows leaves
+        // them clear, and NT 4.0 calls $MFT corrupt when they are set.
         for bit in old_records..(bitmap.len() as u64 * 8) {
-            let (byte, mask) = ((bit / 8) as usize, 1u8 << (bit % 8));
-            if bit < new_records {
-                bitmap[byte] &= !mask;
-            } else {
-                bitmap[byte] |= mask;
-            }
+            bitmap[(bit / 8) as usize] &= !(1u8 << (bit % 8));
         }
         let bm = attrs
             .iter()

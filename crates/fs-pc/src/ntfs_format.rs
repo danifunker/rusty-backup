@@ -947,7 +947,8 @@ pub fn create_ntfs_version<W: Write + Seek>(
 
     // ---- Contiguous metadata layout ----
     let boot_c = cdiv(8192, cluster);
-    let mftbm_real = cdiv(mft_records, 8);
+    // Whole 8-byte units, as Windows writes it; NT 4.0's chkdsk corrects any other length.
+    let mftbm_real = cdiv(mft_records, 64) * 8;
     let mftbm_c = cdiv(mftbm_real, cluster).max(1);
     let mft_real = mft_records * rs;
     let mft_c = cdiv(mft_real, cluster);
@@ -1041,9 +1042,6 @@ pub fn create_ntfs_version<W: Write + Seek>(
     let mut mftbm = vec![0u8; mftbm_real as usize];
     for (i, _) in recs.iter().enumerate().filter(|(_, r)| r[0x16] & 0x01 != 0) {
         mftbm[i / 8] |= 1 << (i % 8);
-    }
-    for c in mft_records..(mftbm.len() as u64 * 8) {
-        mftbm[(c / 8) as usize] |= 1 << (c % 8);
     }
 
     // ---- Boot sector ----

@@ -608,10 +608,35 @@ fn analyze<R: Read + Seek + Send>(fs: &mut NtfsFilesystem<R>) -> Result<Analysis
             mft_bitmap_repairable,
         );
     }
-    if mft_bitmap_repairable && (!mft_used_free.is_empty() || !mft_leaked.is_empty()) {
+    let records = fs.mft_record_count().unwrap_or(cap).min(cap);
+    let past_end = mft_bitmap.as_ref().map_or(0, |bm| {
+        (records..bm.len() as u64 * 8)
+            .filter(|n| bm[(n / 8) as usize] & (1u8 << (n % 8)) != 0)
+            .count()
+    });
+    if past_end > 0 {
+        a.err(
+            "MftBitmapPastEnd",
+            format!("{past_end} bit(s) set in $MFT:$BITMAP past the last of {records} records"),
+            mft_bitmap_repairable,
+        );
+    }
+    let bitmap_len = mft_bitmap.as_ref().map_or(0, |bm| bm.len());
+    if bitmap_len % 8 != 0 {
+        a.warn(
+            "MftBitmapSize",
+            format!("$MFT:$BITMAP is {bitmap_len} bytes; Windows keeps a multiple of 8"),
+        );
+    }
+    if mft_bitmap_repairable
+        && (!mft_used_free.is_empty() || !mft_leaked.is_empty() || past_end > 0)
+    {
         if let Some(on_disk_mft) = &mft_bitmap {
             let mut rebuilt = on_disk_mft.clone();
-            for n in 0..cap.min(rebuilt.len() as u64 * 8) {
+            for n in records..rebuilt.len() as u64 * 8 {
+                rebuilt[(n / 8) as usize] &= !(1u8 << (n % 8));
+            }
+            for n in 0..records.min(rebuilt.len() as u64 * 8) {
                 let (b, m) = ((n / 8) as usize, 1u8 << (n % 8));
                 rebuilt[b] = (rebuilt[b] & !m) | (flags_bm[b] & m);
             }
@@ -1421,6 +1446,61 @@ mod tests {
         bm[(rec / 8) as usize] ^= 1 << (rec % 8);
         fs.fsck_write_mft_bitmap(&bm).unwrap();
         fs.fsck_flush_writer().unwrap();
+    }
+
+    /// Bits set in `$MFT:$BITMAP` past the last record, and the number of bits there.
+    fn bits_past_mft_end(img: &mut Img) -> (usize, u64) {
+        let mut fs = open(img);
+        let (bm, records) = (
+            fs.read_mft_bitmap().unwrap(),
+            fs.mft_record_count().unwrap(),
+        );
+        let bits = bm.len() as u64 * 8;
+        let set = (records..bits).filter(|n| bm[(n / 8) as usize] & (1 << (n % 8)) != 0);
+        (set.count(), bits - records)
+    }
+
+    #[test]
+    fn grown_mft_leaves_the_bits_past_its_end_clear() {
+        use crate::ntfs_format::{
+            create_ntfs_version, NtfsFormatParams, NtfsGeometry, NtfsVersion,
+        };
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem};
+        for version in [NtfsVersion::V1_2, NtfsVersion::V3_1] {
+            let mut img = Cursor::new(Vec::new());
+            let params = NtfsFormatParams {
+                total_size: 16 * 1024 * 1024,
+                geometry: NtfsGeometry::with_cluster_size(512, 512).unwrap(),
+                mft_records_hint: 66,
+                label: None,
+            };
+            create_ntfs_version(&mut img, &params, version).unwrap();
+            assert_eq!(bits_past_mft_end(&mut img).0, 0, "{version:?}: fresh");
+            assert!(run_fsck(&mut img).warnings.is_empty(), "{version:?}: fresh");
+            {
+                let mut fs = open(&mut img);
+                let root = fs.root().unwrap();
+                for i in 0..220 {
+                    let opts = CreateFileOptions::default();
+                    fs.create_file(&root, &format!("f{i}"), &mut Cursor::new(b"x"), 1, &opts)
+                        .unwrap();
+                }
+                fs.sync_metadata().unwrap();
+            }
+            let (set, spare) = bits_past_mft_end(&mut img);
+            assert!(set == 0 && spare > 0, "{version:?}: {set} of {spare}");
+            let r = run_fsck(&mut img);
+            assert!(r.is_clean(), "{version:?}: {r:?}");
+
+            // What fs-pc before 0.2.8 left after growing the MFT.
+            let last = bits_past_mft_end(&mut img).1 - 1;
+            let end = open(&mut img).mft_record_count().unwrap();
+            flip_mft_bitmap_bit(&mut img, end + last);
+            assert_eq!(codes(&run_fsck(&mut img)), ["MftBitmapPastEnd"]);
+            run_repair(&mut img);
+            assert!(run_fsck(&mut img).is_clean());
+            assert_eq!(bits_past_mft_end(&mut img).0, 0);
+        }
     }
 
     #[test]

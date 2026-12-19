@@ -31,6 +31,11 @@ All notable changes to this crate are documented here. This project follows
   middle, where its `$Boot` lists it. fsck reported that as `BackupBootMismatch`, and a
   repair, `ensure_backup_boot_sector` or a hidden-sectors patch wrote the copy one sector
   past the volume, onto the next partition.
+- Growing the MFT set the bits of `$MFT:$BITMAP` past its last record. No Windows does, and
+  NT 4.0 then calls `$MFT` corrupt at the next new file. They stay clear, fsck reports them
+  (`MftBitmapPastEnd`) and repairs them, and a new file never takes a record past the end.
+- The formatter rounds `$MFT:$BITMAP` up to 8 bytes; NT 4.0's chkdsk corrects other lengths,
+  and fsck warns of them (`MftBitmapSize`).
 
 ## 0.2.7
 
