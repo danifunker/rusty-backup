@@ -262,6 +262,13 @@ its last file. Windows 7 (build 7601) holds exactly the `$UpCase` of our `3.1`, 
 four versions clean; it replaces another Windows' table with its own without a word. XP itself
 was not run.
 
+**Windows 7 against 11.** One entry covers both. Volumes each made hold the same version number,
+`$UpCase`, `$AttrDef`, record header and boot layout, and Windows 11 leaves its log in the old
+format (1.1) when it dismounts cleanly. It adds `$UpCase:$Info`, an `$Extend\$Deleted` folder and
+volume flag 0x80. Windows 7 finds four Windows 11 volumes clean before and after writing to them,
+one of them not cleanly dismounted. The other way, Windows 11's `chkdsk` wants the `$Info` that
+Windows 7 never writes; our `3.1` has it.
+
 ## Converting between versions
 
 `rb-cli convert-ntfs`, and "NTFS Version..." on Inspect's partition row, remake a volume as
