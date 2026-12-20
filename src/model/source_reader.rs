@@ -243,6 +243,57 @@ pub fn is_d88_path(path: &Path) -> bool {
     matches!(f.read(&mut head), Ok(n) if n >= 0x24) && looks_like_d88_header(&head)
 }
 
+/// True for an ImageDisk floppy (`.imd` and the `IMD ` header line).
+pub fn is_imd_path(path: &Path) -> bool {
+    let ext_ok = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("imd"));
+    if !ext_ok {
+        return false;
+    }
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 4];
+    matches!(f.read(&mut head), Ok(4)) && dsk_floppy::imd::looks_like_imd(&head)
+}
+
+/// Decode an ImageDisk file, recording its suspect sectors the way a flux decode records them.
+pub fn decode_imd_path(path: &Path) -> Result<Vec<u8>> {
+    use dsk_floppy::imd::ImdFault;
+    use dsk_flux::flux::{DecodedDisk, SectorFault};
+    let bytes = std::fs::read(path).with_context(|| format!("read IMD {}", path.display()))?;
+    let imd = dsk_floppy::imd::decode_imd_bytes(&bytes)
+        .with_context(|| format!("decode IMD {}", path.display()))?;
+    let faults = imd
+        .faults
+        .iter()
+        .map(|&(c, h, r, f)| {
+            let f = match f {
+                ImdFault::Missing => SectorFault::Missing,
+                ImdFault::DataError => SectorFault::Crc,
+            };
+            (c, h, r, f)
+        })
+        .collect();
+    let disk = DecodedDisk {
+        image: imd.image,
+        cylinders: imd.cylinders,
+        heads: imd.heads,
+        sectors_per_track: imd.sectors_per_track,
+        sector_size: imd.sector_size,
+        first_record: imd.first_record,
+        faults,
+        notes: imd.notes,
+    };
+    if let Some(faults) = disk.fault_summary() {
+        log::warn!("IMD: {faults}; unavailable sectors are zero-filled");
+    }
+    dsk_flux::flux::record_faults(path, &disk);
+    Ok(disk.image)
+}
+
 /// Cheap sniff: returns true when `path` is an X68000 `.xdf` floppy — a raw
 /// headerless flat-sector dump whose geometry is inferred from the file
 /// size. XDF has no header magic, so this is extension-only (case-
@@ -1055,6 +1106,9 @@ fn open_read_dispatch(
         let flat =
             decode_d88_bytes(&bytes).with_context(|| format!("decode D88 {}", path.display()))?;
         Ok(Box::new(std::io::Cursor::new(flat)))
+    } else if is_imd_path(path) {
+        // ImageDisk: per-track sector dumps, laid out by side and sector number like a flux decode.
+        Ok(Box::new(std::io::Cursor::new(decode_imd_path(path)?)))
     } else if is_g64_path(path) {
         // Commodore G64 raw-GCR floppy: decode the GCR bitstream down to a
         // flat .d64 so the cbm engine (which speaks logical sectors) reads
@@ -1088,7 +1142,7 @@ fn open_read_dispatch(
         out.seek(SeekFrom::Start(0))?;
         Ok(Box::new(BufReader::new(out)))
     } else if dsk_flux::flux::is_flux_file_path(path) {
-        // SCP (Greaseweazle) or HFE: the same MFM decode as a KryoFlux set.
+        // SCP (Greaseweazle), HFE or Applesauce A2R: the same MFM decode as a KryoFlux set.
         let tracks = dsk_flux::flux::read_flux_file(path)
             .with_context(|| format!("read flux image {}", path.display()))?;
         let disk = dsk_flux::flux::decode_disk(&tracks)
@@ -1488,6 +1542,7 @@ pub fn is_flat_floppy_container_path(path: &Path) -> bool {
     is_msa_path(path)
         || is_edsk_path(path)
         || is_d88_path(path)
+        || is_imd_path(path)
         || is_g64_path(path)
         || is_atr_path(path)
         || is_dim_path(path)

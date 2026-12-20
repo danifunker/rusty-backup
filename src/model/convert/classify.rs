@@ -71,7 +71,7 @@ pub fn kind_of_extension(path: &Path) -> Option<ImageKind> {
         "iso" | "cue" | "toast" | "nrg" | "gdi" | "ccd" | "mds" | "cso" => ImageKind::Disc,
         "adf" | "adz" | "st" | "msa" | "d64" | "d71" | "d81" | "g64" | "woz" | "moof" | "dc42"
         | "xdf" | "hdm" | "dim" | "d88" | "atr" | "dsd" | "ima" | "do" | "po" | "trd" | "ssd"
-        | "dsk" => ImageKind::Floppy,
+        | "dsk" | "imd" | "a2r" => ImageKind::Floppy,
         "vhd" | "vmdk" | "qcow2" | "qcow" | "hdf" | "hdz" | "hfv" | "hda" | "hds" | "gho"
         | "dmg" => ImageKind::HardDisk,
         _ => return None,
@@ -208,6 +208,10 @@ fn container_name(path: &Path) -> &'static str {
         "CHD"
     } else if sr::is_flat_floppy_container_path(path) {
         "floppy container"
+    } else if dsk_flux::flux::is_flux_file_path(path)
+        || dsk_flux::flux::kryoflux::is_stream_path(path)
+    {
+        "flux capture"
     } else {
         match ext.as_str() {
             "vhd" | "vhdx" => "VHD",

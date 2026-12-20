@@ -229,6 +229,7 @@ Gap: UDF 2.50+ metadata-partition discs (Blu-ray) are **detected only**.
 | ATR | Yes | Yes | Atari 8-bit |
 | G64 / G71 | Yes | Yes (from d64) | Commodore GCR |
 | EDSK / DSK (CPCEMU) | Yes | **No** | Amstrad CPC/PCW, Einstein, Oric |
+| ImageDisk (`.imd`) | Yes | No | Dunfield's per-track sector dumps, all record types; placed by physical side and the sector map (never the head map, which ICON fills with F0h / F2h); unavailable and data-error sectors join the flux fault report |
 
 **Flux / low-level captures** (`src/rbformats/flux/`, all read-only; decoded to
 a flat sector image):
@@ -237,6 +238,7 @@ a flat sector image):
 |---|:---:|:---:|---|
 | KryoFlux stream set (`NN.S.raw`) | Yes | No | Open any one stream, the whole set opens |
 | SCP (`.scp`) | Yes | No | SuperCard Pro / Greaseweazle native capture |
+| A2R v2 / v3 (`.a2r`) | Yes | No | Applesauce raw captures (`STRM` / `RWCP`), every timing capture and revolution; IBM-format disks only (no GCR from flux) |
 | HFE v1 / v3 (`.hfe`) | Yes | No | HxC; v3 rate / skip-bits / weak-bit opcodes |
 | MFM reader capture (`.emu`) | Yes | No | Gesswein MFM reader, ST-506 hard disks; Intel iSBC 214 (ICON / LEXICON) only, other sector formats refused by name |
 
@@ -244,12 +246,17 @@ Floppy flux decodes as IBM MFM, IBM FM (incl. Acorn DFS records from 0) or
 AmigaDOS MFM, picked by probing tracks; a phase-tracking PLL follows the bit
 cell, and when no copy of a sector passes CRC a byte vote of 3+ copies is kept
 only if its CRC holds. Unreadable sectors are zero-filled, named in a CLI
-warning and listed in the GUI Inspect tab. SCP / HFE checked byte-identical
+warning and listed in the GUI Inspect tab. Sectors are placed by the ID's
+cylinder and record and the side the capture read them from, so ICON (QNX 2)
+disks, whose IDs say head F0h / F2h, decode as two sides; Inspect notes the
+odd head bytes. SCP / HFE checked byte-identical
 against Greaseweazle `gw convert` output of ICON, Amiga ADF and Acorn DFS disks;
-the `.emu` ST-251 capture decodes byte-identical to its sector dump.
+the `.emu` ST-251 capture decodes byte-identical to its sector dump. Applesauce
+A2R v3 captures of two ICON diskettes (640K and 800K) read every sector, and one
+disk's A2R and IMD decode to identical images.
 
 Gaps here: **EDSK write**; **GCR (Apple / Commodore) from flux**; and the
-track-container family still unread (TD0, IMD, 86F, IPF, NIB) — the
+track-container family still unread (TD0, 86F, IPF, NIB) — the
 [fluxfox](https://github.com/dbalsom/fluxfox) crate is the candidate
 infrastructure (see MiSTer status doc §"Prior art").
 
