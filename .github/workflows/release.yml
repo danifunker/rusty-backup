@@ -1979,7 +1979,7 @@ jobs:
       - name: Package the Cocoa app (HFS+ DMG, readable on 10.7)
         run: |
           DMG="Rusty-Backup-Cocoa-macos-vintage-x64-${{ needs.generate-version.outputs.version }}.dmg"
-          hdiutil create -volname "Rusty Backup" -fs HFS+ -format UDZO -ov \
+          scripts/hdiutil-retry.sh create -volname "Rusty Backup" -fs HFS+ -format UDZO -ov \
             -srcfolder "frontends-vintage/cocoa/build/x86_64/Rusty Backup.app" "$DMG"
           ls -lh "$DMG"
 

@@ -85,9 +85,10 @@ STAGE_KB=$(du -sk "$STAGE" | cut -f1)
 SIZE_KB=$(( STAGE_KB * 14 / 10 + 204800 ))
 RW="$OUT/appkit-rw.dmg"
 rm -f "$RW" "$DMG"
-hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -fs HFS+ -format UDRW \
-    -size "${SIZE_KB}k" -ov "$RW" >/dev/null
-hdiutil convert "$RW" -format UDZO -ov -o "$DMG" >/dev/null
+# Runners intermittently report "Resource busy"; the wrapper detaches and retries.
+"$ROOT/scripts/hdiutil-retry.sh" create -volname "$APP_NAME" -srcfolder "$STAGE" -fs HFS+ \
+    -format UDRW -size "${SIZE_KB}k" -ov "$RW" >/dev/null
+"$ROOT/scripts/hdiutil-retry.sh" convert "$RW" -format UDZO -ov -o "$DMG" >/dev/null
 rm -rf "$RW" "$STAGE"
 if [ -n "${SIGN_IDENTITY:-}" ]; then
     codesign --force --sign "$SIGN_IDENTITY" "$DMG"
