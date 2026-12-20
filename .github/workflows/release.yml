@@ -408,12 +408,7 @@ jobs:
           MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: |
           ZIP_NAME="rb-cli-macos-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}.zip"
-          echo "Submitting CLI zip for notarization..."
-          xcrun notarytool submit "$ZIP_NAME" \
-            --apple-id "$MACOS_NOTARIZE_APPLE_ID" \
-            --password "$MACOS_NOTARIZE_PASSWORD" \
-            --team-id "$MACOS_TEAM_ID" \
-            --wait
+          scripts/notarize-retry.sh "$ZIP_NAME"
           # Stapler can't attach a ticket to a bare binary inside a zip;
           # Gatekeeper performs an online check on first launch instead.
 
@@ -1407,12 +1402,7 @@ jobs:
           MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: |
           DMG_FILE="Rusty-Backup-AppKit-macos-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}.dmg"
-          xcrun notarytool submit "$DMG_FILE" \
-            --apple-id "$MACOS_NOTARIZE_APPLE_ID" \
-            --password "$MACOS_NOTARIZE_PASSWORD" \
-            --team-id "$MACOS_TEAM_ID" \
-            --wait
-          xcrun stapler staple "$DMG_FILE"
+          scripts/notarize-retry.sh "$DMG_FILE" --staple
       - name: Upload the DMG
         uses: actions/upload-artifact@v7
         with:
