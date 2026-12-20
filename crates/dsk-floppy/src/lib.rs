@@ -13,5 +13,6 @@ pub mod floppy_geom;
 pub mod g64;
 pub mod hdf;
 pub mod hdm;
+pub mod imd;
 pub mod msa;
 pub mod xdf;

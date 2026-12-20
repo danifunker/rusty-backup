@@ -241,6 +241,7 @@ pub fn decode_to<R: Read + Seek, W: Write + Seek>(
         sector_size: 512,
         first_record: first,
         faults,
+        notes: Vec::new(),
     })
 }
 

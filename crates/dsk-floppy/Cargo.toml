@@ -1,11 +1,11 @@
 [package]
 name = "dsk-floppy"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Vintage floppy and emulator disk-image wrappers: Atari ATR and MSA, Commodore G64, Amstrad EDSK, Sharp D88 / DIM / XDF, PC-98 HDM, Acorn HDF"
+description = "Vintage floppy and emulator disk-image wrappers: Atari ATR and MSA, Commodore G64, Amstrad EDSK, Sharp D88 / DIM / XDF, PC-98 HDM, Acorn HDF, ImageDisk IMD"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["floppy", "emulator", "disk-image", "retro", "atari"]

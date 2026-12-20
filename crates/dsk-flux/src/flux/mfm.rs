@@ -245,11 +245,11 @@ pub(super) fn track_complete(found: &[Sector]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// MFM-encode `bytes` (with `A1` sync marks where flagged) into flux intervals at `cell` ns.
-    fn encode(bytes: &[(u8, bool)], cell: u32) -> Vec<u32> {
+    pub(crate) fn encode(bytes: &[(u8, bool)], cell: u32) -> Vec<u32> {
         let mut bits = Vec::new();
         let mut prev = 0u8;
         for &(b, sync) in bytes {
@@ -273,7 +273,7 @@ mod tests {
         out
     }
 
-    fn sector(c: u8, h: u8, r: u8, data: &[u8]) -> Vec<(u8, bool)> {
+    pub(crate) fn sector(c: u8, h: u8, r: u8, data: &[u8]) -> Vec<(u8, bool)> {
         let mut v: Vec<(u8, bool)> = vec![(0x4E, false); 20];
         v.extend([(0, false); 12]);
         v.extend([(0xA1, true); 3]);
