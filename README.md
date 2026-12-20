@@ -65,7 +65,7 @@ rb-cli untar disk.hda src.tar.gz /   # import an archive's contents INTO an imag
 rb-cli import disk.hda ./stuff /     # copy a whole host folder in; --expand-archives unpacks tarballs, .zip and .sit/.cpt/.hqx it finds
 rb-cli get backup.zip /unix ./unix --inside disk.img   # extract from a RAW disk inside a .zip
 rb-cli fsck disk.dsk --checkonly
-rb-cli convert disk.scp ./out --format raw   # flux capture (.scp / .hfe / KryoFlux / .emu) -> decoded sector image
+rb-cli convert disk.scp ./out --format raw   # flux capture (.scp / .hfe / .a2r / KryoFlux / .emu) or .imd -> decoded sector image
 rb-cli ls  icon.img --deleted                # QNX 2: also list deleted entries as NAME [deleted]
 rb-cli get icon.img /user/notes.txt notes.txt --rs-to-lf   # QNX 2: RS line ends -> LF
 rb-cli inspect disk.hda
@@ -448,8 +448,8 @@ The app has seven tabs:
     On QNX 2 volumes a **Show deleted** checkbox lists deleted entries as
     `NAME [deleted]`, and the **Text: RS to LF** extract option turns the
     ICON's RS (0x1E) line ends into LF (the preview converts too).
-  - **Unreadable sectors** on flux and MFM-reader images (KryoFlux, `.scp`,
-    `.hfe`, `.emu`): sectors no revolution could read are zero-filled, and the
+  - **Unreadable sectors** on flux, ImageDisk and MFM-reader images (KryoFlux,
+    `.scp`, `.hfe`, `.a2r`, `.imd`, `.emu`): sectors no revolution could read are zero-filled, and the
     Inspect tab shows the count with an expandable list of their LBAs (the CLI
     names them in a warning).
   - **Open as Disk Image** on a file inside a browsed volume: copies it to a
@@ -702,6 +702,8 @@ readable.
 | WOZ            | `.woz`          | Yes            | Yes (export)    | Apple II 5.25" and 3.5"; WOZ2 writer regenerates a clean image |
 | KryoFlux stream set (`<name>NN.S.raw`) | Yes | No | Flux-level floppy capture, one file per cylinder and side: open any one stream and the whole set opens. Decoded read-only to a flat sector image through a flux layer (`rbformats::flux`) with an IBM MFM decoder: the bit cell is measured from the flux and a phase-tracking PLL follows it, with a few fallback cells; every revolution is tried, sectors are placed by their own ID fields (so 40-track disks captured on 80-track drives work), and a copy whose CRC holds wins; when none does, a byte-wise vote of three or more copies is kept only if its CRC holds. Unreadable sectors are zero-filled, named in a warning (CLI) and listed under the image in the Inspect tab (GUI). On the Unisys ICON archive it recovers a boot disk whose sector dump lost its root. The encoding is picked by probing a few tracks: IBM MFM, IBM FM (single density, including Acorn DFS's records from 0) or AmigaDOS MFM. Apple / Commodore GCR are not decoded from flux yet. |
 | SCP flux image (`.scp`) | Yes | No | SuperCard Pro format, the native capture format of Greaseweazle: all revolutions, 25 ns ticks (any resolution), legacy single-sided numbering. Decoded through the same flux layer as KryoFlux (IBM MFM, IBM FM or AmigaDOS MFM), with the same fault report. Checked on Greaseweazle-written images of ICON (MFM), Amiga (AmigaDOS) and Acorn DFS (FM) disks: byte-identical to the sector dumps. |
+| Applesauce flux capture (`.a2r`) | Yes | No | A2R v3 (`RWCP` raw captures, any tick resolution) and v2 (`STRM`, 125 ns). Every timing capture and revolution of a track goes to the same flux layer as KryoFlux, so the best copy of each sector wins; `SLVD` / `META` are skipped. Apple 5.25" quarter-track locations are mapped, but GCR is not decoded from flux. Checked on Applesauce captures of two Unisys ICON (QNX 2) diskettes: every sector reads. |
+| ImageDisk (`.imd`) | Yes | No | Dave Dunfield's ImageDisk sector dumps (as ImageDisk and Applesauce write them): FM / MFM tracks, compressed, deleted and data-error records, cylinder / head maps and per-sector sizes. Sectors are placed by physical side and the sector-number map, so interleaved tracks and ICON's F0h / F2h head bytes lay out right; unavailable and data-error sectors are listed like a flux image's unreadable sectors. Read-only. |
 | HFE bitstream image (`.hfe`) | Yes | No | HxC Floppy Emulator format, v1 (`HXCPICFE`) and v3 (`HXCHFEV3`, with its bit-rate / skip-bits / weak-bit opcodes), as Greaseweazle and HxC write it. The cells become flux intervals and go through the same MFM decoder. Checked on Greaseweazle-written v1 and v3 images of the ICON disks: byte-identical to the sector dumps. |
 | MFM reader capture (`.emu`) | Yes | No | David Gesswein's MFM reader/emulator format: the raw MFM cells of an ST-506 hard disk, track by track, with the capture's command line. Decoded with the format it names; `Intel_iSBC_214` (ICON / LEXICON drives) is supported: CRC-checked IDs whose mark byte carries the cylinder's high bits, and 512-byte data fields with a 32-bit ECC. Decoded one track at a time into a temp file; unreadable sectors are zero-filled and listed like a KryoFlux set's. A real LEXICON ST-251 capture decodes byte-identical to its sector dump. Other sector formats are refused by name. |
 | MOOF           | `.moof`         | Yes            | Yes (export)    | Applesauce Macintosh 3.5" GCR bitstream (400K single-sided / 800K double-sided) — the Mac sibling of WOZ, loadable by Snow / MAME / Applesauce. Read decodes the GCR bitstream to logical sectors (shared 3.5" decoder); `rb-cli convert IN OUT --format moof` regenerates a clean image, encoding the same Sony GCR tracks (zoned 12/11/10/9/8 sectors, 6-and-2) in a Mac-flavoured container. Ideal for handing a formatted MFS/HFS floppy to a classic-Mac emulator. |
@@ -919,7 +921,7 @@ On restore the EBR chain for logical partitions is rebuilt, like Clonezilla's ow
   desktop-only (rodio, linking ALSA on Linux / WASAPI on Windows / CoreAudio on
   macOS); the slim `rb-cli-mini` MiSTer build still rips and converts optical
   images but ships no player.
-- **Flux captures** (KryoFlux, `.scp`, `.hfe`) and MFM-reader `.emu` hard
+- **Flux captures** (KryoFlux, `.scp`, `.hfe`, `.a2r`), ImageDisk `.imd` and MFM-reader `.emu` hard
   disks are read-only: browse, extract, or `rb-cli convert` them to a plain
   image (convert exports the decoded sectors, not the capture's bytes).
   IBM MFM, IBM FM and AmigaDOS MFM decode; Apple / Commodore GCR from flux does
@@ -979,7 +981,7 @@ in bulk. Geometry inference covers the X68000 + PC-98 set: 1.2 MB 2HD,
 1.44 MB 2HD, 720 KB 2DD, and 640 KB 2DD.
 
 Floppies captured at flux level (KryoFlux stream sets, Greaseweazle `.scp`,
-HxC `.hfe`) open read-only when the disk uses IBM MFM, IBM FM or AmigaDOS
+HxC `.hfe`, Applesauce `.a2r`) or as ImageDisk `.imd` open read-only when the disk uses IBM MFM, IBM FM or AmigaDOS
 MFM (checked on ICON, Amiga and Acorn DFS disks); `rb-cli convert` turns them
 into the flat image the core loads.
 
@@ -997,14 +999,14 @@ that shows up via the platform enumerator (Disk Management / `diskutil` /
 | USB-attached IDE / SATA (HDD, SSD)      | Yes                  | Yes                 | Docks, toasters, bridges |
 | Internal SATA / NVMe drives             | Yes                  | Yes                 | Requires elevation; verify target |
 | USB floppy drives (1.44 MB, 720 KB)     | Yes (as block device)| Yes                 | Treated as a regular block device; no copy-protection support |
-| 5.25" / 3.5" floppies via Kryoflux / Greaseweazle / Applesauce | No (use their tools) | No | Capture with their tools, then open the KryoFlux stream set, `.scp`, `.hfe`, `.woz`, `.dc42` or `.2mg` |
+| 5.25" / 3.5" floppies via Kryoflux / Greaseweazle / Applesauce | No (use their tools) | No | Capture with their tools, then open the KryoFlux stream set, `.scp`, `.hfe`, `.a2r`, `.imd`, `.woz`, `.dc42` or `.2mg` |
 | Optical media (CD/DVD/BD)               | Yes*                 | No                  | Needs additional testing, many/most filesystems support for CD and DVD, I don't think it supports any form of copy protection |
 | Tape drives                             | No                   | No                  |       |
 
 Physical floppies are supported only through the OS block-device layer, which
 covers standard MFM formats (PC 1.44 MB, 720 KB). Other floppies must be
 dumped with a flux-level tool first: IBM MFM / FM and Amiga disks can be
-opened straight from the KryoFlux stream set, `.scp` or `.hfe`, while
+opened straight from the KryoFlux stream set, `.scp`, `.hfe`, `.a2r` or `.imd`, while
 copy-protected or GCR-encoded Apple floppies go in as a `.woz` / `.dc42` /
 `.2mg` image.
 

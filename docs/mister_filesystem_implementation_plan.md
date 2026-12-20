@@ -790,7 +790,7 @@ A core is **done** only when every applicable stage is `[x]`.
 
 - [ ] §3.1 non-512 logical-sector accessor + `src/fs/README.md` note
 - [x] §3.2 container framework `src/rbformats/containers/` (`open_container` dispatch)
-- [x] §3.2 decoders: [x] MSA · [x] EDSK · [ ] TD0 (port) · [ ] IMD (port) · [x] GCR (`.g64` 1541 + `.g71` 1571 decode; encode + round-trip + cbm e2e + source_reader plumbing — `src/rbformats/containers/g64.rs`; `.g71` side-1 mapping validated against a real VICE `c1541` image, `tests/cbm_g71.rs`) · [ ] `.nib` · [x] `.d88` (Sharp; encode + decode + e2e tests + source_reader plumbing)
+- [x] §3.2 decoders: [x] MSA · [x] EDSK · [ ] TD0 (port) · [x] IMD (hand-written, read-only: `crates/dsk-floppy/src/imd.rs`, all record types, placed by physical side and sector map, unavailable / data-error sectors in the fault report; checked on an Applesauce IMD of an ICON diskette) · [x] GCR (`.g64` 1541 + `.g71` 1571 decode; encode + round-trip + cbm e2e + source_reader plumbing — `src/rbformats/containers/g64.rs`; `.g71` side-1 mapping validated against a real VICE `c1541` image, `tests/cbm_g71.rs`) · [ ] `.nib` · [x] `.d88` (Sharp; encode + decode + e2e tests + source_reader plumbing)
 - [x] §3.3 partitionless / extension-dispatch framework (detect_superfloppy + detect_filesystem_type cover Wave-2: FAT/HFS/HFS+/MFS/ext/btrfs/EFS/XFS/ADFS/ProDOS/DOS3.3/DFS/QDOS/ANDOS + AmigaDOS DosType string routing)
 - [ ] §3.4 convention docs (endianness, bitmap polarity, write-safety)
 

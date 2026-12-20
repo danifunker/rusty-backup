@@ -1,0 +1,76 @@
+# Tier 2 — Applesauce A2R captures and an ImageDisk dump of Unisys ICON (QNX 2) diskettes.
+#
+# ICON diskettes write F0h / F2h as the head byte of every sector ID, so these
+# only decode when sectors are placed by the physical side. Both disks are
+# commercial (private corpus). Cargo Sailer's A2R and IMD must give the same image.
+
+[meta]
+tier = 2
+group = "flux.a2r-imd"
+description = "Open A2R flux captures and IMD sector dumps of ICON diskettes."
+
+[[case]]
+id = "read.flux.a2r-icon-bc-lumbering"
+env = { TZ = "UTC" }
+description = "A 640K ICON A2R reads every sector on two sides despite F0h/F2h IDs"
+fixture = "flux.a2r.icon-bc-lumbering.floppy"
+timeout_ms = 300000
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["QNX2", "640.0 KiB"]
+stderr_not_contains = ["unreadable"]
+[[case.step]]
+args = ["fsck", "--checkonly", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["60 files / 5 dirs checked"]
+stdout_not_contains = ["WARN", "ERROR"]
+[[case.step]]
+args = ["ls", "{fixture}", "/oess"]
+expect_exit = 0
+stdout_contains = ["OESS_LIST"]
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/disk", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/disk/flux.a2r.icon-bc-lumbering.floppy.img", sha256 = "7fb72dc326d474dcbb5e934e21e98ee7258796b3933d0db756c52488d5688f71" }]
+
+[[case]]
+id = "read.flux.a2r-icon-cargo-sailer"
+env = { TZ = "UTC" }
+description = "An 800K interleaved ICON A2R decodes to the same image as its IMD"
+fixture = "flux.a2r.icon-cargo-sailer.floppy"
+timeout_ms = 300000
+[[case.step]]
+args = ["fsck", "--checkonly", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["71 files / 4 dirs checked"]
+stdout_not_contains = ["WARN", "ERROR"]
+stderr_not_contains = ["unreadable"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["READ.ME", "oess"]
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/disk", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/disk/flux.a2r.icon-cargo-sailer.floppy.img", sha256 = "be7262e0ba418723dfd6d2b8ad4014c1b8b615ecffb3b4c4f63130e5da5e2039" }]
+
+[[case]]
+id = "read.imd.icon-cargo-sailer"
+env = { TZ = "UTC" }
+description = "An ImageDisk ICON dump places sectors by side and sector map, not the F0h/F2h head map"
+fixture = "fmt.imd.icon-cargo-sailer.floppy"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["QNX2", "800.0 KiB"]
+stderr_not_contains = ["unreadable"]
+[[case.step]]
+args = ["fsck", "--checkonly", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["71 files / 4 dirs checked"]
+stdout_not_contains = ["WARN", "ERROR"]
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/disk", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/disk/fmt.imd.icon-cargo-sailer.floppy.img", sha256 = "be7262e0ba418723dfd6d2b8ad4014c1b8b615ecffb3b4c4f63130e5da5e2039" }]

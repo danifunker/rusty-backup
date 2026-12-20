@@ -78,6 +78,8 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "g71",
     "scp",
     "hfe",
+    "a2r",
+    "imd",
     "emu",
     "d80",
     "d82",
@@ -394,6 +396,8 @@ mod tests {
             ),
             // X68000 / PC-98 / FM-7 floppy containers (d88/xdf/hdm/dim).
             ("floppy container", &["d88", "xdf", "hdm", "dim"]),
+            // Flux captures and ImageDisk sector dumps (ICON / QNX 2 diskettes among them).
+            ("flux / imd", &["scp", "hfe", "a2r", "imd"]),
             // Commodore CBM DOS floppy images (C64/C128/C16/VIC-20/PET cores).
             (
                 "cbm disk",

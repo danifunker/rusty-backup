@@ -1,11 +1,11 @@
 [package]
 name = "dsk-flux"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Decode flux captures to sector images: KryoFlux, SuperCard Pro / Greaseweazle and HxC floppies (IBM MFM / FM, AmigaDOS), Gesswein EMU ST-506 hard disks"
+description = "Decode flux captures to sector images: KryoFlux, SuperCard Pro / Greaseweazle, HxC and Applesauce A2R floppies (IBM MFM / FM, AmigaDOS), Gesswein EMU ST-506 hard disks"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["floppy", "flux", "kryoflux", "greaseweazle", "disk-image"]

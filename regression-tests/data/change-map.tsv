@@ -224,8 +224,8 @@ crates/arc-mac/*	case:read.archive,mac.,issue10
 crates/dsk-apple/*	case:woz,dc42,moof,2mg,floppy.
 crates/dsk-clonezilla/*	case:clonezilla
 crates/dsk-dmg/*	case:dmg,ndif,sparseimage
-crates/dsk-floppy/*	case:floppy.,fmt.,ima,d88,g64
-crates/dsk-flux/*	case:flux,kryoflux
+crates/dsk-floppy/*	case:floppy.,fmt.,ima,d88,g64,imd
+crates/dsk-flux/*	case:flux,kryoflux,qnx2.icon
 crates/dsk-ghost/*	case:gho
 crates/dsk-imz/*	case:imz
 crates/dsk-tape/*	case:sun-tape,tape

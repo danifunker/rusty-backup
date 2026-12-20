@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-floppy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-flux"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "disk-core",
 ]
