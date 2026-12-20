@@ -13,7 +13,8 @@ Wrappers that emulators and archives put around vintage floppy and hard-disk ima
 | `xdf` | XDF | X68000 |
 | `hdm` | HDM | PC-98 |
 | `hdf` | HDF | Acorn ADFS hard disks |
+| `imd` | ImageDisk (IMD) | Any FM / MFM floppy (PC, CP/M, Unisys ICON) |
 
-EDSK and HDF are read-only; the others can be written as well. Builds on Rust 1.73 and later. Part of [rusty-backup](https://github.com/danifunker/rusty-backup).
+EDSK, HDF and IMD are read-only; IMD also reports which sectors were recorded as unavailable or with a data error; the others can be written as well. Builds on Rust 1.73 and later. Part of [rusty-backup](https://github.com/danifunker/rusty-backup).
 
 MIT licensed.
