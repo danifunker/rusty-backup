@@ -11,7 +11,7 @@
 //! - An inode node (type 0xE002) carries one run of a file's data: `dsize` bytes at `offset`, stored as
 //!   `csize` bytes compressed with `compr`. Newer versions overwrite older ones where they overlap, and
 //!   the newest node's `isize` is the file's length. Symlink targets are an inode's data.
-//! - Compressors read here: none, zero (a hole), rtime, and zlib. LZO, LZMA and the rubin pair are
+//! - Compressors read here: none, zero (a hole), rtime, zlib and LZO. LZMA and the rubin pair are
 //!   refused per file with a clear error, since `mkfs.jffs2` leaves them off by default.
 //!
 //! The scan keeps node positions and lengths only; file data is read and inflated a page at a time.
@@ -38,6 +38,7 @@ const COMPR_ZERO: u8 = 1;
 const COMPR_RTIME: u8 = 2;
 const COMPR_COPY: u8 = 4;
 const COMPR_ZLIB: u8 = 6;
+const COMPR_LZO: u8 = 7;
 
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
@@ -307,10 +308,10 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
                     })?;
                 out
             }
+            COMPR_LZO => crate::lzo::decompress(&raw, dsize)?,
             other => {
                 let name = match other {
                     3 | 5 => "rubin",
-                    7 => "LZO",
                     8 => "LZMA",
                     _ => "an unknown compressor",
                 };
@@ -603,6 +604,16 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| e.name == "hello.txt"));
+    }
+
+    #[test]
+    fn lzo_nodes_read_back() {
+        let mut fs = Jffs2Filesystem::open(Cursor::new(fixture("lzo")), 0).unwrap();
+        let text = find(&mut fs, "sub/text.txt");
+        let want: Vec<u8> = (0..5000)
+            .flat_map(|i| format!("line {i:07}\n").into_bytes())
+            .collect();
+        assert!(fs.read_file(&text, usize::MAX).unwrap() == want);
     }
 
     #[test]

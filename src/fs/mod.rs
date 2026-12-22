@@ -430,6 +430,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "ubifs" => "UBI / UBIFS",
         "xiafs" => "Xia (1993 Linux)",
         "extfs" => "extfs (1992 Linux)",
         "rt11" => "RT-11",
@@ -502,6 +503,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // UBI flash image ("UBI#") or a bare UBIFS volume (node magic 0x06101831).
+    if fs_squashfs::ubifs::looks_like_ubi_or_ubifs(reader, partition_offset) {
+        return "ubifs";
     }
     // Linux xiafs (1993): magic 0x012FD16D at byte 572.
     if fs_unix::early_linux::looks_like_xiafs(reader, partition_offset) {
@@ -970,6 +975,7 @@ pub fn probe_0x83_fs_type<R: Read + Seek>(
         // plain 0x83 partition.
         "squashfs" => Some("SquashFS"),
         "cramfs" => Some("cramfs"),
+        "ubifs" => Some("ubifs"),
         "xiafs" => Some("xiafs"),
         "extfs" => Some("extfs"),
         "erofs" => Some("erofs"),
@@ -2137,6 +2143,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "ubifs" => Ok(Box::new(fs_squashfs::ubifs::UbifsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "xiafs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
                     reader,
                     partition_offset,
@@ -2378,6 +2388,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ubifs" => Ok(Box::new(fs_squashfs::ubifs::UbifsFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3653,8 +3667,8 @@ pub fn is_amiga_sfs_type(s: &str) -> bool {
 pub fn gate_type_byte_for_hint(fs_hint: &str) -> u8 {
     match fs_hint {
         "HFS" | "HFS+" | "HFSX" => 0xAF,
-        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "xiafs"
-        | "extfs" | "erofs" | "jffs2" | "romfs" => 0x83,
+        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "ubifs"
+        | "xiafs" | "extfs" | "erofs" | "jffs2" | "romfs" => 0x83,
         "ProDOS" => 0xA8,
         "FAT" => 0x0C,
         "NTFS" | "exFAT" | "HPFS" => 0x07,
@@ -3810,6 +3824,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "ubifs"
             | "xiafs"
             | "extfs"
             | "rt11"
@@ -4710,6 +4725,7 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "ubifs",
             "xiafs",
             "extfs",
             "rt11",

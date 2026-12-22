@@ -9,11 +9,13 @@ SquashFS 4.0 (the Linux kernel's read-only compressed filesystem, found in live 
 
 Also **EROFS**, the read-only filesystem of Android system images and container layers: read only, uncompressed data (inline tails and whole blocks); compressed and chunk-based files are refused per file.
 
-Also **JFFS2**, the flash filesystem of routers and embedded boards: read only, in either byte order, with zlib, rtime and uncompressed nodes (LZO, LZMA and rubin are refused per file).
+Also **JFFS2**, the flash filesystem of routers and embedded boards: read only, in either byte order, with zlib, LZO, rtime and uncompressed nodes (LZMA and rubin are refused per file).
+
+Also **UBIFS**, its successor on NAND, bare or inside a **UBI** image: read only, with LZO, zlib, zstd and uncompressed data and journal replay (encrypted files are refused).
 
 Also **cramfs**, the older compressed read-only Linux filesystem (initrds, embedded and router firmware): read only, in either byte order, at any page size from 4 to 64 KiB, with holes and a 512-byte boot pad.
 
-Compressors: gzip, xz, lzma and lz4, plus zstd through either the C libzstd (`native-zstd`, default) or a pure-Rust, bit-exact port (`pure-zstd`). LZO images are recognised but not decompressed.
+Compressors: gzip, xz, lzma and lz4, plus zstd through either the C libzstd (`native-zstd`, default) or a pure-Rust, bit-exact port (`pure-zstd`). LZO images are read, not written.
 
 Implements the `disk-core` filesystem traits. Builds on Rust 1.73 and later. Part of [rusty-backup](https://github.com/danifunker/rusty-backup).
 

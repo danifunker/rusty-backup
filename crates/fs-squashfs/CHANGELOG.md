@@ -14,9 +14,15 @@ All notable changes to this crate are documented here. This project follows
   - Refuses images with extended (XIP) block pointers.
 - `jffs2`: a read-only JFFS2 reader for router and embedded flash dumps.
   - Reads both byte orders.
-  - Reads zlib, rtime, uncompressed and zero (hole) nodes. Newest versions win, and deleted names are
-    hidden.
-  - Refuses LZO, LZMA and rubin data per file.
+  - Reads zlib, LZO, rtime, uncompressed and zero (hole) nodes. Newest versions win, and deleted
+    names are hidden.
+  - Refuses LZMA and rubin data per file.
+- `ubifs`: a read-only UBIFS reader, for bare volumes and UBI images.
+  - Reads LZO, zlib, zstd and uncompressed data.
+  - Replays the journal, so an image of a mounted device shows its newest files.
+  - Lists the volumes of a UBI image that holds more than one.
+  - Refuses encrypted files per file.
+- SquashFS images compressed with LZO are read. Editing them is still refused.
 - `erofs`: a read-only EROFS reader for Android system images and container layers.
   - Reads compact and extended inodes, flat-plain and inline-tail data, and multi-block
     directories.

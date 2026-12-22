@@ -74,6 +74,11 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 - **JFFS2** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1). It is in neither tool's list. Checked
   against `mkfs.jffs2` images in both byte orders and with each compressor.
 
+- **UBI / UBIFS** were shipped on 2026-12-22 (`fs-squashfs` 0.3.1), read-only. They are in neither
+  tool's list. Checked against `mkfs.ubifs` images with each compressor and `ubinize` images; journal
+  replay is only checked with nodes the test writes itself, so a dump from a live device is wanted.
+  The LZO decoder this needed also opened LZO SquashFS and JFFS2 images.
+
 - **EROFS** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1), uncompressed data only. It is in
   neither tool's list. LZ4 / LZMA cluster decompression is a follow-up.
 

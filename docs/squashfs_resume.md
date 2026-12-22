@@ -188,11 +188,10 @@ DIR IMG`, not a sized-empty `new volume`):
   *structure* (decompression / reference failures), not altered bytes in a
   stored block — and the test says so rather than pretending otherwise.
 
-### G. LZO — optional, currently refused for both read and write
+### G. LZO — read shipped, write refused
 
-An LZO-compressed image is refused by name today. **Reading** one is one
-dependency away (`lzokay`, MIT, Rust 1.81 — mind the 1.73 floor) and would close
-the last read gap. **Writing** stays refused indefinitely per D5: no pure-Rust
+An LZO-compressed image is read by the decoder in `crates/fs-squashfs/src/lzo.rs`
+(2026-12-22). **Writing** stays refused indefinitely per D5: no pure-Rust
 LZO encoder is as mature as the decoders.
 
 ---

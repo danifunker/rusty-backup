@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // UBI flash image ("UBI#") or a bare UBIFS volume (node magic 0x06101831).
+    if fs_squashfs::ubifs::looks_like_ubi_or_ubifs(reader, 0) {
+        return Some("ubifs".to_string());
+    }
     // Linux xiafs (1993): magic 0x012FD16D at byte 572.
     if fs_unix::early_linux::looks_like_xiafs(reader, 0) {
         return Some("xiafs".to_string());

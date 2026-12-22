@@ -236,7 +236,7 @@ Medium: ADFS write/`.dsd` (DONE), AIX JFS1 (detected-not-read,
 `src/fs/jfs.rs:15-17`), Veritas VxFS, Tru64 AdvFS, Solaris QFS, OpenVMS ODS-2 on
 raw disk (optical-only today), Apple SOS / DOS 3.2 / Pascal, optical UDF 2.50+.
 Medium also: **SquashFS write** — browse/extract shipped (`src/fs/squashfs.rs`:
-v4.0, gzip/XZ/LZMA/LZ4/zstd; LZO refused by name) for AppImages (we ship one),
+v4.0, every compressor) for AppImages (we ship one),
 Raspberry Pi OS / DietPi / Buildroot, live-media `filesystem.squashfs`,
 OpenWrt, SteamOS. Edit is rebuild-only by construction and fsck/resize don't
 decompose the usual way — read the SquashFS scoping note in
