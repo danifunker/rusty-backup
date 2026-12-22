@@ -309,10 +309,10 @@ probe pick it, checked against `gw convert` output as the others were.
 ### 3.6 Tapes — a general tape layer
 
 Sun QIC tapes (SUN2TAPE `.qic`) browse and edit (see §10; hardware check in
-§7.0). Next is a general tape layer for the other vendors' tape images: DEC
-(SIMH `.tap` / AWS / HET, ANSI labels, VMS BACKUP), HP 9000, SGI and IBM, and a
-folder of tape files. SIMH `.tap` framing and an NTBackup (MTF) reader are
-format-gap item P3 (§3.8).
+§7.0). SIMH `.tap` images browse too (`dsk_tape::simh`): tape files, tar
+archives, ANSI and IBM labels. Next for the other vendors' tape images: AWS / HET
+framing, VMS BACKUP savesets, dumps inside a tape, writing, and a folder of tape
+files. An NTBackup (MTF) reader is format-gap item P3 (§3.8).
 
 ---
 

@@ -430,6 +430,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "SIMH tape" => "SIMH tape",
         "ISIS-II" => "ISIS-II",
         "VZ-DOS" => "VZ-DOS",
         "Sharp MZ" => "Sharp MZ",
@@ -526,6 +527,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // SIMH tape image: records with their length before and after.
+    if dsk_tape::simh::looks_like_simh(reader, partition_offset) {
+        return "SIMH tape";
     }
     // Intel ISIS-II: a directory whose first entry is itself.
     if fs_8bit::isis::looks_like_isis(reader, partition_offset) {
@@ -2262,6 +2267,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "SIMH tape" => Ok(Box::new(dsk_tape::simh::SimhTape::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -4036,6 +4045,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "SIMH tape"
             | "ISIS-II"
             | "VZ-DOS"
             | "Sharp MZ"
@@ -4962,6 +4972,7 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "SIMH tape",
             "ISIS-II",
             "VZ-DOS",
             "Sharp MZ",

@@ -35,7 +35,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P2 | PCjs `.json` | TotalImage | S | Content-detected; never associate `.json` |
 | P3 | Forensic containers **EWF2 `.Ex01`**, **AFF4** | Aaru | M | Archives (e.g. donated vintage drives) are often imaged this way |
 | P3 | Other DOS floppy imagers: DiskDupe `.ddi`, SaveDskF, HD-Copy, MaxiDisk, DRI DiskCopy, Apridisk, CrunchDisk, Snatch-It, WinCatch / WCDiskImage, TheDuplicator, RayDIM, QRST, Xpack | Aaru | S each | Long tail; batch them behind the TeleDisk work |
-| P3 | NTBackup: **MTF** (`.bkf`) + SIMH **`.tap`** | TotalImage | M | Also the first piece of OPEN-WORK §3.6's tape layer |
+| P3 | NTBackup: **MTF** (`.bkf`) | TotalImage | M | Needs a real backup to check against |
 | P3 | UDF **VAT** (packet-written CD-RW) + **metadata partition** (2.50+) | both | M | In `opticaldiscs-rs`; crate bump + publish |
 | P3 | Compressed / proprietary ISO wrappers: UltraISO `.isz`, PowerISO `.daa`, MagicISO `.uif`, BlindWrite `.b5t/.b6t`, EasyCD, WinOnCD | Aaru | M each | Early-2000s download archives; `opticaldiscs-rs` |
 | P3 | **Xbox**: FATX + the fixed Xbox HDD partition layout | Aaru | M | Xbox HDD backups are a big retro-scene use; GDFX discs already read |
@@ -147,6 +147,10 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 
 - **Linux software RAID** members were shipped on 2026-12-22 (`part-tables` 0.3.1). In neither tool's
   list. Mirrors read from one disk, checked against arrays `mdadm` made; striped arrays aren't assembled.
+
+- **SIMH `.tap`** (P3) was shipped on 2026-12-22 (`dsk-tape` 0.2.5), read-only, with tar archives as
+  folders and ANSI / IBM labels. The fixtures are framed by our own script (the tar archives in them
+  are GNU tar's), so a tape written by SIMH itself is still wanted.
 
 ## Already covered (no action)
 

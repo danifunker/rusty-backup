@@ -151,6 +151,7 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "od",
     // Sun QIC tape images (SUN2TAPE), browsed as a filesystem.
     "qic",
+    "tap",
     // MAME's Apollo Winchester: 1056-byte blocks, a 32-byte header in front of each.
     "awd",
 ];
@@ -308,6 +309,7 @@ mod tests {
     fn sun_qic_tape_extension_present() {
         // A `.qic` tape opens in Inspect and Commander as a filesystem (`dsk_tape::sun2tape`).
         assert!(DISK_IMAGE_EXTS.contains(&"qic"));
+        assert!(DISK_IMAGE_EXTS.contains(&"tap"));
         assert!(association_exts().contains(&"qic".to_string()));
     }
 

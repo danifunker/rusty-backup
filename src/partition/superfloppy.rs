@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // SIMH tape image: records with their length before and after.
+    if dsk_tape::simh::looks_like_simh(reader, 0) {
+        return Some("SIMH tape".to_string());
+    }
     // Intel ISIS-II: a directory whose first entry is itself.
     if fs_8bit::isis::looks_like_isis(reader, 0) {
         return Some("ISIS-II".to_string());

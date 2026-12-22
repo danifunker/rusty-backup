@@ -245,7 +245,7 @@ crates/dsk-flux/*	case:flux,kryoflux,qnx2.icon
 crates/dsk-ghost/*	case:gho
 crates/dsk-imz/*	case:imz
 crates/dsk-tape/src/dump*	case:dump
-crates/dsk-tape/*	case:sun-tape,tape,dump
+crates/dsk-tape/*	case:sun-tape,tape,tap.,dump
 crates/dsk-vm/src/mapped*	case:vm-disk
 crates/dsk-vm/*	case:vmdk,vhd,qcow,vm-disk,backup.container
 crates/rb-fsexporter/*	case:export
