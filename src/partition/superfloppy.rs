@@ -755,6 +755,10 @@ pub(super) fn detect_superfloppy(
     if fs_pc::fat_nobpb::infer_bpb(reader, 0).is_some() {
         return Some("FAT".to_string());
     }
+    // RT-11 (PDP-11, UKNC): no magic, so after every probe that has one.
+    if fs_dec::rt11::looks_like_rt11(reader, 0) {
+        return Some("rt11".to_string());
+    }
 
     None
 }

@@ -430,6 +430,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "rt11" => "RT-11",
         "fatx" => "FATX",
         "erofs" => "EROFS",
         "jffs2" => "JFFS2",
@@ -924,6 +925,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // Last resort: a FAT floppy with no BPB (DOS 1.x, Victor 9000, Acorn DOS), gated on exact size + FAT heads.
     if fs_pc::fat_nobpb::infer_bpb(reader, partition_offset).is_some() {
         return "fat";
+    }
+    // RT-11 has no magic: a sane directory segment chain at the home block's directory start.
+    if fs_dec::rt11::looks_like_rt11(reader, partition_offset) {
+        return "rt11";
     }
 
     "unknown"
@@ -2117,6 +2122,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "rt11" => Ok(Box::new(fs_dec::rt11::Rt11Filesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3763,6 +3772,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "rt11"
             | "fatx"
             | "erofs"
             | "jffs2"
@@ -4660,6 +4670,7 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "rt11",
             "fatx",
             "erofs",
             "jffs2",

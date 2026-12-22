@@ -213,6 +213,7 @@ crates/fs-apple2/*	case:prodos,apple-dos,ucsd,woz test:fs_e2e_suite
 crates/fs-cpm/*	case:cpm test:fs_e2e_suite
 crates/fs-adfs/*	case:adfs
 crates/fs-hpfs/*	case:hpfs
+crates/fs-dec/src/rt11*	case:rt11
 crates/fs-dec/*	case:ods
 crates/fs-apollo/*	case:apollo,domain
 crates/fs-mac-unicode/*	case:hfsplus,hfs

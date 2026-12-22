@@ -1,0 +1,28 @@
+# Tier 2 — RT-11, DEC's PDP-11 filesystem (also on the UKNC and other PDP-11 clones).
+#
+# Synthetic: tests/fixtures/rt11/mkrt11.py lays out an RX02-sized volume by DEC's Volume and File
+# Formats manual. RT-11 keeps lengths in blocks, so a file extracts padded to 512 bytes.
+
+[meta]
+tier = 2
+group = "fs.rt11"
+description = "Open, list and extract an RT-11 volume."
+
+[[case]]
+id = "read.rt11.rx02"
+env = { TZ = "UTC" }
+description = "An RT-11 volume is found without a magic number and lists its permanent files"
+fixture = "fs.rt11.rx02.synthetic"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["rt11"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["HELLO.TXT", "RANDOM.BIN"]
+stdout_not_contains = ["EMPTY.FIL"]
+[[case.step]]
+args = ["get", "{fixture}", "/RANDOM.BIN", "{scratch}/random.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/random.bin", sha256 = "87c458019177717d6d26e3a0cbf454ab55acb25198927d651918b0cea0d133d4" }]

@@ -82,6 +82,11 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   unit, and are read-only. The tests are synthetic, since no FATX tool runs on the host. A real
   console dump is still wanted.
 
+- **RT-11** (P3) was shipped on 2026-12-21 (`fs-dec` 0.1.2), read-only. Aaru's RT-11 status bits and
+  date fields disagree with DEC's manual; this reader follows the manual, which two other
+  independent RT-11 tools agree with. The tests are synthetic; a real PDP-11 / UKNC disk is still
+  wanted.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,
