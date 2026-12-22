@@ -7,7 +7,7 @@ SquashFS 4.0 (the Linux kernel's read-only compressed filesystem, found in live 
 - **edit:** create, delete and rename through the `disk-core` editing trait; the image is rebuilt on sync, keeping unchanged files byte for byte
 - **verify:** a full structural traversal (SquashFS has no checksums, so this is not an fsck)
 
-Also **EROFS**, the read-only filesystem of Android system images and container layers: read only, uncompressed data (inline tails and whole blocks); compressed and chunk-based files are refused per file.
+Also **EROFS**, the read-only filesystem of Android system images and container layers: read only; plain, chunk-based and compressed files (LZ4, LZMA, Deflate, Zstandard), with inline and shared tails.
 
 Also **ZFS**, whose blocks use the same compressors: read only, from a pool on one disk or one side of a mirror. Snapshots, encrypted datasets and RAID-Z are not read.
 

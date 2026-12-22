@@ -27,7 +27,14 @@ All notable changes to this crate are documented here. This project follows
   - Reads compact and extended inodes, flat-plain and inline-tail data, and multi-block
     directories.
   - Reads mtimes, including under the `mtime` compat feature.
-  - Refuses compressed and chunk-based files per file; their folders still list.
+  - Reads chunk-based files, and files compressed with LZ4, LZMA, Deflate or Zstandard: large
+    clusters, inline tails, shared tails (fragments) and deduplicated data included.
+  - Refuses images with 48-bit addresses or a metadata zone, and files on a second device.
+- `zfs`: a read-only ZFS reader for a single disk or one side of a mirror.
+  - Reads LZJB, gzip, ZLE, LZ4 and zstd data, embedded and gang blocks, and both znode layouts.
+  - Verifies fletcher checksums and falls back to another copy of a damaged block.
+  - Shows child datasets as folders and volumes as files.
+  - Refuses RAID-Z, pools over several disks, encrypted datasets and unknown features.
 
 ## 0.3.0
 

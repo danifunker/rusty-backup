@@ -74,8 +74,9 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   replay is checked against a simulated NAND chip dumped while the Linux kernel had it mounted.
   The LZO decoder this needed also opened LZO SquashFS and JFFS2 images.
 
-- **EROFS** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1), uncompressed data only. It is in
-  neither tool's list. LZ4 / LZMA cluster decompression is a follow-up.
+- **EROFS** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1). It is in neither tool's list.
+  Compressed and chunk-based files followed on 2026-12-22, checked against every packing
+  `mkfs.erofs` 1.9 offers except 48-bit addresses and the metadata zone.
 
 - **Xbox FATX + the fixed Xbox layouts** (P3) were shipped on 2026-12-21 (`fs-pc` 0.2.9, `part-tables`
   0.3.1). They cover the original Xbox drive (X/Y/Z/C/E/F), the 360 retail drive and the 360 memory

@@ -7,13 +7,15 @@
 //! - An inode lives at `meta_blkaddr * block_size + nid * 32`. Compact inodes are 32 bytes, extended
 //!   ones 64 (bit 0 of `i_format`); bits 1-3 give the data layout. Inline xattrs follow the inode.
 //! - Data layouts read here: flat-plain (whole blocks from `raw_blkaddr`) and flat-inline (whole blocks,
-//!   then the tail stored right after the inode and its xattrs). Compressed and chunk-based inodes are
-//!   refused per file: `mkfs.erofs` writes flat data unless `-z` or `--chunksize` is given.
+//!   then the tail stored right after the inode and its xattrs), chunk-based (a list of 4- or 8-byte chunk
+//!   addresses after the inode, all ones for a hole) and the two compressed ones, in [`compressed`].
 //! - A directory's data is blocks of 12-byte dirents (`nid`, `nameoff`, type); the first `nameoff`
 //!   divided by 12 is the dirent count, and each name runs to the next `nameoff` or a NUL.
 //! - With the `mtime` compat feature, a compact inode's mtime is the build time plus its own offset.
 
 use std::io::{Read, Seek, SeekFrom, Write};
+
+mod compressed;
 
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
@@ -21,10 +23,17 @@ use disk_core::filesystem::{Filesystem, FilesystemError};
 pub const EROFS_MAGIC: u32 = 0xE0F5_E1E2;
 const SUPER_AT: u64 = 1024;
 const COMPAT_MTIME: u32 = 0x2;
-/// 48-bit block addresses change the inode layout; refused at open rather than misread.
-const INCOMPAT_48BIT: u32 = 0x80;
+const INCOMPAT_PADDED: u32 = 0x01;
+/// Every feature up to long xattr prefixes; 48-bit addresses and the metadata zone move things.
+const INCOMPAT_KNOWN: u32 = 0x7F;
+const INCOMPAT_FRAGMENTS: u32 = 0x20;
 const LAYOUT_FLAT_PLAIN: u16 = 0;
+const LAYOUT_COMPRESSED_FULL: u16 = 1;
 const LAYOUT_FLAT_INLINE: u16 = 2;
+const LAYOUT_COMPRESSED_PACKED: u16 = 3;
+const LAYOUT_CHUNKS: u16 = 4;
+/// Chunk addresses are 8-byte entries that also name a device.
+const CHUNK_INDEXES: u16 = 0x20;
 const DIRENT: usize = 12;
 
 const S_IFMT: u16 = 0o170000;
@@ -70,6 +79,9 @@ pub struct ErofsFilesystem<R> {
     blocks: u64,
     build_time: u64,
     compat: u32,
+    incompat: u32,
+    /// The hidden inode that holds the tails of many files.
+    packed_nid: Option<u64>,
     label: Option<String>,
 }
 
@@ -89,10 +101,11 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
             )));
         }
         let incompat = u32_at(80);
-        if incompat & INCOMPAT_48BIT != 0 {
-            return Err(FilesystemError::Unsupported(
-                "EROFS with 48-bit block addresses".into(),
-            ));
+        if incompat & !INCOMPAT_KNOWN != 0 {
+            return Err(FilesystemError::Unsupported(format!(
+                "EROFS with features {:#x} (48-bit addresses or newer)",
+                incompat & !INCOMPAT_KNOWN
+            )));
         }
         let block = 1u64 << sb[12];
         let name = &sb[64..80];
@@ -109,6 +122,9 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
             blocks: u64::from(u32_at(36)),
             build_time: u64::from_le_bytes(sb[24..32].try_into().unwrap()),
             compat: u32_at(8),
+            incompat,
+            packed_nid: (incompat & INCOMPAT_FRAGMENTS != 0)
+                .then(|| u64::from_le_bytes(sb[96..104].try_into().unwrap())),
             label: (!label.is_empty()).then_some(label),
         })
     }
@@ -170,52 +186,92 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
         Ok(ino)
     }
 
-    /// Stream up to `limit` bytes of a flat inode's data: whole blocks, then any inline tail.
+    /// Stream up to `limit` bytes of a file's data.
     fn copy_data(
         &mut self,
         ino: &Inode,
         limit: u64,
         out: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
-        let size = ino.size.min(limit);
-        let (block_bytes, tail_at) = match ino.layout {
-            LAYOUT_FLAT_PLAIN => (ino.size, None),
+        self.copy_range(ino, 0, ino.size.min(limit), out)
+    }
+
+    fn copy_range(
+        &mut self,
+        ino: &Inode,
+        skip: u64,
+        len: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64, FilesystemError> {
+        let blocks_at = u64::from(ino.raw_blkaddr) * self.block;
+        match ino.layout {
+            LAYOUT_FLAT_PLAIN => self.copy_span(blocks_at + skip, len, out),
             LAYOUT_FLAT_INLINE => {
+                // Whole blocks, then the tail after the inode.
                 let whole = ino.size / self.block * self.block;
-                (whole, (ino.size > whole).then_some(ino.at + ino.meta_len))
+                let first = whole.saturating_sub(skip).min(len);
+                if first > 0 {
+                    self.copy_span(blocks_at + skip, first, out)?;
+                }
+                let tail = ino.at + ino.meta_len + (skip + first).saturating_sub(whole);
+                self.copy_span(tail, len - first, out)?;
+                Ok(len)
             }
-            1 | 3 => return Err(FilesystemError::Unsupported("EROFS compressed file".into())),
-            4 => {
+            LAYOUT_COMPRESSED_FULL | LAYOUT_COMPRESSED_PACKED => {
+                self.copy_compressed(ino, skip, len, out)
+            }
+            LAYOUT_CHUNKS => self.copy_chunks(ino, skip, len, out),
+            other => Err(FilesystemError::InvalidData(format!(
+                "EROFS data layout {other} is unknown"
+            ))),
+        }
+    }
+
+    fn copy_span(
+        &mut self,
+        at: u64,
+        len: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64, FilesystemError> {
+        self.reader
+            .seek(SeekFrom::Start(self.partition_offset + at))?;
+        if std::io::copy(&mut (&mut self.reader).take(len), out)? != len {
+            return Err(FilesystemError::InvalidData(
+                "EROFS file data runs past the image".into(),
+            ));
+        }
+        Ok(len)
+    }
+
+    fn copy_chunks(
+        &mut self,
+        ino: &Inode,
+        skip: u64,
+        len: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64, FilesystemError> {
+        let format = ino.raw_blkaddr as u16;
+        let chunk = self.block << (format & 31);
+        let width = if format & CHUNK_INDEXES != 0 { 8 } else { 4 };
+        let list = (ino.at + ino.meta_len).next_multiple_of(width);
+        let mut done = 0;
+        while done < len {
+            let at = skip + done;
+            let n = (chunk - at % chunk).min(len - done);
+            let mut e = [0u8; 8];
+            self.read_at(list + at / chunk * width, &mut e[8 - width as usize..])?;
+            if u16::from_le_bytes([e[2], e[3]]) != 0 && width == 8 {
                 return Err(FilesystemError::Unsupported(
-                    "EROFS chunk-based file".into(),
-                ))
-            }
-            other => {
-                return Err(FilesystemError::InvalidData(format!(
-                    "EROFS data layout {other} is unknown"
-                )))
-            }
-        };
-        let mut done = 0u64;
-        let from_blocks = block_bytes.min(size);
-        if from_blocks > 0 {
-            self.reader.seek(SeekFrom::Start(
-                self.partition_offset + u64::from(ino.raw_blkaddr) * self.block,
-            ))?;
-            done += std::io::copy(&mut (&mut self.reader).take(from_blocks), out)?;
-            if done != from_blocks {
-                return Err(FilesystemError::InvalidData(
-                    "EROFS file data runs past the image".into(),
+                    "EROFS file data on another device".into(),
                 ));
             }
-        }
-        if let Some(at) = tail_at {
-            let tail = size - done;
-            if tail > 0 {
-                self.reader
-                    .seek(SeekFrom::Start(self.partition_offset + at))?;
-                done += std::io::copy(&mut (&mut self.reader).take(tail), out)?;
+            let block = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+            if block == u32::MAX {
+                std::io::copy(&mut std::io::repeat(0).take(n), out)?;
+            } else {
+                self.copy_span(u64::from(block) * self.block + at % chunk, n, out)?;
             }
+            done += n;
         }
         Ok(done)
     }
@@ -445,13 +501,24 @@ mod tests {
         }
     }
 
+    /// Every way `mkfs.erofs` 1.9 packs one tree; the sums are of the source files.
     #[test]
-    fn compressed_files_are_refused_but_the_tree_lists() {
-        let mut fs = ErofsFilesystem::open(Cursor::new(fixture("lz4")), 0).unwrap();
-        let text = find(&mut fs, "sub/text.txt");
-        assert!(matches!(
-            fs.read_file(&text, usize::MAX),
-            Err(FilesystemError::Unsupported(_))
-        ));
+    fn compressed_and_chunked_images_read_back_the_tree() {
+        let sums = include_str!("../../../tests/fixtures/erofs/packed.crc32");
+        for name in [
+            "lz4", "lz4hc", "legacy", "tail", "frag", "allfrag", "dedupe", "lzma", "deflate",
+            "zstd", "multi", "b1k", "chunk", "dirz",
+        ] {
+            let img = fixture(&format!("packed/{name}"));
+            let mut fs = ErofsFilesystem::open(Cursor::new(img), 0).unwrap();
+            for line in sums.lines() {
+                let (want, path) = line.split_once(' ').unwrap();
+                let e = find(&mut fs, path);
+                let data = fs.read_file(&e, usize::MAX);
+                let data = data.unwrap_or_else(|e| panic!("{name}:{path}: {e}"));
+                assert_eq!(data.len() as u64, e.size, "{name}:{path}");
+                assert_eq!(format!("{:08x}", crc(&data)), want, "{name}:{path}");
+            }
+        }
     }
 }
