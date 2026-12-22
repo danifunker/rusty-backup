@@ -15,6 +15,7 @@
 //! | `solaris-x86` | [`solaris_x86`] | Solaris x86 VTOC inside an MBR partition |
 //! | `lvm` | [`lvm`] | AIX and HP-UX LVM volume groups |
 //! | `xbox` | [`xbox`] | Xbox / Xbox 360 fixed drive layouts and 360 memory units |
+//! | `ddo` | [`ddo`] | OnTrack Disk Manager and EZ-Drive overlay disks |
 //!
 //! [`PartitionError`], [`PartitionSizeOverride`] and the [`lif`] probe are always built.
 //! Detection across schemes, resizing, restore patching and disk builders are the host
@@ -34,6 +35,8 @@ pub mod apollo;
 pub mod atari;
 #[cfg(feature = "bsd")]
 pub mod bsd;
+#[cfg(feature = "ddo")]
+pub mod ddo;
 #[cfg(feature = "gpt")]
 pub mod gpt;
 #[cfg(feature = "lvm")]

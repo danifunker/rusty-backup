@@ -259,13 +259,45 @@ pub fn is_imd_path(path: &Path) -> bool {
     matches!(f.read(&mut head), Ok(4)) && dsk_floppy::imd::looks_like_imd(&head)
 }
 
+/// True for a TeleDisk image; its header carries a CRC, so the name doesn't matter.
+pub fn is_td0_path(path: &Path) -> bool {
+    crate::compat::read_head(path, 12).is_ok_and(|h| dsk_floppy::td0::looks_like_td0(&h))
+}
+
+/// True for a CopyQM image; its header carries a checksum, so the name doesn't matter.
+pub fn is_cqm_path(path: &Path) -> bool {
+    crate::compat::read_head(path, 133).is_ok_and(|h| dsk_floppy::cqm::looks_like_cqm(&h))
+}
+
+/// True for an Apple II nibble dump (`.nib` / `.nb2`) of the right size.
+pub fn is_nib_path(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str());
+    ext.is_some_and(|e| e.eq_ignore_ascii_case("nib") || e.eq_ignore_ascii_case("nb2"))
+        && std::fs::metadata(path).is_ok_and(|m| {
+            crate::compat::read_head(path, 512)
+                .is_ok_and(|h| dsk_apple::nib::looks_like_nib(m.len(), &h))
+        })
+}
+
 /// Decode an ImageDisk file, recording its suspect sectors the way a flux decode records them.
 pub fn decode_imd_path(path: &Path) -> Result<Vec<u8>> {
-    use dsk_floppy::imd::ImdFault;
-    use dsk_flux::flux::{DecodedDisk, SectorFault};
     let bytes = std::fs::read(path).with_context(|| format!("read IMD {}", path.display()))?;
     let imd = dsk_floppy::imd::decode_imd_bytes(&bytes)
         .with_context(|| format!("decode IMD {}", path.display()))?;
+    Ok(record_sector_dump(path, "IMD", imd))
+}
+
+/// Decode a TeleDisk file the same way.
+pub fn decode_td0_path(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).with_context(|| format!("read TD0 {}", path.display()))?;
+    let td0 = dsk_floppy::td0::decode_td0_bytes(&bytes)
+        .with_context(|| format!("decode TD0 {}", path.display()))?;
+    Ok(record_sector_dump(path, "TD0", td0))
+}
+
+fn record_sector_dump(path: &Path, what: &str, imd: dsk_floppy::imd::ImdDisk) -> Vec<u8> {
+    use dsk_floppy::imd::ImdFault;
+    use dsk_flux::flux::{DecodedDisk, SectorFault};
     let faults = imd
         .faults
         .iter()
@@ -288,10 +320,10 @@ pub fn decode_imd_path(path: &Path) -> Result<Vec<u8>> {
         notes: imd.notes,
     };
     if let Some(faults) = disk.fault_summary() {
-        log::warn!("IMD: {faults}; unavailable sectors are zero-filled");
+        log::warn!("{what}: {faults}; unavailable sectors are zero-filled");
     }
     dsk_flux::flux::record_faults(path, &disk);
-    Ok(disk.image)
+    disk.image
 }
 
 /// Cheap sniff: returns true when `path` is an X68000 `.xdf` floppy — a raw
@@ -1109,6 +1141,27 @@ fn open_read_dispatch(
     } else if is_imd_path(path) {
         // ImageDisk: per-track sector dumps, laid out by side and sector number like a flux decode.
         Ok(Box::new(std::io::Cursor::new(decode_imd_path(path)?)))
+    } else if is_td0_path(path) {
+        Ok(Box::new(std::io::Cursor::new(decode_td0_path(path)?)))
+    } else if is_cqm_path(path) {
+        let bytes = std::fs::read(path).with_context(|| format!("read CQM {}", path.display()))?;
+        let disk = dsk_floppy::cqm::decode_cqm_bytes(&bytes)
+            .with_context(|| format!("decode CQM {}", path.display()))?;
+        if !disk.crc_ok {
+            log::warn!("CQM: the data does not match its checksum; the file may be damaged");
+        }
+        Ok(Box::new(std::io::Cursor::new(disk.image)))
+    } else if is_nib_path(path) {
+        let bytes = std::fs::read(path).with_context(|| format!("read NIB {}", path.display()))?;
+        let flat = dsk_apple::nib::decode_nib_bytes(&bytes)
+            .with_context(|| format!("decode NIB {}", path.display()))?;
+        // A ProDOS-order image, so a DOS 3.3 disk is reordered just as a `.po` file is.
+        let flat = if flat.len() == APPLE_II_DISK_BYTES {
+            open_apple_ii_dsk(flat, Some("po"))?
+        } else {
+            flat
+        };
+        Ok(Box::new(std::io::Cursor::new(flat)))
     } else if is_g64_path(path) {
         // Commodore G64 raw-GCR floppy: decode the GCR bitstream down to a
         // flat .d64 so the cbm engine (which speaks logical sectors) reads
@@ -1543,6 +1596,9 @@ pub fn is_flat_floppy_container_path(path: &Path) -> bool {
         || is_edsk_path(path)
         || is_d88_path(path)
         || is_imd_path(path)
+        || is_td0_path(path)
+        || is_cqm_path(path)
+        || is_nib_path(path)
         || is_g64_path(path)
         || is_atr_path(path)
         || is_dim_path(path)

@@ -1,0 +1,33 @@
+# Tier 2 - TeleDisk and CopyQM floppies, each holding the same 720K disk.
+
+[meta]
+tier = 2
+group = "container.floppy-archive"
+description = "Convert Sydex floppy archives back to the raw disk."
+
+[[case]]
+id = "convert.floppy.td0.plain"
+description = "floppy.td0.plain converts back to the exact raw disk"
+fixture = "floppy.td0.plain"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/plain.img", sha256 = "2e484372a7888173e48526e15262fb03e74c11f197c01d2816d41696726fe3bd" }]
+
+[[case]]
+id = "convert.floppy.td0.packed"
+description = "floppy.td0.packed converts back to the exact raw disk"
+fixture = "floppy.td0.packed"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/packed.img", sha256 = "2e484372a7888173e48526e15262fb03e74c11f197c01d2816d41696726fe3bd" }]
+
+[[case]]
+id = "convert.floppy.cqm"
+description = "floppy.cqm converts back to the exact raw disk"
+fixture = "floppy.cqm"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/disk.img", sha256 = "2e484372a7888173e48526e15262fb03e74c11f197c01d2816d41696726fe3bd" }]

@@ -93,6 +93,11 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "hfe",
     "a2r",
     "imd",
+    // TeleDisk and CopyQM archives, and Apple II nibble dumps.
+    "td0",
+    "cqm",
+    "nib",
+    "nb2",
     "emu",
     "d80",
     "d82",
@@ -419,6 +424,7 @@ mod tests {
             ("floppy container", &["d88", "xdf", "hdm", "dim"]),
             // Flux captures and ImageDisk sector dumps (ICON / QNX 2 diskettes among them).
             ("flux / imd", &["scp", "hfe", "a2r", "imd"]),
+            ("floppy archive", &["td0", "cqm", "nib", "nb2"]),
             // Commodore CBM DOS floppy images (C64/C128/C16/VIC-20/PET cores).
             (
                 "cbm disk",

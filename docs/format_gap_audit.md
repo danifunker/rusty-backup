@@ -31,9 +31,6 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | # | Gap | Source | Effort | Why |
 |---|---|---|---|---|
 | ~~P0~~ (shipped) | Picker extensions `.vfd .flp .360 .720 .12 .144 .288` | TotalImage | XS | Plain sector images that already open by content |
-| P1 | **TeleDisk `.td0`** (incl. LZH "advanced compression") and **CopyQM `.cqm`** | Aaru | S-M | The two commonest DOS-era floppy archive formats; much of the online PC floppy archive is in them |
-| P1 | **OnTrack Disk Manager / EZ-Drive / other MBR overlays** (`MBR.DiskManager`, `MBR.BootManager`, `MBR.Aap`) | Aaru | S-M | Win 9x-era IDE drives over 528 MB. Today `mbr_gap.bin` keeps the overlay's bytes but we don't parse the shifted table, so the partitions behind it are invisible |
-| P2 | Apple II **`.nib`** | Aaru | S | Common on Apple II archives, MiSTer Apple II core. Denibblise via the existing WOZ GCR path |
 | P2 | Lisa **BLU** (Basic Lisa Utility) | Aaru | S | ProFile / Widget dumps; we already read LisaFS and Profile volumes |
 | P2 | PC-98: **IPL partition table** + Anex86 `.fdi`/`.hdi`, T98-Next `.nhd`, T98 `.hdd`, Virtual98 `.hdd` | both | S each + M for the table | Without the partition table, PC-98 HDDs open only as blobs |
 | P2 | PCjs `.json` | TotalImage | S | Content-detected; never associate `.json` |
@@ -107,6 +104,17 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 - **`dump(8)`** (P4) was shipped on 2026-12-22 (`dsk-tape` 0.2.5), read-only. Checked against dumps
   Linux `dump` wrote. The big-endian (SunOS) and UFS2 (FreeBSD) variants follow the header file but
   no real tape has been tried. Not done: the pre-4.3BSD format, bzip2 and LZO, several volumes.
+
+- **TeleDisk and CopyQM** (P1) were shipped on 2026-12-22 (`dsk-floppy` 0.2.2), read-only. Checked
+  both ways against libdsk 1.5.9, an independent implementation. TeleDisk 1.x's older compression is
+  refused; no sample was at hand.
+
+- **OnTrack Disk Manager and EZ-Drive** (P1) were shipped on 2026-12-22 (`part-tables` 0.3.1).
+  Browsing, file edits and whole-disk CHD backup work; resizing and partition editing don't. The
+  rules are the ones Linux used, but the test disks are ours: a dump of a real drive is wanted.
+
+- **Apple II `.nib` / `.nb2`** (P2) was shipped on 2026-12-22 (`dsk-apple` 0.2.4), read-only, through
+  the WOZ sector decoder. The tests encode their own tracks.
 
 ## Already covered (no action)
 

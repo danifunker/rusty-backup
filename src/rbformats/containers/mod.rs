@@ -22,7 +22,7 @@
 //! crate dependency.
 
 // The decoders live in the `dsk-floppy` crate; this module keeps the detection and dispatch.
-use dsk_floppy::{atr, d88, dim, edsk, floppy_geom, hdm, imd, msa, xdf};
+use dsk_floppy::{atr, cqm, d88, dim, edsk, floppy_geom, hdm, imd, msa, td0, xdf};
 // Moved to the `fs-apple2` crate (shared with Apple DOS 3.3); re-exported so existing paths keep working.
 
 use std::io::{Cursor, Read, Seek};
@@ -64,6 +64,10 @@ pub enum ContainerKind {
     /// Dave Dunfield's ImageDisk `.imd`: an ASCII header, then per-track sector
     /// records. Read-only; sectors are placed by physical side and sector number.
     Imd,
+    /// Sydex TeleDisk `.td0`, plain or with advanced compression. Read-only.
+    Td0,
+    /// Sydex CopyQM `.cqm`. Read-only.
+    Cqm,
     /// Pass-through: the bytes are already a flat sector stream.
     Raw,
 }
@@ -80,6 +84,8 @@ impl ContainerKind {
             ContainerKind::Dim => "DiskExplorer DIM",
             ContainerKind::Atr => "Atari ATR",
             ContainerKind::Imd => "ImageDisk IMD",
+            ContainerKind::Td0 => "TeleDisk TD0",
+            ContainerKind::Cqm => "CopyQM CQM",
             ContainerKind::Raw => "Raw",
         }
     }
@@ -110,6 +116,12 @@ pub fn detect_container_kind(head: &[u8], path: Option<&Path>) -> ContainerKind 
     }
     if imd::looks_like_imd(head) {
         return ContainerKind::Imd;
+    }
+    if td0::looks_like_td0(head) {
+        return ContainerKind::Td0;
+    }
+    if cqm::looks_like_cqm(head) {
+        return ContainerKind::Cqm;
     }
     // ATR's 0x0296 magic is specific; check it before the looser D88 disk-
     // name sniff (which can otherwise claim an ATR header).
@@ -183,6 +195,14 @@ pub fn open_container_bytes(
         ContainerKind::Imd => {
             let flat = imd::decode_imd_bytes(&bytes)?.image;
             Ok((ContainerKind::Imd, Box::new(Cursor::new(flat))))
+        }
+        ContainerKind::Td0 => {
+            let flat = td0::decode_td0_bytes(&bytes)?.image;
+            Ok((ContainerKind::Td0, Box::new(Cursor::new(flat))))
+        }
+        ContainerKind::Cqm => {
+            let flat = cqm::decode_cqm_bytes(&bytes)?.image;
+            Ok((ContainerKind::Cqm, Box::new(Cursor::new(flat))))
         }
         ContainerKind::Raw => Ok((ContainerKind::Raw, Box::new(Cursor::new(bytes)))),
     }

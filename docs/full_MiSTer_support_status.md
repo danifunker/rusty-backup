@@ -121,7 +121,7 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   format; browsed as a filesystem, tars / `.Z` tars / UFS miniroots as directories,
   and editable inside them by rebuilding the tape with the original kept as
   `<name>.bak` -- **edited tapes not yet verified on Sun hardware**),
-  ImageDisk `.imd` sector dumps, flux captures (KryoFlux stream sets, SCP, HFE v1 / v3,
+  ImageDisk `.imd` sector dumps, TeleDisk `.td0`, CopyQM `.cqm`, Apple II `.nib`, flux captures (KryoFlux stream sets, SCP, HFE v1 / v3,
   Applesauce A2R v2 / v3; IBM MFM, IBM FM and
   AmigaDOS MFM decoded read-only, unreadable sectors zero-filled and listed;
   no GCR from flux yet) and Gesswein MFM reader `.emu` hard-disk captures

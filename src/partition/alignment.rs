@@ -62,6 +62,7 @@ pub fn detect_alignment(table: &PartitionTable) -> PartitionAlignment {
     // Extract CHS geometry from MBR if available (APM / superfloppy have no CHS)
     let (heads, sectors_per_track) = match table {
         PartitionTable::Mbr(mbr) => extract_chs_geometry(mbr),
+        PartitionTable::Overlay(o) => extract_chs_geometry(&o.mbr),
         PartitionTable::Gpt { protective_mbr, .. } => extract_chs_geometry(protective_mbr),
         PartitionTable::Apm(_)
         | PartitionTable::ApmTs(_)

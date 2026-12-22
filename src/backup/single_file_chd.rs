@@ -217,6 +217,7 @@ pub fn is_supported(inputs_table: &PartitionTable) -> bool {
             | PartitionTable::Bsd(_)
             | PartitionTable::Apollo(_)
             | PartitionTable::Xbox(_)
+            | PartitionTable::Overlay(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::Sgi(_)
@@ -240,6 +241,7 @@ fn is_verbatim_head_scheme(table: &PartitionTable) -> bool {
             | PartitionTable::Bsd(_)
             | PartitionTable::Apollo(_)
             | PartitionTable::Xbox(_)
+            | PartitionTable::Overlay(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::Sgi(_)
@@ -1384,19 +1386,18 @@ fn read_mbr_gap_region(
 /// The EBRs an MBR disk's logical partitions hang from: they sit between partitions, so neither
 /// the head nor a partition body carries them (BKP-002).
 fn read_link_sectors(source: &File, table: &PartitionTable) -> Result<Vec<(u32, [u8; 512])>> {
-    let PartitionTable::Mbr(mbr) = table else {
-        return Ok(Vec::new());
-    };
-    let extended = mbr
-        .entries
-        .iter()
-        .find(|e| e.is_extended() && !e.is_empty());
-    let Some(extended) = extended else {
-        return Ok(Vec::new());
-    };
     let mut clone = source.try_clone().context("clone source for the EBRs")?;
-    let mut sectors = part_tables::mbr::ebr_chain_sectors(&mut clone, extended.start_lba)
-        .context("reading the logical partitions' EBRs")?;
+    let sectors = match table {
+        PartitionTable::Mbr(mbr) => match mbr.entries.iter().find(|e| e.is_extended()) {
+            Some(e) if !e.is_empty() => {
+                part_tables::mbr::ebr_chain_sectors(&mut clone, e.start_lba)
+            }
+            _ => Ok(Vec::new()),
+        },
+        PartitionTable::Overlay(overlay) => overlay.ebr_sectors(&mut clone),
+        _ => Ok(Vec::new()),
+    };
+    let mut sectors = sectors.context("reading the logical partitions' EBRs")?;
     sectors.sort_by_key(|(lba, _)| *lba);
     Ok(sectors)
 }
@@ -2138,6 +2139,7 @@ fn build_patched_head_segments(
         | PartitionTable::Bsd(_)
         | PartitionTable::Apollo(_)
         | PartitionTable::Xbox(_)
+        | PartitionTable::Overlay(_)
         | PartitionTable::HpuxLvm(_)
         | PartitionTable::AixLvm(_)
         | PartitionTable::Sgi(_)

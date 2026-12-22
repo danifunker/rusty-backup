@@ -54,13 +54,14 @@ pub fn looks_like_imd(head: &[u8]) -> bool {
 }
 
 /// One sector as the file records it.
-struct RawSector {
-    cyl: u32,
-    side: u32,
-    record: u32,
-    size: usize,
-    kind: u8,
-    data: Vec<u8>,
+pub(crate) struct RawSector {
+    pub cyl: u32,
+    pub side: u32,
+    pub record: u32,
+    pub size: usize,
+    /// An IMD record type: 0 missing, 1 data, 3 deleted, 5 and 7 the same with a data error.
+    pub kind: u8,
+    pub data: Vec<u8>,
 }
 
 fn take<'a>(bytes: &'a [u8], at: &mut usize, n: usize, what: &str) -> Result<&'a [u8]> {
@@ -139,7 +140,7 @@ pub fn decode_imd_bytes(bytes: &[u8]) -> Result<ImdDisk> {
             });
         }
     }
-    lay_out(sectors, header, comment, id_heads, deleted)
+    lay_out("IMD", sectors, header, comment, id_heads, deleted)
 }
 
 /// The keys counted at least a quarter as often as the most common one, ascending.
@@ -152,7 +153,9 @@ fn usual(counts: &BTreeMap<u32, usize>) -> Vec<u32> {
         .collect()
 }
 
-fn lay_out(
+/// Place sectors by cylinder, side and number; `what` names the format in errors.
+pub(crate) fn lay_out(
+    what: &str,
     sectors: Vec<RawSector>,
     header: String,
     comment: String,
@@ -164,7 +167,7 @@ fn lay_out(
         *sizes.entry(s.size).or_default() += 1;
     }
     let Some(sector_size) = sizes.iter().max_by_key(|(_, n)| **n).map(|(&k, _)| k) else {
-        bail!("IMD: the file holds no sectors");
+        bail!("{what}: the file holds no sectors");
     };
     // Geometry from the dominant size, so an odd track (a boot track in FM) cannot stretch it.
     let mut records: BTreeMap<u32, usize> = BTreeMap::new();
@@ -178,7 +181,7 @@ fn lay_out(
     let heads = sectors.iter().map(|s| s.side).max().unwrap_or(0) + 1;
     let total = (cylinders * heads * spt) as usize * sector_size;
     if total > MAX_IMAGE {
-        bail!("IMD: {cylinders}x{heads}x{spt} sectors of {sector_size} bytes is no floppy");
+        bail!("{what}: {cylinders}x{heads}x{spt} sectors of {sector_size} bytes is no floppy");
     }
     let mut image = vec![0u8; total];
     let mut state: BTreeMap<(u32, u32, u32), u8> = BTreeMap::new();

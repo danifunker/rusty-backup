@@ -3288,7 +3288,16 @@ mod tests {
     #[test]
     fn unpatchable_label_disks_restore_only_as_they_were() {
         const MIB: u64 = 1024 * 1024;
-        for table in ["Apollo", "BSD", "HP-UX LVM", "AIX LVM"] {
+        let unpatchable = [
+            "Apollo",
+            "BSD",
+            "HP-UX LVM",
+            "AIX LVM",
+            "Xbox",
+            "OnTrack Disk Manager",
+            "EZ-Drive",
+        ];
+        for table in unpatchable {
             let mut metadata = apm_metadata(vec![apm_part(0, 8, 8 * MIB, 4 * MIB)], 16 * MIB);
             metadata.partition_table_type = table.to_string();
             let original = [RestorePartitionSize {

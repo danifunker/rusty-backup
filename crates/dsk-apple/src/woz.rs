@@ -481,42 +481,47 @@ const PHYS_TO_PRODOS: [usize; 16] = [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 
 /// Decode a complete 5.25" WOZ image into ProDOS-order sector data.
 /// Returns 35 tracks × 16 sectors × 256 bytes = 143,360 bytes.
 fn decode_525_woz(woz: &WozFile) -> Result<Vec<u8>> {
-    let mut output = vec![0u8; 143_360];
-    let mut problems: Vec<String> = Vec::new();
+    // TMAP: whole tracks are at quarter-track indices 0, 4, 8, ...
+    let tracks = (0..35).map(|t| get_track_bits(woz, woz.tmap[t * 4]));
+    Ok(sectors_from_525_tracks("WOZ 5.25\"", 35, tracks).0)
+}
 
-    for track_num in 0u8..35 {
-        // TMAP: whole tracks are at quarter-track indices 0, 4, 8, ...
-        let tmap_idx = woz.tmap[track_num as usize * 4];
-        let (sectors, bad) = if let Some((track_data, bit_count)) = get_track_bits(woz, tmap_idx) {
-            decode_525_track_checked(track_data, bit_count)
-        } else {
-            // An unrecorded track reads as zeros, as an emulator would see it.
+/// Decode `count` tracks of bits into ProDOS-order sectors. Also returns how many sectors decoded.
+/// An unrecorded track reads as zeros, as an emulator would see it.
+pub(crate) fn sectors_from_525_tracks<'a>(
+    what: &str,
+    count: usize,
+    tracks: impl Iterator<Item = Option<(&'a [u8], u32)>>,
+) -> (Vec<u8>, usize) {
+    let mut output = vec![0u8; count * 16 * 256];
+    let mut problems: Vec<String> = Vec::new();
+    let mut decoded = 0;
+    for (track_num, track) in tracks.enumerate().take(count) {
+        let Some((track_data, bit_count)) = track else {
             continue;
         };
+        let (sectors, bad) = decode_525_track_checked(track_data, bit_count);
         for s in bad {
             problems.push(format!("T{track_num} S{s} (bad checksum)"));
         }
-
-        // Arrange sectors in ProDOS order
-        for phys_sector in 0..16u8 {
-            if let Some(ref data) = sectors[phys_sector as usize] {
-                let prodos_pos = PHYS_TO_PRODOS[phys_sector as usize];
-                let out_offset = (track_num as usize * 16 + prodos_pos) * 256;
-                output[out_offset..out_offset + 256].copy_from_slice(data);
+        for (phys, sector) in sectors.iter().enumerate() {
+            if let Some(data) = sector {
+                let at = (track_num * 16 + PHYS_TO_PRODOS[phys]) * 256;
+                output[at..at + 256].copy_from_slice(data);
+                decoded += 1;
             } else {
-                problems.push(format!("T{track_num} S{phys_sector} (missing, zeroed)"));
+                problems.push(format!("T{track_num} S{phys} (missing, zeroed)"));
             }
         }
     }
-
     if !problems.is_empty() {
         log::warn!(
-            "WOZ 5.25\": {} damaged sector(s): {}",
+            "{what}: {} damaged sector(s): {}",
             problems.len(),
             summarize(&problems)
         );
     }
-    Ok(output)
+    (output, decoded)
 }
 
 /// The first 20 items of a problem list, then a count of the rest.
@@ -950,8 +955,21 @@ pub fn is_woz(data: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A track's bytes as the drive's data latch shows them.
+    pub(crate) fn nibbles(track: &[u8], bit_count: u32) -> impl Iterator<Item = u8> + '_ {
+        let mut stream = BitStream::new(track, bit_count);
+        let mut left = u64::from(bit_count);
+        std::iter::from_fn(move || {
+            let from = stream.pos;
+            let nibble = stream.next_nibble()?;
+            let used = (stream.pos + bit_count - from) % bit_count;
+            left = left.checked_sub(used.into())?;
+            Some(nibble)
+        })
+    }
 
     #[test]
     fn test_decode_62_table() {
