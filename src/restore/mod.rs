@@ -1538,6 +1538,19 @@ fn run_single_file_chd_restore_as_is(
     }
     target.flush().context("failed to flush target")?;
 
+    if metadata.partition_table_type == "MBR" && metadata.partitions.iter().any(|p| p.is_logical) {
+        let inner = target
+            .inner_mut()
+            .context("failed to access target file for the EBRs")?;
+        if restore_missing_ebrs(inner, metadata)? {
+            log(
+                &progress,
+                LogLevel::Info,
+                "Rebuilt the links to the logical partitions, which this backup lacks",
+            );
+        }
+    }
+
     // A packed FAT/NTFS/exFAT body sits shrunk inside its full extent in the
     // CHD; grow it back to the extent, as the per-partition restore does.
     let compacted: Vec<&crate::backup::metadata::PartitionMetadata> = metadata
@@ -2295,6 +2308,31 @@ fn clonezilla_first_ebr_gap(cz_image: &ClonezillaImage) -> u64 {
         (Some(e), Some(f)) if f > e.start_lba => f - e.start_lba,
         _ => 1,
     }
+}
+
+/// CHD backups made before BKP-002 was fixed hold the logical partitions but not their EBRs; write
+/// them back from the metadata. Does nothing when the chain is there.
+fn restore_missing_ebrs(
+    target: &mut (impl Read + Write + Seek),
+    metadata: &BackupMetadata,
+) -> Result<bool> {
+    let mut mbr = [0u8; 512];
+    target.seek(SeekFrom::Start(0))?;
+    target.read_exact(&mut mbr).context("re-read the MBR")?;
+    let Some(chain) = build_restore_ebr_chain(metadata, &[], Some(&mbr))? else {
+        return Ok(false);
+    };
+    let found = part_tables::mbr::ebr_chain_sectors(target, chain.extended_start_lba)
+        .context("look for the EBRs")?;
+    if !found.is_empty() {
+        return Ok(false);
+    }
+    for (offset, sector) in &chain.ebr_sectors {
+        target.seek(SeekFrom::Start(*offset))?;
+        target.write_all(sector).context("write an EBR")?;
+    }
+    target.flush()?;
+    Ok(true)
 }
 
 /// Where the extended container and its EBRs go after a Clonezilla restore layout.

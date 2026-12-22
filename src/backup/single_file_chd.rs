@@ -1030,6 +1030,8 @@ pub struct AssembleFromStagingInputs<'a> {
     pub is_dvd: bool,
     pub alignment_sectors: u64,
     pub checksum_type: super::ChecksumType,
+    /// Sectors between partitions that chain the logical ones, as (LBA, bytes) in disk order.
+    pub link_sectors: &'a [(u32, [u8; 512])],
     /// APM only: bytes `[0, first_partition_offset)` from the source disk,
     /// covering the DDR + partition map + any Apple_Driver* partition
     /// bodies. The assembly path overlays patched DDR + entries on top
@@ -1125,7 +1127,10 @@ pub fn assemble_from_staging(
     let mut hash_handles: Vec<(usize, Arc<Mutex<Option<super::verify::RunningHasher>>>)> =
         Vec::with_capacity(inputs.plans.len());
 
+    let mut links = inputs.link_sectors;
+    let mut covered = 0u64;
     for (offset, length, reader) in head_segments {
+        covered = offset + length;
         builder
             .add_segment(offset, length, reader)
             .map_err(|e| anyhow!("disk-image stream rejected head segment at {offset}: {e}"))?;
@@ -1184,6 +1189,8 @@ pub fn assemble_from_staging(
         let hashed: super::verify::ChecksumReader<std::io::Take<Box<dyn Read + Send>>> =
             super::verify::ChecksumReader::new(decoder.take(part_length), hasher.clone());
         let reader: Box<dyn Read + Send> = Box::new(hashed);
+        add_link_segments(&mut builder, &mut links, covered, part_offset, log_cb)?;
+        covered = part_offset + part_length;
         builder
             .add_segment(part_offset, part_length, reader)
             .map_err(|e| {
@@ -1201,6 +1208,7 @@ pub fn assemble_from_staging(
         hash_handles.push((plan.index, hasher));
     }
 
+    add_link_segments(&mut builder, &mut links, covered, target_size, log_cb)?;
     if let Some((offset, length, reader)) = backup_tail {
         builder
             .add_segment(offset, length, reader)
@@ -1373,6 +1381,54 @@ fn read_mbr_gap_region(
     crate::backup::mbr_gap::read_gap(&mut clone, sectors)
 }
 
+/// The EBRs an MBR disk's logical partitions hang from: they sit between partitions, so neither
+/// the head nor a partition body carries them (BKP-002).
+fn read_link_sectors(source: &File, table: &PartitionTable) -> Result<Vec<(u32, [u8; 512])>> {
+    let PartitionTable::Mbr(mbr) = table else {
+        return Ok(Vec::new());
+    };
+    let extended = mbr
+        .entries
+        .iter()
+        .find(|e| e.is_extended() && !e.is_empty());
+    let Some(extended) = extended else {
+        return Ok(Vec::new());
+    };
+    let mut clone = source.try_clone().context("clone source for the EBRs")?;
+    let mut sectors = part_tables::mbr::ebr_chain_sectors(&mut clone, extended.start_lba)
+        .context("reading the logical partitions' EBRs")?;
+    sectors.sort_by_key(|(lba, _)| *lba);
+    Ok(sectors)
+}
+
+/// Add the link sectors that lie wholly inside `[from, to)` and drop those before `to` from `links`.
+fn add_link_segments(
+    builder: &mut DiskImageStreamBuilder,
+    links: &mut &[(u32, [u8; 512])],
+    from: u64,
+    to: u64,
+    log_cb: &mut dyn FnMut(&str),
+) -> Result<()> {
+    while let Some(((lba, sector), rest)) = links.split_first() {
+        let at = u64::from(*lba) * 512;
+        if at >= to {
+            break;
+        }
+        *links = rest;
+        // Only a damaged chain points inside a partition; its body wins.
+        if at < from || at + 512 > to {
+            log_cb(&format!(
+                "Warning: the logical-partition link at LBA {lba} overlaps other data; not copied"
+            ));
+            continue;
+        }
+        builder
+            .add_segment(at, 512, Box::new(std::io::Cursor::new(sector.to_vec())))
+            .map_err(|e| anyhow!("disk-image stream rejected the EBR at LBA {lba}: {e}"))?;
+    }
+    Ok(())
+}
+
 /// `Read` adapter that produces exactly `target_len` bytes from `inner`,
 /// truncating an over-long source or zero-padding a short one. Used by
 /// the staging path to make each per-partition zstd file decompress to
@@ -1498,6 +1554,8 @@ pub fn run_via_staging(
         None
     };
 
+    let link_sectors = read_link_sectors(inputs.source_file, inputs.partition_table)?;
+
     // A verbatim head that has to describe a resize is rewritten now, before
     // staging, so the bodies are staged to the layout the label will carry.
     let mut head_is_patched = false;
@@ -1568,6 +1626,7 @@ pub fn run_via_staging(
         is_dvd: inputs.is_dvd,
         alignment_sectors: inputs.alignment_sectors,
         checksum_type: inputs.checksum_type,
+        link_sectors: &link_sectors,
         source_head_region: head_region_slice,
         head_is_patched,
     };
@@ -3507,6 +3566,7 @@ mod tests {
             chd_options: None,
             is_dvd: false,
             alignment_sectors: 0,
+            link_sectors: &[],
             source_head_region: &[],
             head_is_patched: false,
             checksum_type: crate::backup::ChecksumType::Sha256,

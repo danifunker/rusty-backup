@@ -6,6 +6,8 @@
 //! `cargo test --test integration <module>::`. `ui_scenarios` and `doc_parity` stay their own
 //! targets (CI's Rust 1.73 job and `scripts/preflight.sh` run them by name).
 
+#[cfg(feature = "chd")]
+mod chd_logical_partitions;
 mod cli_flat;
 mod cli_help_snapshot;
 mod cli_optical_du;

@@ -199,74 +199,53 @@ pub fn parse_ebr_chain(
     extended_start_lba: u32,
 ) -> Result<Vec<MbrPartitionEntry>, PartitionError> {
     let mut logical_partitions = Vec::new();
-    let mut visited = HashSet::new();
-    let mut current_ebr_lba = extended_start_lba;
-
-    loop {
-        if logical_partitions.len() >= MAX_LOGICAL_PARTITIONS {
-            break;
-        }
-
-        // Prevent infinite loops
-        if !visited.insert(current_ebr_lba) {
-            break;
-        }
-
-        // Seek to the EBR
-        let offset = current_ebr_lba as u64 * 512;
-        reader
-            .seek(SeekFrom::Start(offset))
-            .map_err(PartitionError::Io)?;
-
-        let mut ebr_data = [0u8; 512];
-        if reader.read_exact(&mut ebr_data).is_err() {
-            // Can't read this EBR, end of chain
-            break;
-        }
-
-        // Check boot signature (some disks omit it on the last EBR)
-        let mut sig_cursor = Cursor::new(&ebr_data[510..512]);
-        let signature = sig_cursor.read_u16::<LittleEndian>().unwrap();
-        if signature != MBR_SIGNATURE {
-            break;
-        }
-
-        // Parse entry 0: the logical partition descriptor
-        let entry0_data: [u8; PARTITION_ENTRY_SIZE] = ebr_data
-            [PARTITION_TABLE_OFFSET..PARTITION_TABLE_OFFSET + PARTITION_ENTRY_SIZE]
-            .try_into()
-            .unwrap();
-        let entry0 = MbrPartitionEntry::parse(&entry0_data);
-
-        // Parse entry 1: the next EBR link
-        let entry1_offset = PARTITION_TABLE_OFFSET + PARTITION_ENTRY_SIZE;
-        let entry1_data: [u8; PARTITION_ENTRY_SIZE] = ebr_data
-            [entry1_offset..entry1_offset + PARTITION_ENTRY_SIZE]
-            .try_into()
-            .unwrap();
-        let entry1 = MbrPartitionEntry::parse(&entry1_data);
-
-        // Entry 0's start_lba is relative to current EBR position; one past 2 TiB ends the chain.
-        if !entry0.is_empty() {
-            let mut logical = entry0;
-            let Some(start) = logical.start_lba.checked_add(current_ebr_lba) else {
+    for (ebr_lba, ebr) in ebr_chain_sectors(reader, extended_start_lba)? {
+        // Entry 0's start_lba is relative to its EBR; one past 2 TiB ends the chain.
+        let mut logical = ebr_entry(&ebr, 0);
+        if !logical.is_empty() {
+            let Some(start) = logical.start_lba.checked_add(ebr_lba) else {
                 break;
             };
             logical.start_lba = start;
             logical_partitions.push(logical);
         }
+    }
+    Ok(logical_partitions)
+}
 
-        // Entry 1's start_lba is relative to the extended container start
-        if entry1.is_empty() {
+/// The EBR sectors of an extended partition with their absolute LBAs, in chain order.
+pub fn ebr_chain_sectors(
+    reader: &mut (impl Read + Seek),
+    extended_start_lba: u32,
+) -> Result<Vec<(u32, [u8; 512])>, PartitionError> {
+    let mut sectors = Vec::new();
+    let mut visited = HashSet::new();
+    let mut lba = extended_start_lba;
+    while sectors.len() < MAX_LOGICAL_PARTITIONS && visited.insert(lba) {
+        reader
+            .seek(SeekFrom::Start(u64::from(lba) * 512))
+            .map_err(PartitionError::Io)?;
+        let mut ebr = [0u8; 512];
+        // An unreadable or unsigned sector ends the chain.
+        if reader.read_exact(&mut ebr).is_err() || ebr[510..] != MBR_SIGNATURE.to_le_bytes() {
             break;
         }
-        let Some(next) = extended_start_lba.checked_add(entry1.start_lba) else {
-            break;
-        };
-        current_ebr_lba = next;
+        // Entry 1's start_lba is relative to the extended container.
+        let link = ebr_entry(&ebr, 1);
+        sectors.push((lba, ebr));
+        match extended_start_lba.checked_add(link.start_lba) {
+            Some(next) if !link.is_empty() => lba = next,
+            _ => break,
+        }
     }
+    Ok(sectors)
+}
 
-    Ok(logical_partitions)
+fn ebr_entry(ebr: &[u8; 512], slot: usize) -> MbrPartitionEntry {
+    let mut raw = [0u8; PARTITION_ENTRY_SIZE];
+    let at = PARTITION_TABLE_OFFSET + slot * PARTITION_ENTRY_SIZE;
+    raw.copy_from_slice(&ebr[at..at + PARTITION_ENTRY_SIZE]);
+    MbrPartitionEntry::parse(&raw)
 }
 
 use crate::PartitionSizeOverride;
