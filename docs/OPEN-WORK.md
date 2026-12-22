@@ -346,7 +346,6 @@ and `ßa.txt` added clean.
 [`format_gap_audit.md`](format_gap_audit.md) (2026-12-21) ranks what TotalImage
 and Aaru open and we don't. The P1 items are:
 
-- BPB-less FAT detection and the floppy geometry table.
 - TeleDisk `.td0` and CopyQM.
 - OnTrack DDO / EZ-Drive MBR overlays.
 

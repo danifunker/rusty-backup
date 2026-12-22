@@ -1107,7 +1107,12 @@ wiring → tests → capability/effort. All follow the CONTRIBUTING playbook
 
 ### Group A — FAT-adjacent quick wins
 
-#### A1. BPB-less FAT detection (port from TotalImage)
+#### A1. BPB-less FAT detection (port from TotalImage) - **[RESOLVED 2026-12-21]**
+
+Shipped as `crates/fs-pc/src/fat_nobpb.rs` (fs-pc 0.2.9). It helps DOS 1.x, Z-100, Apricot, Acorn DOS
+and Victor disks. Atari ST disks always carry a BPB (TOS needs one), so this item does not affect them.
+It adds MSX 1DD. The original plan follows.
+
 - **Cores helped:** AtariST `.st`, MSX `.dsk`, odd PC floppies (already
   supported FS, hardening only).
 - **Placement:** extend `src/fs/fat.rs::open` with a fallback chain mirroring

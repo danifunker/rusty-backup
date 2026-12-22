@@ -3,6 +3,24 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.9
+
+### Added
+- FAT floppies with no usable BPB open for read and edit (new `fat_nobpb` module). This covers
+  DOS 1.x disks, Zenith Z-100 (BPB at 0x04), Apricot (BPB at 0x50), Acorn DOS 800K and
+  Victor 9000. The geometry is inferred from the image size and the FAT heads, then held in
+  memory; the disk's own boot sector is never rewritten. `FatFilesystem::inferred_geometry`
+  names the format that matched. The geometry table and detection order follow TotalImage
+  (MIT).
+
+### Changed
+- On such disks, `last_data_byte` and `defragmented_minimum_size` report the whole volume:
+  a trimmed restore can't be grown back without a BPB. `resize_fat_in_place`,
+  `set_fat_clean_flags`, `validate_fat_integrity`, `patch_bpb_hidden_sectors` and
+  `CompactFatReader` refuse a boot sector whose BPB can't lay out a volume (sector size not
+  a power of two from 128 to 8192, or regions that don't fit). They no longer write BPB
+  fields into DOS 1.x boot code.
+
 ## 0.2.8
 
 ### Added

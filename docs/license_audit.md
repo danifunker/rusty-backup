@@ -54,6 +54,7 @@ This is engineering evidence (what matches what), **not legal advice**. Anything
 | `fs/ufs*.rs` | FreeBSD `fs.h`, NetBSD makefs (fixture generator) | BSD | FACTS (add a BSD notice if any header text was copied) | none |
 | `fs/jfs.rs` ("Tier-A reference port"), `reiserfs.rs`, `ufs.rs` | **partimage 0.6.9** `fs_*.cpp` | GPL-2.0 | **FACTS** (compared 2026-10-30: no shared function structure, names, tables or struct definitions; partimage only walks used-block bitmaps, through different routes; the only overlap is format-mandated bitmap location formulas) | **Done:** comments now say "cross-checked against" instead of "reference port" / "mirror" |
 | `fs/ntfs*.rs` code | clean-room (documented) | n/a | FACTS | none |
+| `fs-pc/src/fat_nobpb.rs` | TotalImage `FatFactory.cs` + `FloppyGeometry.cs`, ported | **MIT** (TotalImage Team) | NOTICE | Shipped in `crates/fs-pc/THIRD_PARTY_NOTICES.md` |
 | `fs/ntfs_tables.rs` blobs | `$AttrDef` / `$UpCase` (Microsoft standard data); **`secure_sds.bin`, `root_secdesc.bin` reproduced from `mkntfs` output** | the mkntfs output's status is unclear | UNCLEAR | Regenerate `$Secure` / secdesc from a Windows-formatted volume or synthesise them from the published SD format |
 
 ### Partition tables and containers

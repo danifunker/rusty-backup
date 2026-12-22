@@ -731,5 +731,10 @@ pub(super) fn detect_superfloppy(
         return Some("Oric Jasmin".to_string());
     }
 
+    // A FAT floppy with no BPB (DOS 1.x, Victor 9000, Acorn DOS); last, as it has no magic of its own.
+    if fs_pc::fat_nobpb::infer_bpb(reader, 0).is_some() {
+        return Some("FAT".to_string());
+    }
+
     None
 }

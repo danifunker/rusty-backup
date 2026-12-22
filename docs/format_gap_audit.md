@@ -31,7 +31,6 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | # | Gap | Source | Effort | Why |
 |---|---|---|---|---|
 | P0 | Picker extensions `.vfd .flp .360 .720 .12 .144 .288` | TotalImage | XS | Plain sector images that already open by content |
-| P1 | BPB-less FAT detection + floppy geometry table (DMF, 1722K, 8", Victor 9000, Tandy 2000, Apricot, Z-100) | TotalImage | S-M | DOS 1.x 160/180/320K and some ST / MSX disks fail to open today |
 | P1 | **TeleDisk `.td0`** (incl. LZH "advanced compression") and **CopyQM `.cqm`** | Aaru | S-M | The two commonest DOS-era floppy archive formats; much of the online PC floppy archive is in them |
 | P1 | **OnTrack Disk Manager / EZ-Drive / other MBR overlays** (`MBR.DiskManager`, `MBR.BootManager`, `MBR.Aap`) | Aaru | S-M | Win 9x-era IDE drives over 528 MB. Today `mbr_gap.bin` keeps the overlay's bytes but we don't parse the shifted table, so the partitions behind it are invisible |
 | P2 | Apple II **`.nib`** | Aaru | S | Common on Apple II archives, MiSTer Apple II core. Denibblise via the existing WOZ GCR path |
@@ -55,6 +54,15 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P4 | Redumper, SVOD, Wii U `.wux` | Aaru | M | Console preservation, outside our scope so far |
 | P5 | Windows CE IMGFS + `MSFLSH50` flash table | TotalImage | L | PocketPC ROMs; candidate for OPEN-WORK §9 |
 | P5 | Modern / out of scope: F2FS, NILFS2, ZFS, ReFS, Reiser4, HAMMER, cramfs, Fossil, VMFS, AtheOS, HPOFS, AaruFormat `.aaruf` | Aaru | - | Not vintage media. cramfs is the one cheap exception if embedded-Linux dumps come up |
+
+## Shipped from this list
+
+- **BPB-less FAT** (P1) was shipped on 2026-12-21 as `crates/fs-pc/src/fat_nobpb.rs` (fs-pc 0.2.9).
+  - It opens DOS 1.x, Z-100, Apricot, Acorn DOS 800K, Victor 9000 and MSX 1DD disks for read and
+    edit.
+  - It drops TotalImage's 500K 8" row: that row's FAT can't hold the row's own cluster count.
+  - The geometry table does **not** feed `new volume fat` presets yet. DMF and 1722K creation
+    remain open.
 
 ## Already covered (no action)
 
@@ -80,11 +88,6 @@ OS associations.
 
 ## TotalImage-specific notes
 
-- **BPB-less FAT.** Port `FatFactory.cs` (MIT). It infers the geometry from
-  image size, media byte and a validated pair of FATs (4 rounds), and tries
-  the BPB at 0x04 (Z-100) and 0x50 (Apricot). It special-cases Acorn DOS 800K
-  and Victor 9000. `FloppyGeometry.cs` gives the table, which also feeds the
-  `new volume fat` presets. The work belongs in `crates/fs-pc`, with one test
-  per geometry. This was item A1 in `mister_filesystem_implementation_plan.md`.
+- **BPB-less FAT.** Shipped (see above).
 - **Anex86 `.fdi`.** It shares the extension with the Spectrum UKV `.fdi`.
   Detect it from the header, never from the extension.

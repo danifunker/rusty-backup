@@ -896,6 +896,11 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
         }
     }
 
+    // Last resort: a FAT floppy with no BPB (DOS 1.x, Victor 9000, Acorn DOS), gated on exact size + FAT heads.
+    if fs_pc::fat_nobpb::infer_bpb(reader, partition_offset).is_some() {
+        return "fat";
+    }
+
     "unknown"
 }
 
