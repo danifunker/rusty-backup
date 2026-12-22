@@ -68,6 +68,9 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   It is read-only and handles both byte orders, page sizes from 4 to 64 KiB, holes and a boot
   pad. It was checked against util-linux `mkfs.cramfs` images.
 
+- **romfs** was shipped on 2026-12-21 (`fs-unix` 0.3.7). It is in neither tool's list. It is a
+  Linux boot-ROM filesystem, checked against `genromfs`.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,

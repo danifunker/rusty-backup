@@ -182,6 +182,7 @@ crates/fs-unix/src/minix*	case:minix
 crates/fs-unix/src/ofs*	case:ofs
 crates/fs-unix/src/reiserfs*	case:reiser
 crates/fs-unix/src/vxfs*	case:vxfs
+crates/fs-unix/src/romfs*	case:romfs
 crates/fs-unix/src/unix_common*	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs,xfs emu:ufs
 crates/fs-unix/Cargo.toml	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs
 crates/fs-unix/src/lib.rs	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs

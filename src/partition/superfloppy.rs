@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // Linux romfs: "-rom1fs-" at byte 0 (boot ROMs, tiny initrds).
+    if fs_unix::romfs::looks_like_romfs(reader, 0) {
+        return Some("romfs".to_string());
+    }
 
     // Xerox Alto disk packs are label-bearing disks held in one of two
     // whole-file containers, neither of which is a flat sector image: a PARC
