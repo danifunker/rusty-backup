@@ -1729,6 +1729,37 @@ fn new_hd_with_a_vhd_name_carries_a_fixed_vhd_footer() {
     assert!(out.contains("2048"), "{out}");
 }
 
+/// An SGI disc has no ISO 9660, and used to become a VHD whatever the format asked for.
+#[cfg(all(feature = "chd", feature = "optical"))]
+#[test]
+fn convert_makes_a_cd_chd_from_an_sgi_disc_and_refuses_a_hard_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    let (iso, out) = (at("irix.iso"), at("out"));
+    run(&["optical", "new", "sgi-efs", "--size", "8M", &iso]);
+    run(&["convert", &iso, &out, "--format", "chd-cd"]);
+    assert!(dir.path().join("out/irix.chd").exists());
+    let back = at("back");
+    run(&["convert", &at("out/irix.chd"), &back, "--format", "iso"]);
+    let (a, b) = (std::fs::read(&iso), std::fs::read(at("back/irix.iso")));
+    assert!(a.unwrap() == b.unwrap(), "the disc changed");
+
+    let hd = at("disk.img");
+    run(&[
+        "new",
+        "hd",
+        "mbr",
+        &hd,
+        "--size",
+        "16M",
+        "--partition",
+        "rest",
+    ]);
+    let said = run_expect_fail(&["convert", &hd, &at("no"), "--format", "chd-cd"]);
+    let said = String::from_utf8_lossy(&said.stderr).to_string();
+    assert!(said.contains("looks like a hard disk"), "{said}");
+}
+
 #[test]
 fn convert_ntfs_writes_a_copy_and_leaves_the_image() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -2236,12 +2236,9 @@ fn replay_edits(
                 recursive,
             } => {
                 let parent_entry = resolve_path(fs.as_filesystem_mut(), parent)?;
-                let found = disk_core::filesystem::lookup_child(
-                    fs.as_filesystem_mut(),
-                    &parent_entry,
-                    name,
-                )
-                .map_err(|e| anyhow!("list_directory: {e}"))?;
+                let found = fs
+                    .child_by_name(&parent_entry, name)
+                    .map_err(|e| anyhow!("list_directory: {e}"))?;
                 // Already gone: the outcome asked for, and what lets a stopped batch be retried.
                 let Some(entry) = found else {
                     continue;

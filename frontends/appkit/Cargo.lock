@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "disk-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "fs-xfs"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "byteorder",
  "crc32c",

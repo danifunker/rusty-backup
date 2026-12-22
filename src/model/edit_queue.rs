@@ -235,6 +235,12 @@ fn fresh(
     let Ok(dir) = resolve_dir_by_path(efs, parent) else {
         return Ok(entry.clone());
     };
+    // Listing the folder for each edit is quadratic, so ask for the one name first.
+    if let Ok(Some(k)) = efs.child_by_name(&dir, name) {
+        if k.name == name && k.location == entry.location {
+            return Ok(k);
+        }
+    }
     // The staged node first: CP/M user areas and CBM directories hold one name twice.
     let kids = efs.list_directory(&dir).unwrap_or_default();
     let same_node = kids

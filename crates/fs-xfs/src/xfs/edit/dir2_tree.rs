@@ -602,6 +602,18 @@ impl<'a, S: Dir2Store> Dir2Op<'a, S> {
         Ok(self.find(name)?.is_some())
     }
 
+    /// The inode `name` points at, if it is in the directory.
+    pub fn lookup(&mut self, name: &[u8]) -> Result<Option<u64>, FilesystemError> {
+        let geo = self.geo;
+        let Some((leaf, slot)) = self.find(name)?.and_then(|c| c.last().copied()) else {
+            return Ok(None);
+        };
+        let (_, addr) = da_ents(&geo, &self.get_tree(leaf)?)[slot];
+        let (db, off) = geo.split_dataptr(addr);
+        let data = self.get_data(geo.data_dablk(db))?;
+        Ok(Some(data_get_entry(&geo, &data, off)?.0))
+    }
+
     /// Stage adding `name -> ino` (with `ft` when the volume stores ftype).
     pub fn insert(&mut self, name: &[u8], ino: u64, ft: u8) -> Result<Outcome, FilesystemError> {
         if name.is_empty() || name.len() > 255 {

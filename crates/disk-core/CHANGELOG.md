@@ -3,6 +3,12 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.7
+
+### Added
+- `EditableFilesystem::child_by_name`: look one name up without listing the folder. The default
+  still lists it; a driver with a directory index can override it.
+
 ## 0.3.6
 
 ### Fixed

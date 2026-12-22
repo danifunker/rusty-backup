@@ -107,6 +107,12 @@ pub fn classify(path: &Path) -> std::io::Result<Classified> {
         found.detail = detail.to_string();
         return Ok(found);
     }
+    if let Some(detail) = other_disc(path, gz, file_size) {
+        found.kind = ImageKind::Disc;
+        found.disc = Some(DiscSource::Iso);
+        found.detail = detail.to_string();
+        return Ok(found);
+    }
     let (size, container) = if gz {
         (gzip_size(path, file_size).unwrap_or(file_size), "gzip")
     } else {
@@ -148,6 +154,23 @@ fn disc_of(path: &Path, head: &[u8]) -> Option<(DiscSource, &'static str)> {
         return Some((DiscSource::Iso, "High Sierra"));
     }
     None
+}
+
+/// A disc with no ISO filesystem (SGI EFS, Mac HFS, Sun UFS): the name says disc, the length is
+/// whole CD sectors, and nothing in it is a PC or Amiga hard disk.
+fn other_disc(path: &Path, gz: bool, len: u64) -> Option<&'static str> {
+    use crate::partition::PartitionTable as T;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let named = matches!(ext.as_str(), "iso" | "toast");
+    if !named || gz || len <= FLOPPY_MAX || len % 2048 != 0 || !container_name(path).is_empty() {
+        return None;
+    }
+    let (mut r, _) = super::open_disk(path).ok()?;
+    let hard_disk = matches!(
+        T::detect(&mut r),
+        Ok(T::Mbr(_) | T::Overlay(_) | T::Pc98(_) | T::Gpt { .. } | T::Rdb(_))
+    );
+    (!hard_disk).then_some("data disc, not ISO 9660")
 }
 
 fn is_cue_sheet(path: &Path, head: &[u8]) -> bool {

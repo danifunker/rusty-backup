@@ -408,6 +408,16 @@ pub trait EditableFilesystem: Filesystem {
     /// Mutable form of [`as_filesystem`](Self::as_filesystem).
     fn as_filesystem_mut(&mut self) -> &mut dyn Filesystem;
 
+    /// `parent`'s child called `name`, matched as [`lookup_child`] matches it. Override it where the
+    /// format has a directory index, since listing a folder once per edit is quadratic.
+    fn child_by_name(
+        &mut self,
+        parent: &FileEntry,
+        name: &str,
+    ) -> Result<Option<FileEntry>, FilesystemError> {
+        lookup_child(self.as_filesystem_mut(), parent, name)
+    }
+
     /// Create a file in the given parent directory.
     ///
     /// `data` is a reader providing the file contents; `data_len` is the total size.
@@ -813,8 +823,6 @@ pub fn find_child<'a>(
     })
 }
 
-/// Walk `components` from the root, rejoining neighbours with `/` when a name
-/// holds a literal slash (legal on HFS); see docs/commander_mode.md "Slashes in names".
 /// List `parent` and return its child called `name`, matched the way `fs` matches names.
 pub fn lookup_child(
     fs: &mut dyn Filesystem,
@@ -826,6 +834,8 @@ pub fn lookup_child(
     Ok(find_child(fold, &children, name).cloned())
 }
 
+/// Walk `components` from the root, rejoining neighbours with `/` when a name
+/// holds a literal slash (legal on HFS); see docs/commander_mode.md "Slashes in names".
 pub fn resolve_components_joined(
     fs: &mut dyn Filesystem,
     components: &[&str],

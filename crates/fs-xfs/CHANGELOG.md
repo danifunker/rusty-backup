@@ -3,6 +3,14 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.5
+
+### Fixed
+- Listing a directory large enough to have hash-index blocks walked the 32 GiB gap in front of
+  them, about 27 ms each time. Deleting files one by one lists the directory each time, so 1000
+  files took 27 seconds.
+- `child_by_name` uses the directory's hash index, so an edit reads one inode, not all of them.
+
 ## 0.2.4
 
 ### Changed

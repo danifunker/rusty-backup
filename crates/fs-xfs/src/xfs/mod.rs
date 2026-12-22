@@ -568,6 +568,18 @@ impl<R: Read + Seek + Send> XfsFilesystem<R> {
         })
     }
 
+    /// The names and inode numbers in directory `entry`, without reading the inodes.
+    fn raw_children(&mut self, entry: &FileEntry) -> Result<Vec<dir2::Dir2Entry>, FilesystemError> {
+        let (core, inode_buf) = self.read_inode_buf(entry.location)?;
+        if !core.is_dir() {
+            return Err(FilesystemError::NotADirectory(entry.path.clone()));
+        }
+        match self.dir_format {
+            DirFormat::Dir2 => self.list_dir2(&core, &inode_buf),
+            DirFormat::Dir1 => self.list_dir1(&core, &inode_buf),
+        }
+    }
+
     /// Dispatch dir2 directory listing. Routing:
     ///   - `Local`: shortform parser.
     ///   - `Extents` with `core.size <= dirblksize`: one directory block
@@ -628,17 +640,14 @@ impl<R: Read + Seek + Send> XfsFilesystem<R> {
         // Build a sorted lookup from file fsblock → disk fsblock so we can
         // assemble directory blocks even when their fsblocks come from
         // different extents.
-        let mut max_data_fb: u64 = 0;
-        for e in extents {
-            let end = e.startoff.saturating_add(e.blockcount);
-            if end > max_data_fb {
-                max_data_fb = end;
-            }
-        }
-        // Leaf/free address spaces start at XFS_DIR2_SPACE_SIZE (32 GiB, 1 << 35)
-        // / blocksize; cap the walk there so a leaf-space extent isn't read as data.
+        // Leaf and free blocks sit 32 GiB (1 << 35) in; counting them would walk the empty gap.
         let leaf_first_fb = (1u64 << 35) / bs;
-        let walk_end_fb = max_data_fb.min(leaf_first_fb);
+        let walk_end_fb = extents
+            .iter()
+            .filter(|e| e.startoff < leaf_first_fb)
+            .map(|e| e.startoff.saturating_add(e.blockcount).min(leaf_first_fb))
+            .max()
+            .unwrap_or(0);
 
         let has_ftype = self.sb.has_ftype();
         let mut block_buf = vec![0u8; dirblksize as usize];
@@ -922,14 +931,7 @@ impl<R: Read + Seek + Send> Filesystem for XfsFilesystem<R> {
         if !entry.is_directory() {
             return Err(FilesystemError::NotADirectory(entry.path.clone()));
         }
-        let (core, inode_buf) = self.read_inode_buf(entry.location)?;
-        if !core.is_dir() {
-            return Err(FilesystemError::NotADirectory(entry.path.clone()));
-        }
-        let raw_entries: Vec<dir2::Dir2Entry> = match self.dir_format {
-            DirFormat::Dir2 => self.list_dir2(&core, &inode_buf)?,
-            DirFormat::Dir1 => self.list_dir1(&core, &inode_buf)?,
-        };
+        let raw_entries = self.raw_children(entry)?;
         let parent_path = entry.path.clone();
         let mut out = Vec::with_capacity(raw_entries.len());
         for de in raw_entries {
@@ -2022,6 +2024,46 @@ mod tests {
             "expected clean after re-compaction, got: {:?}",
             res.errors.iter().map(|e| &e.code).collect::<Vec<_>>()
         );
+    }
+
+    /// Short, leaf and node form all find a name as a listing does; a deleted name is gone.
+    #[test]
+    fn child_by_name_agrees_with_the_listing() {
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem};
+        let mut fs = XfsFilesystem::open(Cursor::new(load_fixture().to_vec()), 0).expect("open");
+        let root = fs.root().expect("root");
+        let mut made = 0u32;
+        for total in [0u32, 60, 1200] {
+            while made < total {
+                let opts = CreateFileOptions::default();
+                fs.create_file(
+                    &root,
+                    &format!("f{made:04}"),
+                    &mut Cursor::new([]),
+                    0,
+                    &opts,
+                )
+                .expect("create");
+                made += 1;
+            }
+            for e in fs.list_directory(&root).expect("list") {
+                let found = fs
+                    .child_by_name(&root, &e.name)
+                    .expect("lookup")
+                    .expect("found");
+                assert_eq!((found.location, found.path), (e.location, e.path));
+            }
+            assert!(fs.child_by_name(&root, "absent").expect("lookup").is_none());
+        }
+        for i in 0..1200u32 {
+            let name = format!("f{i:04}");
+            let e = fs
+                .child_by_name(&root, &name)
+                .expect("lookup")
+                .expect("found");
+            fs.delete_entry(&root, &e).expect("delete");
+            assert!(fs.child_by_name(&root, &name).expect("lookup").is_none());
+        }
     }
 
     #[test]
