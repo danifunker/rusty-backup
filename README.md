@@ -781,6 +781,7 @@ inspect-tab Edit Mode.
 | NILFS2 | Yes | — | — | — | The log-structured Linux filesystem, at its newest checkpoint. |
 | GFS2 | Yes | — | — | — | Red Hat's cluster filesystem. The journals are not replayed. |
 | OCFS2 | Yes | — | — | — | Oracle's shared-disk cluster filesystem. The journal isn't replayed. The older OCFS is a different format. |
+| ZFS | Yes | — | — | — | Solaris, illumos, FreeBSD and OpenZFS pools on one disk, or one side of a mirror. Child datasets appear as folders and volumes as files. Snapshots, encrypted datasets and RAID-Z or multi-disk pools are not read. |
 | OMFS | Yes | — | — | — | The Rio Karma music player and ReplayTV recorders. Checked against the Linux driver, not a real unit's disk; byte-swapped ReplayTV disks are not recognised. |
 | extfs / Xia | Yes | — | — | — | The two Linux filesystems between Minix and ext2: the original extfs (1992) and Q. Frank Xia's xiafs (1993), also in a Minix (0x81) partition. |
 | romfs | Yes | — | — | — | Linux romfs (`-rom1fs-`), the tiny uncompressed read-only filesystem of boot ROMs and small initrds (`genromfs`). Hard links resolve; `.` and `..` entries are hidden. |

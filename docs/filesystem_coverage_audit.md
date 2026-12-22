@@ -74,6 +74,7 @@ filesystem-*aware* value-adds (browse, edit, shrink, fsck) on top of that.
 | ReiserFS (v3.5 / v3.6) | Auto | Yes | **No** (read-only) | No | compaction | No | Linux, late-1990s → mid-2000s |
 | UnixWare BFS | Auto | Yes | No (read-only) | No | No | No | UnixWare, SCO OpenServer 5 `/stand` |
 | OCFS2 | Auto | Yes | No (read-only) | No | No | No | Oracle cluster storage |
+| ZFS | Auto | Yes | No (read-only) | No | No | No | One disk or one side of a mirror; no snapshots |
 | OMFS | Auto | Yes | No (read-only) | No | No | No | Rio Karma, ReplayTV |
 | Minix (V1 / V2 / V3) | Auto | Yes | Yes | Yes | — | check+repair | Minix, early Linux (pre-ext); full quartet, fsck.minix-validated |
 | UFS / FFS (UFS1 / UFS2) | Auto | Yes | Yes | No | compaction | check+repair | 4.2/4.4BSD, FreeBSD, SunOS / Solaris, NeXTSTEP |
@@ -315,7 +316,6 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 | ~~**TI-99 FS (VIB / FDIR)**~~ (done) | TI-99/4A | MiSTer **TI-99_4A** core | full quartet shipped — see §1 |
 | **Atari DOS 3** | Atari 8-bit | SpartaDOS and MyDOS shipped; DOS 3 is another format | — |
 | **APFS** (read) | Modern macOS | Rising relevance for later Mac SSD images | Apple spec public |
-| **ZFS** (read) | Solaris, FreeBSD, Linux | Workstation & NAS preservation | OpenZFS |
 
 ### Medium value (niche machine or workstation)
 
@@ -329,7 +329,7 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 - **Sharp MZ FD**, **Coleco EOS**,
   **Atom DOS** — each a MiSTer core in the floppy long-tail
 - **AIX JFS1** — the pre-JFS2 format; currently detected then rejected
-- **Veritas VxFS**, **Tru64 AdvFS**, **Solaris QFS/ZFS** — commercial-Unix
+- **Veritas VxFS**, **Tru64 AdvFS**, **Solaris QFS** — commercial-Unix
   workstation filesystems (we cover SGI EFS/XFS; the rest are gaps)
 - **OpenVMS ODS-2 on a raw disk** — we read ODS-2 on *optical* only
 - **Apple SOS** (Apple III), **Apple DOS 3.2** (13-sector), **Apple Pascal**
@@ -355,7 +355,7 @@ Not disk images of vintage machines — no plan to support:
   `crates/fs-squashfs/src/squashfs.rs` — v4.0, every compressor, browse + read.
   Write is not in-place under any implementation — see the scoping note below.
 - **Network / distributed / clustered** — NFS, SMB/CIFS, AFS, Ceph, Lustre,
-  GlusterFS, OCFS2, ZFS-as-pool
+  GlusterFS, ZFS pools over several disks
 - **Pseudo / virtual** — procfs, sysfs, tmpfs, overlayfs, FUSE shims
 - **Mainframe** — z/OS VTOC/VSAM, VM/CMS, and other non-sector-image stores
 - **Windows Server modern** — ReFS

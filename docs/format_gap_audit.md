@@ -48,7 +48,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P4 | Eastern-bloc / 8-bit: AODOS, MicroDOS (BK-0010), ECMA-67, MiniDisc MDFS, Solar_OS | Aaru | S each | Add on request |
 | P4 | Redumper, SVOD, Wii U `.wux` | Aaru | M | Console preservation, outside our scope so far |
 | P5 | Windows CE IMGFS + `MSFLSH50` flash table | TotalImage | L | PocketPC ROMs; candidate for OPEN-WORK §9 |
-| P5 | Modern / out of scope: ZFS, ReFS, Reiser4, HAMMER, cramfs, Fossil, VMFS, AtheOS, HPOFS, AaruFormat `.aaruf` | Aaru | - | Not vintage media. cramfs is the one cheap exception if embedded-Linux dumps come up |
+| P5 | Modern / out of scope: ReFS, Reiser4, HAMMER, cramfs, Fossil, VMFS, AtheOS, HPOFS, AaruFormat `.aaruf` | Aaru | - | Not vintage media. cramfs is the one cheap exception if embedded-Linux dumps come up |
 
 ## Shipped from this list
 
@@ -136,6 +136,9 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 
 - **OMFS** (not on the original list) was shipped on 2026-12-22 (`fs-unix` 0.3.7), read-only, checked
   against the Linux driver.
+
+- **ZFS** (P5) was shipped on 2026-12-22 (`fs-squashfs` 0.3.1), read-only, checked against pools
+  OpenZFS made: feature-flag and version 28, every compression method, gang blocks, a mirror.
 
 ## Already covered (no action)
 

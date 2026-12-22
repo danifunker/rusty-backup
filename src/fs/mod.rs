@@ -430,6 +430,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "ZFS" => "ZFS",
         "omfs" => "OMFS",
         "ocfs2" => "OCFS2",
         "TRSDOS" => "TRSDOS",
@@ -516,6 +517,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // ZFS: a pool label with a name and a device tree, 16 KiB in.
+    if fs_squashfs::zfs::looks_like_zfs(reader, partition_offset) {
+        return "ZFS";
     }
     // OMFS (Rio Karma, ReplayTV): a superblock at byte 256.
     if fs_unix::omfs::looks_like_omfs(reader, partition_offset) {
@@ -1040,6 +1045,7 @@ pub fn probe_0x83_fs_type<R: Read + Seek>(
         // plain 0x83 partition.
         "squashfs" => Some("SquashFS"),
         "cramfs" => Some("cramfs"),
+        "ZFS" => Some("ZFS"),
         "omfs" => Some("omfs"),
         "ocfs2" => Some("ocfs2"),
         "f2fs" => Some("f2fs"),
@@ -2213,6 +2219,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "ZFS" => Ok(Box::new(fs_squashfs::zfs::ZfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "omfs" => Ok(Box::new(fs_unix::omfs::OmfsFilesystem::open(
                     reader,
                     partition_offset,
@@ -2498,6 +2508,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ZFS" => Ok(Box::new(fs_squashfs::zfs::ZfsFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3797,8 +3811,8 @@ pub fn is_amiga_sfs_type(s: &str) -> bool {
 pub fn gate_type_byte_for_hint(fs_hint: &str) -> u8 {
     match fs_hint {
         "HFS" | "HFS+" | "HFSX" => 0xAF,
-        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "omfs"
-        | "ocfs2" | "f2fs" | "nilfs2" | "gfs2" | "ubifs" | "xiafs" | "extfs" | "erofs"
+        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "ZFS"
+        | "omfs" | "ocfs2" | "f2fs" | "nilfs2" | "gfs2" | "ubifs" | "xiafs" | "extfs" | "erofs"
         | "jffs2" | "romfs" => 0x83,
         "ProDOS" => 0xA8,
         "FAT" => 0x0C,
@@ -3955,6 +3969,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "ZFS"
             | "omfs"
             | "ocfs2"
             | "TRSDOS"
@@ -4869,6 +4884,7 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "ZFS",
             "omfs",
             "ocfs2",
             "TRSDOS",

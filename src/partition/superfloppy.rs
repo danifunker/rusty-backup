@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // ZFS: a pool label with a name and a device tree, 16 KiB in.
+    if fs_squashfs::zfs::looks_like_zfs(reader, 0) {
+        return Some("ZFS".to_string());
+    }
     // OMFS (Rio Karma, ReplayTV): a superblock at byte 256.
     if fs_unix::omfs::looks_like_omfs(reader, 0) {
         return Some("omfs".to_string());

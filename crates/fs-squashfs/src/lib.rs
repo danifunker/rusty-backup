@@ -4,6 +4,7 @@
 //! the older compressed read-only Linux filesystem: read ([`cramfs`]); and JFFS2, the flash
 //! filesystem of routers and embedded boards: read ([`jffs2`]); its
 //! successor UBIFS, bare or in a UBI image: read ([`ubifs`]); and EROFS: read ([`erofs`]).
+//! Also ZFS, whose blocks use the same compressors: read, from one disk or one side of a mirror ([`zfs`]).
 
 // `is_multiple_of` & co. come from disk-core's rust173 polyfill on 1.73; the real floor check is a 1.73 build.
 #![allow(clippy::incompatible_msrv)]
@@ -18,4 +19,5 @@ pub mod squashfs_verify;
 pub mod squashfs_write;
 mod ubi;
 pub mod ubifs;
+pub mod zfs;
 mod zstd_compat;

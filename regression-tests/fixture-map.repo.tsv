@@ -86,6 +86,10 @@ convert.aff.zlib	repo:tests/fixtures/aff/zlib.aff.zst	213523	58ad1e5624d426f8f27
 convert.aff.lzma	repo:tests/fixtures/aff/lzma.aff.zst	280220	ca0f76880951e8135d4e4f9fa54298bf8ebba43b6a90f1d50408a6279add0e5e		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/aff/README.md
 convert.aff.plain	repo:tests/fixtures/aff/plain.aff.zst	280996	a135fe25fbe30b869364ed17a9fc32b7ecc43e746840cc7cc081146fc8686506		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/aff/README.md
 fs.omfs	repo:tests/fixtures/omfs/omfs.img.zst	17008	ecea99227c668de5e3048e4d471f51ee2c0e0ceac8f39b5f701a74e2c986a332		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/omfs/README.md
+fs.zfs.features	repo:tests/fixtures/zfs/features.img.zst	1347154	9f20232994ae8032812ba7d9137facab4ef11a6276105afbf6a025011b2b7a7f		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/zfs/README.md
+fs.zfs.legacy	repo:tests/fixtures/zfs/legacy.img.zst	172451	e5415900d1ae5b52bd5c1e1994f86935726d12154af730cfb069b1343042a3ae		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/zfs/README.md
+fs.zfs.gang	repo:tests/fixtures/zfs/gang.img.zst	839483	d2e62dde04031f5af03993689cf988437f49d853db90e7ef705a312d312fa353		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/zfs/README.md
+fs.zfs.raidz	repo:tests/fixtures/zfs/raidz.img.zst	1637	d52399149249ad81157589101263d4008ec7c45c828bc7ac0b079c3b7497334b		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/zfs/README.md
 fs.uwbfs	repo:tests/fixtures/uwbfs/uwbfs.img.zst	1969	ac4aa302f4ecc2fc8e0dc394422907f7fc450ab82807bccc67786f5cc08f2ba9		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/uwbfs/README.md
 fs.romfs.genromfs.image	repo:tests/fixtures/romfs/fs.romfs.zst	12701	df33bd1f206754b410662ce1d0fa59d63fcad20850554d4656cc97fe4ca91347		committed-in-repo	yes	synthetic-minimal	genromfs -V RBROMFS, hard link + symlink
 fs.ubifs.lzo.bare	repo:tests/fixtures/ubifs/lzo.ubifs.zst	21337	20a68c5ca81bbd7faf137f8db191672d2bbd379d721c83bf6328c93e710aa0a7		committed-in-repo	yes	synthetic-minimal	mkfs.ubifs 2.3.0 -m 512 -e 15872 -x lzo, 121-entry folder, hole, hard link

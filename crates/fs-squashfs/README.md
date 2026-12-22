@@ -9,6 +9,8 @@ SquashFS 4.0 (the Linux kernel's read-only compressed filesystem, found in live 
 
 Also **EROFS**, the read-only filesystem of Android system images and container layers: read only, uncompressed data (inline tails and whole blocks); compressed and chunk-based files are refused per file.
 
+Also **ZFS**, whose blocks use the same compressors: read only, from a pool on one disk or one side of a mirror. Snapshots, encrypted datasets and RAID-Z are not read.
+
 Also **JFFS2**, the flash filesystem of routers and embedded boards: read only, in either byte order, with zlib, LZO, rtime and uncompressed nodes (LZMA and rubin are refused per file).
 
 Also **UBIFS**, its successor on NAND, bare or inside a **UBI** image: read only, with LZO, zlib, zstd and uncompressed data and journal replay (encrypted files are refused).
