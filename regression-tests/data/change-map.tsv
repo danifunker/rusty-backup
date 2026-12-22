@@ -183,6 +183,10 @@ crates/fs-unix/src/ofs*	case:ofs
 crates/fs-unix/src/reiserfs*	case:reiser
 crates/fs-unix/src/vxfs*	case:vxfs
 crates/fs-unix/src/romfs*	case:romfs
+crates/fs-unix/src/f2fs*	case:f2fs
+crates/fs-unix/src/nilfs2*	case:nilfs2
+crates/fs-unix/src/gfs2*	case:gfs2
+crates/fs-unix/src/unix_common/block_reader*	case:f2fs,nilfs2,gfs2,early-linux
 crates/fs-unix/src/early_linux*	case:early-linux
 crates/fs-unix/src/unix_common*	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs,xfs emu:ufs
 crates/fs-unix/Cargo.toml	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs

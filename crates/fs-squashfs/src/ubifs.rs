@@ -826,6 +826,33 @@ mod tests {
         check_tree(&mut fs, "");
     }
 
+    /// Raw NAND copied while the kernel still had it mounted, so its last changes are journal-only.
+    #[test]
+    fn a_dump_of_a_mounted_device_shows_its_newest_files() {
+        let path = format!(
+            "{}/../../tests/fixtures/ubifs/live-nand.ubi.zst",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let img =
+            crate::zstd_compat::decode_capped(&std::fs::read(path).unwrap(), 1 << 24).unwrap();
+        let mut fs = open(img);
+        let root = fs.root().unwrap();
+        let names: Vec<String> = fs
+            .list_directory(&root)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(!names.contains(&"hello.txt".to_string()), "{names:?}");
+        assert_eq!(read(&mut fs, "new.txt"), b"written after the commit\n");
+        assert_eq!(read(&mut fs, "moved.txt"), b"leaf\n");
+        assert_eq!(read(&mut fs, "newdir/x"), b"x\n");
+        assert_eq!(read(&mut fs, "rand.bin").len(), 5000);
+        let mut longer = text();
+        longer.extend_from_slice(b"appended\n");
+        assert!(read(&mut fs, "sub/text.txt") == longer);
+    }
+
     fn node(kind: u8, sqnum: u64, body: &[u8]) -> Vec<u8> {
         let mut n = vec![0u8; CH];
         n[..4].copy_from_slice(&NODE_MAGIC.to_le_bytes());

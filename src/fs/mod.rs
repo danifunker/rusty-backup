@@ -430,6 +430,9 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "f2fs" => "F2FS",
+        "nilfs2" => "NILFS2",
+        "gfs2" => "GFS2",
         "ubifs" => "UBI / UBIFS",
         "xiafs" => "Xia (1993 Linux)",
         "extfs" => "extfs (1992 Linux)",
@@ -503,6 +506,18 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // F2FS: magic 0xF2F52010 at 1 KiB (Android phones, SD cards).
+    if fs_unix::f2fs::looks_like_f2fs(reader, partition_offset) {
+        return "f2fs";
+    }
+    // NILFS2: magic 0x3434 at byte 1030, with a checksum.
+    if fs_unix::nilfs2::looks_like_nilfs2(reader, partition_offset) {
+        return "nilfs2";
+    }
+    // GFS2 cluster filesystem: metadata magic 0x01161970 at 64 KiB.
+    if fs_unix::gfs2::looks_like_gfs2(reader, partition_offset) {
+        return "gfs2";
     }
     // UBI flash image ("UBI#") or a bare UBIFS volume (node magic 0x06101831).
     if fs_squashfs::ubifs::looks_like_ubi_or_ubifs(reader, partition_offset) {
@@ -975,6 +990,9 @@ pub fn probe_0x83_fs_type<R: Read + Seek>(
         // plain 0x83 partition.
         "squashfs" => Some("SquashFS"),
         "cramfs" => Some("cramfs"),
+        "f2fs" => Some("f2fs"),
+        "nilfs2" => Some("nilfs2"),
+        "gfs2" => Some("gfs2"),
         "ubifs" => Some("ubifs"),
         "xiafs" => Some("xiafs"),
         "extfs" => Some("extfs"),
@@ -2143,6 +2161,18 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "f2fs" => Ok(Box::new(fs_unix::f2fs::F2fsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "nilfs2" => Ok(Box::new(fs_unix::nilfs2::Nilfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "gfs2" => Ok(Box::new(fs_unix::gfs2::Gfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "ubifs" => Ok(Box::new(fs_squashfs::ubifs::UbifsFilesystem::open(
                     reader,
                     partition_offset,
@@ -2388,6 +2418,18 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "f2fs" => Ok(Box::new(fs_unix::f2fs::F2fsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "nilfs2" => Ok(Box::new(fs_unix::nilfs2::Nilfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "gfs2" => Ok(Box::new(fs_unix::gfs2::Gfs2Filesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3667,8 +3709,8 @@ pub fn is_amiga_sfs_type(s: &str) -> bool {
 pub fn gate_type_byte_for_hint(fs_hint: &str) -> u8 {
     match fs_hint {
         "HFS" | "HFS+" | "HFSX" => 0xAF,
-        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "ubifs"
-        | "xiafs" | "extfs" | "erofs" | "jffs2" | "romfs" => 0x83,
+        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "f2fs"
+        | "nilfs2" | "gfs2" | "ubifs" | "xiafs" | "extfs" | "erofs" | "jffs2" | "romfs" => 0x83,
         "ProDOS" => 0xA8,
         "FAT" => 0x0C,
         "NTFS" | "exFAT" | "HPFS" => 0x07,
@@ -3824,6 +3866,9 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "f2fs"
+            | "nilfs2"
+            | "gfs2"
             | "ubifs"
             | "xiafs"
             | "extfs"
@@ -4725,6 +4770,9 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "f2fs",
+            "nilfs2",
+            "gfs2",
             "ubifs",
             "xiafs",
             "extfs",

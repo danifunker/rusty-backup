@@ -1,0 +1,108 @@
+# Tier 2 — volumes the Linux 7.0 kernel drivers wrote in a VM: F2FS, NILFS2, GFS2, and raw NAND.
+#
+# The tree is described in tests/fixtures/vm-tree.md.
+
+[meta]
+tier = 2
+group = "fs.linux-kernel-written"
+description = "Open, list and extract volumes written by the real Linux drivers."
+
+[[case]]
+id = "read.f2fs.kernel"
+env = { TZ = "UTC" }
+description = "A f2fs volume written by the kernel lists and extracts byte for byte"
+fixture = "fs.f2fs.kernel"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["f2fs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "sparse.bin", "link-to-text -> sub/text.txt"]
+[[case.step]]
+args = ["ls", "{fixture}", "/sub"]
+expect_exit = 0
+stdout_contains = ["many399", "renamed8"]
+stdout_not_contains = ["many8\n", "many7\n"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "119f8a55e99facdfba466df732b54b4554e39e30d1f76d34325f1136bf87835b" }]
+
+[[case]]
+id = "read.nilfs2.kernel"
+env = { TZ = "UTC" }
+description = "A nilfs2 volume written by the kernel lists and extracts byte for byte"
+fixture = "fs.nilfs2.kernel"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["nilfs2"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "sparse.bin", "link-to-text -> sub/text.txt"]
+[[case.step]]
+args = ["ls", "{fixture}", "/sub"]
+expect_exit = 0
+stdout_contains = ["many399", "renamed8"]
+stdout_not_contains = ["many8\n", "many7\n"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "119f8a55e99facdfba466df732b54b4554e39e30d1f76d34325f1136bf87835b" }]
+
+[[case]]
+id = "read.gfs2.kernel"
+env = { TZ = "UTC" }
+description = "A gfs2 volume written by the kernel lists and extracts byte for byte"
+fixture = "fs.gfs2.kernel"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["gfs2"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "sparse.bin", "link-to-text -> sub/text.txt"]
+[[case.step]]
+args = ["ls", "{fixture}", "/sub"]
+expect_exit = 0
+stdout_contains = ["many399", "renamed8"]
+stdout_not_contains = ["many8\n", "many7\n"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "119f8a55e99facdfba466df732b54b4554e39e30d1f76d34325f1136bf87835b" }]
+
+[[case]]
+id = "read.ubifs.live-nand"
+env = { TZ = "UTC" }
+description = "Raw NAND copied from a mounted UBIFS shows the changes that are only in its journal"
+fixture = "fs.ubifs.live-nand"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["new.txt", "moved.txt", "newdir"]
+stdout_not_contains = ["hello.txt"]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "805d5b9ac16bfc9bec1a36dda603da147c5126086c2087e09eaf59db83a4bebb" }]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "58d1904ce673cffc6bf75b0df3be942f584252d3fb817ed075d45b83bd195b6d" }]

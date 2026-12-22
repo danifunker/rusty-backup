@@ -334,14 +334,14 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 
 Not disk images of vintage machines — no plan to support:
 
-- **Modern flash translation FS** — YAFFS, F2FS (JFFS2, UBIFS and cramfs are read; see
+- **Modern flash translation FS** — YAFFS (JFFS2, UBIFS, F2FS and cramfs are read; see
   `docs/format_gap_audit.md`)
 - **SquashFS itself is no longer in this list** — the Buildroot-appliance
   exception it anticipated. Read-only support shipped: see
   `crates/fs-squashfs/src/squashfs.rs` — v4.0, every compressor, browse + read.
   Write is not in-place under any implementation — see the scoping note below.
 - **Network / distributed / clustered** — NFS, SMB/CIFS, AFS, Ceph, Lustre,
-  GlusterFS, GFS2, OCFS2, ZFS-as-pool
+  GlusterFS, OCFS2, ZFS-as-pool
 - **Pseudo / virtual** — procfs, sysfs, tmpfs, overlayfs, FUSE shims
 - **Mainframe** — z/OS VTOC/VSAM, VM/CMS, and other non-sector-image stores
 - **Windows Server modern** — ReFS

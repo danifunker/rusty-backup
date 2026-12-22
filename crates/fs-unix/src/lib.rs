@@ -11,6 +11,9 @@
 //! | `vxfs` | [`vxfs`], [`vxfs_edit`] | Veritas VxFS (HP-UX, UnixWare): read, edit |
 //! | `minix` | [`minix`], [`minix_fsck`] | Minix V1 / V2 / V3: read, edit, create, check |
 //! | `early-linux` | [`early_linux`] | the original Linux extfs (1992) and xiafs (1993): read-only |
+//! | `f2fs` | [`f2fs`] | F2FS: read-only |
+//! | `nilfs2` | [`nilfs2`] | NILFS2, newest checkpoint: read-only |
+//! | `gfs2` | [`gfs2`] | GFS2: read-only |
 //! | `romfs` | [`romfs`] | Linux romfs (`-rom1fs-`): read-only |
 //! | `sysv` | [`sysv`] | System V (68000, x86) and 68000 Xenix (UniPlus, Lisa Xenix): read-only |
 //! | `bfs` | [`bfs`], [`bfs_fsck`], [`bfs_write`] | BeOS / Haiku BFS: read, edit, create, check |
@@ -49,6 +52,10 @@ pub mod ext_csum;
 pub mod ext_format;
 #[cfg(feature = "ext")]
 pub mod ext_fsck;
+#[cfg(feature = "f2fs")]
+pub mod f2fs;
+#[cfg(feature = "gfs2")]
+pub mod gfs2;
 #[cfg(feature = "jfs")]
 pub mod jfs;
 #[cfg(feature = "jfs")]
@@ -59,6 +66,8 @@ pub mod jfs_fsck;
 pub mod minix;
 #[cfg(feature = "minix")]
 pub mod minix_fsck;
+#[cfg(feature = "nilfs2")]
+pub mod nilfs2;
 #[cfg(feature = "ofs")]
 pub mod ofs;
 #[cfg(feature = "ofs")]

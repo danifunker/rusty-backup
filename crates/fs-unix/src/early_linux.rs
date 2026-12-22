@@ -19,9 +19,10 @@
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
-use disk_core::entry::{EntryType, FileEntry};
+use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
-use disk_core::unix_common::inode::format_unix_timestamp;
+
+use crate::unix_common::block_reader::{copy_chunks, Posix};
 
 const EXT_MAGIC: u16 = 0x137D;
 const XIA_MAGIC: u32 = 0x012F_D16D;
@@ -346,19 +347,13 @@ impl<R: Read + Seek> EarlyLinuxFilesystem<R> {
         out: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
         let len = u64::from(inode.size).min(limit);
-        let mut buf = vec![0u8; self.geo.zone_size as usize];
         let mut cache = PointerCache::default();
-        let mut done = 0u64;
-        while done < len {
-            match self.zone_at(inode, done / self.geo.zone_size, &mut cache)? {
-                0 => buf.fill(0),
-                zone => self.read_zone(zone, &mut buf)?,
+        copy_chunks(len, self.geo.zone_size, out, |index, buf| {
+            match self.zone_at(inode, index, &mut cache)? {
+                0 => Ok(()),
+                zone => self.read_zone(zone, buf),
             }
-            let n = (len - done).min(self.geo.zone_size);
-            out.write_all(&buf[..n as usize])?;
-            done += n;
-        }
-        Ok(done)
+        })
     }
 
     /// Name and inode of each live entry in one directory block. A bad entry ends the block.
@@ -399,41 +394,21 @@ impl<R: Read + Seek> EarlyLinuxFilesystem<R> {
         ino: u32,
     ) -> Result<FileEntry, FilesystemError> {
         let inode = self.inode(ino)?;
-        let mut special = None;
-        let mut target = None;
-        let kind = match inode.mode & S_IFMT {
-            0x4000 => EntryType::Directory,
-            0x8000 => EntryType::File,
-            0xA000 => {
-                let mut bytes = Vec::new();
-                self.copy_data(&inode, 1024, &mut bytes)?;
-                target = Some(String::from_utf8_lossy(&bytes).into_owned());
-                EntryType::Symlink
-            }
-            other => {
-                let what = match other {
-                    0x2000 => "char device",
-                    0x6000 => "block device",
-                    0x1000 => "fifo",
-                    0xC000 => "socket",
-                    _ => "unknown",
-                };
-                special = Some(what.to_string());
-                EntryType::Special
-            }
+        let attrs = Posix {
+            location: u64::from(ino),
+            mode: u32::from(inode.mode),
+            uid: u32::from(inode.uid),
+            gid: u32::from(inode.gid),
+            size: u64::from(inode.size),
+            mtime: u64::from(inode.mtime),
         };
-        let mtime = (inode.mtime != 0).then_some(u64::from(inode.mtime));
-        let path = format!("{base}/{name}");
-        Ok(FileEntry {
-            modified: mtime.map(|t| format_unix_timestamp(t as i64)),
-            modified_unix: mtime,
-            symlink_target: target,
-            special_type: special,
-            mode: Some(u32::from(inode.mode)),
-            uid: Some(u32::from(inode.uid)),
-            gid: Some(u32::from(inode.gid)),
-            ..FileEntry::bare(name, path, kind, u64::from(inode.size), u64::from(ino))
-        })
+        let mut target = None;
+        if attrs.is_symlink() {
+            let mut text = Vec::new();
+            self.copy_data(&inode, 1024, &mut text)?;
+            target = Some(text);
+        }
+        Ok(attrs.entry(name, base, target))
     }
 
     fn inode_of(&mut self, entry: &FileEntry) -> Result<Inode, FilesystemError> {
@@ -471,10 +446,9 @@ impl<R: Read + Seek + Send> Filesystem for EarlyLinuxFilesystem<R> {
                 self.parse_dir_block(&buf, &mut names);
             }
         }
-        let base = entry.path.trim_end_matches('/').to_string();
         names
             .into_iter()
-            .map(|(name, ino)| self.entry_for(name, &base, ino))
+            .map(|(name, ino)| self.entry_for(name, &entry.path, ino))
             .collect()
     }
 

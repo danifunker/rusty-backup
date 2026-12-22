@@ -180,6 +180,18 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // F2FS: magic 0xF2F52010 at 1 KiB (Android phones, SD cards).
+    if fs_unix::f2fs::looks_like_f2fs(reader, 0) {
+        return Some("f2fs".to_string());
+    }
+    // NILFS2: magic 0x3434 at byte 1030, with a checksum.
+    if fs_unix::nilfs2::looks_like_nilfs2(reader, 0) {
+        return Some("nilfs2".to_string());
+    }
+    // GFS2 cluster filesystem: metadata magic 0x01161970 at 64 KiB.
+    if fs_unix::gfs2::looks_like_gfs2(reader, 0) {
+        return Some("gfs2".to_string());
+    }
     // UBI flash image ("UBI#") or a bare UBIFS volume (node magic 0x06101831).
     if fs_squashfs::ubifs::looks_like_ubi_or_ubifs(reader, 0) {
         return Some("ubifs".to_string());
