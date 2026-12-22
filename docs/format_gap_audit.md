@@ -30,7 +30,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 
 | # | Gap | Source | Effort | Why |
 |---|---|---|---|---|
-| P0 | Picker extensions `.vfd .flp .360 .720 .12 .144 .288` | TotalImage | XS | Plain sector images that already open by content |
+| ~~P0~~ (shipped) | Picker extensions `.vfd .flp .360 .720 .12 .144 .288` | TotalImage | XS | Plain sector images that already open by content |
 | P1 | **TeleDisk `.td0`** (incl. LZH "advanced compression") and **CopyQM `.cqm`** | Aaru | S-M | The two commonest DOS-era floppy archive formats; much of the online PC floppy archive is in them |
 | P1 | **OnTrack Disk Manager / EZ-Drive / other MBR overlays** (`MBR.DiskManager`, `MBR.BootManager`, `MBR.Aap`) | Aaru | S-M | Win 9x-era IDE drives over 528 MB. Today `mbr_gap.bin` keeps the overlay's bytes but we don't parse the shifted table, so the partitions behind it are invisible |
 | P2 | Apple II **`.nib`** | Aaru | S | Common on Apple II archives, MiSTer Apple II core. Denibblise via the existing WOZ GCR path |

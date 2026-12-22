@@ -677,7 +677,7 @@ readable.
 
 | Format         | Extension       | Read as source | Write as backup | Notes |
 |----------------|-----------------|----------------|-----------------|-------|
-| Raw            | `.img`, `.raw`, `.hda` | Yes     | Yes             | Sparse zero-skipping; optional splitting |
+| Raw            | `.img`, `.raw`, `.hda`; floppies also `.ima`, `.vfd`, `.flp`, `.360`, `.720`, `.12`, `.144`, `.288` | Yes     | Yes             | Sparse zero-skipping; optional splitting |
 | Fixed VHD      | `.vhd`          | Yes            | Yes             | 512-byte footer; also used for VHD export |
 | Dynamic VHD    | `.vhd`          | Yes            | Yes             | Sparse, allocate-on-write |
 | QCOW2 (QEMU)   | `.qcow2`, `.qcow` | Yes          | Yes (create / edit) | v2 + v3, including UTM's classic-Mac disks. An image carrying **internal snapshots** opens read-only — UTM parks its VM suspend state in one, so this is the common case; flatten it (`qemu-img snapshot -d <name>`) to edit. Backing files, compressed clusters, external data files, extended L2 (subclusters) and encryption are refused at open with a message naming the reason |

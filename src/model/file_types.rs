@@ -71,6 +71,14 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "dim",
     "hds",
     "ima",
+    // Plain sector floppies under the names WinImage, Virtual PC and the size-named dumps use.
+    "vfd",
+    "flp",
+    "360",
+    "720",
+    "12",
+    "144",
+    "288",
     "d64",
     "d71",
     "d81",
@@ -249,6 +257,14 @@ mod tests {
         assert!(DISK_IMAGE_EXTS.contains(&"ssd"));
         assert!(DISK_IMAGE_EXTS.contains(&"dsd"));
         assert!(association_exts().contains(&"dsd".to_string()));
+    }
+
+    #[test]
+    fn raw_pc_floppy_extensions_present() {
+        for ext in ["vfd", "flp", "360", "720", "12", "144", "288"] {
+            assert!(DISK_IMAGE_EXTS.contains(&ext), "{ext}");
+            assert!(association_exts().contains(&ext.to_string()), "{ext}");
+        }
     }
 
     #[test]
