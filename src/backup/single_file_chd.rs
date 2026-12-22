@@ -1140,7 +1140,10 @@ pub fn assemble_from_staging(
             .map_err(|e| anyhow!("disk-image stream rejected head segment at {offset}: {e}"))?;
     }
 
-    for plan in inputs.plans {
+    // The stream only runs forward, and an MBR can list its partitions in any order.
+    let mut plans: Vec<&PartitionResizePlan> = inputs.plans.iter().collect();
+    plans.sort_by_key(|p| p.new_start_lba);
+    for plan in plans {
         if cancel_check() {
             anyhow::bail!("operation cancelled");
         }

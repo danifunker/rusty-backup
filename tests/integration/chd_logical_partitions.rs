@@ -83,3 +83,42 @@ fn logical_partitions_survive_a_chd_backup() {
     assert!(log.contains("Rebuilt the links"), "{log}");
     assert!(std::fs::read(&again).unwrap() == disk, "rebuild differs");
 }
+
+/// An MBR may list a partition after one that starts later on the disk.
+#[test]
+fn partitions_listed_out_of_disk_order_back_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut disk = disk();
+    // Swap the first two entries, then add a primary behind the extended partition.
+    let (a, b) = (disk[446..462].to_vec(), disk[462..478].to_vec());
+    disk[446..462].copy_from_slice(&b);
+    disk[462..478].copy_from_slice(&a);
+    disk[478 + 4] = 0x83;
+    disk[478 + 8..478 + 12].copy_from_slice(&4010u32.to_le_bytes());
+    disk[478 + 12..494].copy_from_slice(&50u32.to_le_bytes());
+    disk[4010 * 512..4060 * 512].fill(0x44);
+    let src = path(dir, "src.img");
+    std::fs::write(&src, &disk).unwrap();
+    for format in ["chd", "zstd"] {
+        rb(&[
+            "backup",
+            &src,
+            &path(dir, ""),
+            "--name",
+            format,
+            "--format",
+            format,
+        ]);
+        let out = path(dir, &format!("{format}.img"));
+        rb(&["restore", &path(dir, format), &out]);
+        let back = std::fs::read(&out).unwrap();
+        for (start, len) in [(63, 900), (1063, 900), (2063, 1500), (4010, 50)] {
+            let range = start * 512..(start + len) * 512;
+            assert!(
+                back.get(range.clone()) == Some(&disk[range]),
+                "{format} at {start}"
+            );
+        }
+    }
+}

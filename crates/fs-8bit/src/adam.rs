@@ -73,7 +73,6 @@ fn parse_as<R: Read + Seek>(d: &mut Disk<'_, R>, skewed: bool) -> Result<Catalog
         label: plain_label(first[..12].split(|&b| b == 3).next().unwrap_or(&[])),
         total: blocks * BLOCK,
         used: (1 + dir_blocks) * BLOCK,
-        meta_end: ((1 + dir_blocks) * BLOCK).next_multiple_of(4 * BLOCK),
         nodes: Vec::new(),
         ..Catalog::default()
     };

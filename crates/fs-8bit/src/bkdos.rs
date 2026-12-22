@@ -65,7 +65,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
     let mut catalog = Catalog {
         total: d.len,
         used: CATALOGUE * BLOCK,
-        meta_end: CATALOGUE * BLOCK,
         ..Catalog::default()
     };
     // Folder number of each folder, beside its place in the list, and each entry's parent number.

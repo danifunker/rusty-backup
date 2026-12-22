@@ -278,6 +278,29 @@ pub fn load_table_sidecars(
     Ok((gpt, apm))
 }
 
+/// Move past `pad` unused bytes at `at`. Only whole sectors are skipped: the target can't seek
+/// into one, so the ends of a volume that isn't a whole number of sectors are written as zeros.
+fn skip_unused(
+    writer: &mut (impl Write + Seek),
+    at: u64,
+    pad: u64,
+    is_device: bool,
+    log_cb: &mut impl FnMut(&str),
+) -> Result<()> {
+    let head = (at.next_multiple_of(512) - at).min(pad);
+    write_zeros(writer, head)?;
+    let whole = (pad - head) / 512 * 512;
+    match writer.seek(SeekFrom::Current(whole as i64)) {
+        Ok(_) => {}
+        Err(e) if is_device && e.kind() == io::ErrorKind::InvalidInput => {
+            log_cb("Warning: device doesn't support seek in data region, writing zeros");
+            write_zeros(writer, whole)?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    write_zeros(writer, pad - head - whole)
+}
+
 /// Reconstruct a disk image from a backup folder, writing to any seekable writer.
 ///
 /// Shared by: VHD export (file writer), restore (device or file writer).
@@ -863,22 +886,9 @@ fn reconstruct_disk_inner(
                 // User requested zero-fill (may be needed for some filesystems)
                 write_zeros(writer, pad)?;
                 total_written += pad;
-            } else if is_device {
-                // Device without zero-fill: try seek, fallback to zeros if needed
-                match writer.seek(SeekFrom::Current(pad as i64)) {
-                    Ok(_) => total_written += pad,
-                    Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
-                        log_cb(
-                            "Warning: device doesn't support seek in data region, writing zeros",
-                        );
-                        write_zeros(writer, pad)?;
-                        total_written += pad;
-                    }
-                    Err(e) => return Err(e.into()),
-                }
             } else {
-                // File: sparse seek - filesystem resize will handle the space
-                writer.seek(SeekFrom::Current(pad as i64))?;
+                // Unused space is passed over; the filesystem resize handles it.
+                skip_unused(writer, total_written, pad, is_device, log_cb)?;
                 total_written += pad;
             }
         }

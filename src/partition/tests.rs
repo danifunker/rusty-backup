@@ -1084,6 +1084,9 @@ fn bpbless_dos1_floppy_is_a_fat_superfloppy() {
     assert_eq!(got.as_deref(), Some("FAT"));
     let table = PartitionTable::detect(&mut std::io::Cursor::new(img.clone())).unwrap();
     assert!(matches!(table, PartitionTable::None { ref fs_hint, .. } if fs_hint == "FAT"));
+    // Nothing on the disk records its size, so a resize would only cut or pad the image.
+    let resize = crate::fs::in_place_resize_support(&mut std::io::Cursor::new(&img), 0, None);
+    assert!(matches!(resize, crate::fs::InPlaceResize::Unsupported(_)));
     let fs = crate::fs::open_filesystem(std::io::Cursor::new(img), 0, 0, None).unwrap();
     assert_eq!(fs.fs_type(), "FAT12");
 }

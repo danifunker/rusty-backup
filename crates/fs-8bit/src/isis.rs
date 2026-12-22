@@ -91,7 +91,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
     let (dir, _, _) = disk.data(&own)?;
     let mut catalog = Catalog {
         total,
-        meta_end: (per_track * 2) * SECTOR,
         ..Catalog::default()
     };
     'all: for run in dir {

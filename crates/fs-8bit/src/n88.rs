@@ -139,7 +139,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         label: None,
         total: d.len,
         used: (clusters as u64 - free) * s.cluster * SEC,
-        meta_end: start + s.per_track * SEC,
         nodes,
         ..Catalog::default()
     })

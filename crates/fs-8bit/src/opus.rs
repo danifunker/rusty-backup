@@ -51,7 +51,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         label: plain_label(&first[6..16]),
         total: d.len,
         used: (1 + dir_blocks) * SECTOR,
-        meta_end: (1 + dir_blocks) * SECTOR,
         nodes: Vec::new(),
         ..Catalog::default()
     };

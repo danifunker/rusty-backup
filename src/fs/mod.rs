@@ -369,6 +369,9 @@ pub fn in_place_resize_support<R: Read + Seek>(
             None => InPlaceResize::NoFilesystem,
         };
     }
+    if detected == "fat" && fat::lacks_bpb(reader, partition_offset) {
+        return InPlaceResize::Unsupported("FAT without a BPB (DOS 1.x)");
+    }
     if IN_PLACE_RESIZABLE.contains(&detected) {
         // The pretty name if we have one, else the detector's own token.
         return InPlaceResize::Supported(fs_display_name(detected));

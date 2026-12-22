@@ -4540,6 +4540,13 @@ pub fn validate_fat_integrity(
     Ok(warnings)
 }
 
+/// Whether the FAT volume here has no BPB of its own, so nothing on it records its size.
+pub fn lacks_bpb(file: &mut (impl Read + Seek), partition_offset: u64) -> bool {
+    crate::patch::read_boot_sector(file, partition_offset).map_or(true, |bpb| {
+        !standard_bpb_usable(&bpb) && crate::fat_nobpb::infer_bpb(file, partition_offset).is_some()
+    })
+}
+
 /// Update the BPB hidden sectors field (offset 0x1C) with the partition's
 /// actual start LBA. This field must match the partition's position on disk.
 pub fn patch_bpb_hidden_sectors(
@@ -4558,8 +4565,12 @@ pub fn patch_bpb_hidden_sectors(
     if !matches!(bytes_per_sector, 512 | 1024 | 2048 | 4096) {
         return Ok(()); // Not a valid FAT BPB
     }
-    // On a BPB-less floppy 0x1C is boot code, not a hidden-sectors field.
-    if !standard_bpb_usable(&bpb) && crate::fat_nobpb::infer_bpb(file, partition_offset).is_some() {
+    // On a BPB-less floppy 0x1C is boot code, not a hidden-sectors field; on a larger target the
+    // format is no longer recognised, but such a floppy is never a partition (NTFS has no FATs).
+    if !standard_bpb_usable(&bpb)
+        && ((start_lba == 0 && bpb[16] != 0)
+            || crate::fat_nobpb::infer_bpb(file, partition_offset).is_some())
+    {
         return Ok(());
     }
 

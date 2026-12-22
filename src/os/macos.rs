@@ -349,6 +349,20 @@ fn get_available_space(mount_point: &Path) -> u64 {
 // Public API
 // ---------------------------------------------------------------------------
 
+/// The disks holding `/`, which on a Mac started from an external drive are not internal.
+fn startup_disks() -> &'static [String] {
+    static DISKS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    DISKS.get_or_init(|| {
+        let info = std::process::Command::new("/usr/sbin/diskutil")
+            .args(["info", "-plist", "/"])
+            .output();
+        info.map_or_else(
+            |_| Vec::new(),
+            |o| super::darwin_devices::disks_in_diskutil_info(&String::from_utf8_lossy(&o.stdout)),
+        )
+    })
+}
+
 /// Enumerate devices using IOKit for disk discovery and DiskArbitration for properties.
 pub fn enumerate_devices() -> Vec<DiskDevice> {
     let session = unsafe { DASession::new(None) };
@@ -407,7 +421,8 @@ pub fn enumerate_devices() -> Vec<DiskDevice> {
             }
         }
 
-        let is_system = desc.is_internal && !desc.is_removable;
+        let is_system =
+            (desc.is_internal && !desc.is_removable) || startup_disks().contains(&whole.bsd_name);
 
         devices.push(DiskDevice {
             name: whole.bsd_name.clone(),

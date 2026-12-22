@@ -128,7 +128,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
             label,
             total: d.len,
             used,
-            meta_end: (DIR_TRACK + 1) * PER_TRACK * sector,
             nodes: Vec::new(),
             ..Catalog::default()
         };
@@ -146,7 +145,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
                 ..n
             }));
             catalog.used += used;
-            catalog.meta_end += side(1).base;
         }
         catalog.nodes = nodes;
         let faults = |c: &Catalog| c.nodes.iter().filter(|n| n.fault.is_some()).count();

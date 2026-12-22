@@ -84,7 +84,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         label,
         total: d.len,
         used,
-        meta_end: d.len,
         nodes: files
             .iter()
             .map(|(name, records)| Node::file(dotted(name, b""), join(records)))

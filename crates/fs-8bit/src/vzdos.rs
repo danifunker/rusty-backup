@@ -114,7 +114,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         total: (TRACKS * PER_TRACK * SECTOR) as u64,
         used: (used + PER_TRACK as u64) * SECTOR as u64,
         // Track bytes hold the sectors in any order, so nothing can be cut off.
-        meta_end: d.len,
         ..Catalog::default()
     };
     for sector in 0..15 {

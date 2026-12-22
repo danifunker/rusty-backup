@@ -97,8 +97,6 @@ pub(crate) struct Catalog {
     pub label: Option<String>,
     pub total: u64,
     pub used: u64,
-    /// End of the highest metadata byte; file data past it is added on its own.
-    pub meta_end: u64,
     pub nodes: Vec<Node>,
     /// File data is stored with every bit flipped.
     pub invert: bool,
@@ -158,6 +156,7 @@ pub(crate) fn probe<R: Read + Seek>(
 pub struct CatalogFilesystem<R> {
     reader: R,
     base: u64,
+    len: u64,
     kind: &'static str,
     catalog: Catalog,
 }
@@ -169,10 +168,13 @@ impl<R: Read + Seek> CatalogFilesystem<R> {
         kind: &'static str,
         parse: impl FnOnce(&mut Disk<'_, R>) -> Result<Catalog, FilesystemError>,
     ) -> Result<Self, FilesystemError> {
-        let catalog = parse(&mut Disk::new(&mut reader, base)?)?;
+        let mut disk = Disk::new(&mut reader, base)?;
+        let len = disk.len;
+        let catalog = parse(&mut disk)?;
         Ok(Self {
             reader,
             base,
+            len,
             kind,
             catalog,
         })
@@ -279,14 +281,9 @@ impl<R: Read + Seek + Send> Filesystem for CatalogFilesystem<R> {
         self.catalog.used
     }
 
-    /// The whole disk when any file is damaged, since its data could be anywhere.
+    /// The whole disk: nothing on these tells a trimmed image apart from a damaged or smaller one.
     fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
-        if self.catalog.nodes.iter().any(|n| n.fault.is_some()) {
-            return Ok(self.catalog.total);
-        }
-        let runs = self.catalog.nodes.iter().flat_map(|n| &n.runs);
-        let data = runs.filter_map(|r| r.at.map(|at| at + r.len)).max();
-        Ok(data.unwrap_or(0).max(self.catalog.meta_end))
+        Ok(self.len)
     }
 }
 

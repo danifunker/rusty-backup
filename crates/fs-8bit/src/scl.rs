@@ -23,7 +23,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
     let mut catalog = Catalog {
         total: d.len,
         used: d.len,
-        meta_end: d.len,
         ..Catalog::default()
     };
     let mut at = first;

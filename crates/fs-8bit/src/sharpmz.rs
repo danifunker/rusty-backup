@@ -148,7 +148,6 @@ fn parse_as<R: Read + Seek>(
         total: d.len,
         used: used * BLOCK,
         // Swapped tracks put the directory's end one track later.
-        meta_end: (area.div_ceil(PER_TRACK) + 1) * PER_TRACK * BLOCK,
         nodes,
         invert: layout.inverted,
     })

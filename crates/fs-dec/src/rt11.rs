@@ -304,15 +304,9 @@ impl<R: Read + Seek + Send> Filesystem for Rt11Filesystem<R> {
         Some(BLOCK)
     }
 
+    /// The whole disk: only volume 0 is read here, and others can follow it every 65536 blocks.
     fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
-        Ok(self
-            .entries_list
-            .iter()
-            .filter(|e| e.status & (E_PERM | E_TENT) != 0)
-            .map(|e| (e.start + e.blocks) * BLOCK)
-            .max()
-            .unwrap_or(0)
-            .max(self.entries_list.first().map_or(0, |e| e.start * BLOCK)))
+        Ok(self.total_size())
     }
 }
 

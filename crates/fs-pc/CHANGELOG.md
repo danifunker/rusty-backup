@@ -6,6 +6,8 @@ All notable changes to this crate are documented here. This project follows
 ## 0.2.9
 
 ### Added
+- `fat::lacks_bpb` says whether the FAT volume at an offset has no BPB of its own, so nothing on the disk
+  records its size and it can't be resized.
 - FAT floppies with no usable BPB open for read and edit (new `fat_nobpb` module). This covers
   DOS 1.x disks, Zenith Z-100 (BPB at 0x04), Apricot (BPB at 0x50), Acorn DOS 800K and
   Victor 9000. The geometry is inferred from the image size and the FAT heads, then held in

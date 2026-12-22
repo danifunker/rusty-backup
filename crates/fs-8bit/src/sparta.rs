@@ -189,7 +189,6 @@ fn parse_sparta<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, Filesyst
         total: d.len,
         used: d.len.saturating_sub(free * size),
         // Maps and directories can be anywhere, so nothing past them is known to be unused.
-        meta_end: d.len,
         nodes,
         ..Catalog::default()
     })
@@ -307,7 +306,6 @@ fn parse_mydos<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, Filesyste
             label: None,
             total: d.len,
             used: d.len.saturating_sub(free * size),
-            meta_end: d.len,
             nodes: out.nodes,
             ..Catalog::default()
         });

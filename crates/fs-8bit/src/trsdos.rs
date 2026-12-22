@@ -70,7 +70,6 @@ fn name_hash(name: &[u8]) -> u8 {
 
 struct Directory {
     layout: Layout,
-    cylinder: u64,
     gat: Vec<u8>,
     entries: Vec<u8>,
 }
@@ -105,7 +104,6 @@ fn try_layout<R: Read + Seek>(
     }
     let mut dir = Directory {
         layout,
-        cylinder,
         gat: gat.to_vec(),
         entries: Vec::new(),
     };
@@ -229,7 +227,6 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         label: plain_label(&dir.gat[0xD0..0xD8]),
         total: d.len,
         used: (used * l.granule * SEC).min(d.len),
-        meta_end: (l.skip + (dir.cylinder + 1) * l.cylinder) * SEC,
         nodes,
         ..Catalog::default()
     })

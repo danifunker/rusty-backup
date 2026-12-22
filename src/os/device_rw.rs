@@ -17,6 +17,8 @@ use anyhow::Result;
 use super::DeviceWriteHandle;
 
 const SECTOR: usize = 512;
+/// Sector sizes to try, smallest first; the first a device will read is its own.
+const SECTORS: [usize; 4] = [SECTOR, 1024, 2048, 4096];
 const CHUNK: usize = 64 * 1024;
 
 /// Whether editing `path` goes through [`DeviceRw`]: a disk node, where the OS can open one for
@@ -25,6 +27,21 @@ pub fn handles(path: &Path) -> bool {
     cfg!(any(target_os = "macos", target_os = "linux", windows))
         && super::is_physical_device(path)
         && super::looks_like_device_path(&super::normalize_device_path(path))
+}
+
+/// What is mounted from the disk `path` names, which editing it would unmount.
+pub fn mounted_on(path: &Path) -> Vec<String> {
+    let path = super::normalize_device_path(path);
+    #[cfg(target_os = "linux")]
+    return super::linux::mounted_on(&path);
+    #[cfg(not(target_os = "linux"))]
+    super::enumerate_devices()
+        .into_iter()
+        .filter(|d| is_on_disk(&path.to_string_lossy(), &d.path.to_string_lossy()))
+        .flat_map(|d| d.partitions)
+        .filter(|p| !p.mount_point.as_os_str().is_empty())
+        .map(|p| p.mount_point.display().to_string())
+        .collect()
 }
 
 /// A disk that transfers at explicit offsets.
@@ -62,6 +79,7 @@ pub struct DeviceRw<D: SectorIo> {
     buf: Vec<u8>,
     /// The device bytes `buf` holds, as (start, length).
     held: (u64, usize),
+    sector: usize,
     /// Largest transfer the device takes; one sector for a USB floppy drive (R19).
     max_io: usize,
     dirty: bool,
@@ -105,11 +123,17 @@ fn is_on_disk(path: &str, disk: &str) -> bool {
 
 impl<D: SectorIo> DeviceRw<D> {
     pub fn new(dev: D, len: u64) -> Self {
+        let mut buf = vec![0; CHUNK];
+        // A 4K-sector disk refuses a 512-byte read; nothing readable leaves 512 to report its error.
+        let sector = SECTORS
+            .into_iter()
+            .find(|&n| dev.read_at(&mut buf[..n], 0).is_ok());
         Self {
             dev,
             pos: 0,
             len,
-            buf: vec![0; CHUNK],
+            buf,
+            sector: sector.unwrap_or(SECTOR),
             held: (0, 0),
             max_io: CHUNK,
             dirty: false,
@@ -121,9 +145,9 @@ impl<D: SectorIo> DeviceRw<D> {
         self.held = (0, 0);
         let want = want.min(self.max_io);
         let got = match self.read_run(start, want) {
-            Err(e) if want > SECTOR => match self.read_run(start, SECTOR) {
+            Err(e) if want > self.sector => match self.read_run(start, self.sector) {
                 Ok(n) => {
-                    self.max_io = SECTOR;
+                    self.max_io = self.sector;
                     n
                 }
                 Err(_) => return Err(e),
@@ -147,7 +171,7 @@ impl<D: SectorIo> DeviceRw<D> {
                 Err(e) => return Err(e),
             }
             // A run that stops inside a sector can't be continued from there.
-            if got % SECTOR != 0 {
+            if got % self.sector != 0 {
                 break;
             }
         }
@@ -159,7 +183,7 @@ impl<D: SectorIo> DeviceRw<D> {
         while put < len {
             let from = &self.buf[at + put..at + len];
             match self.dev.write_at(from, start + put as u64) {
-                Ok(n) if n > 0 && n % SECTOR == 0 => put += n,
+                Ok(n) if n > 0 && n % self.sector == 0 => put += n,
                 Ok(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::WriteZero,
@@ -194,11 +218,11 @@ impl<D: SectorIo> Read for DeviceRw<D> {
             return Ok(0);
         }
         if !self.holds(self.pos) {
-            let within = (self.pos % SECTOR as u64) as usize;
-            let want = (within + out.len().min(CHUNK)).div_ceil(SECTOR) * SECTOR;
+            let within = (self.pos % self.sector as u64) as usize;
+            let want = (within + out.len().min(CHUNK)).div_ceil(self.sector) * self.sector;
             let start = self.pos - within as u64;
             let left = (self.len - start).min(CHUNK as u64) as usize;
-            self.load(start, want.min(left.div_ceil(SECTOR) * SECTOR))?;
+            self.load(start, want.min(left.div_ceil(self.sector) * self.sector))?;
             if !self.holds(self.pos) {
                 return Ok(0);
             }
@@ -217,48 +241,48 @@ impl<D: SectorIo> Write for DeviceRw<D> {
             return Ok(0);
         }
         self.check_end()?;
-        let within = (self.pos % SECTOR as u64) as usize;
+        let within = (self.pos % self.sector as u64) as usize;
         let start = self.pos - within as u64;
         let whole = data
             .len()
             .min((self.len - self.pos).min(CHUNK as u64) as usize)
-            / SECTOR;
+            / self.sector;
         if within == 0 && whole > 0 {
-            let mut n = (whole * SECTOR).min(self.max_io);
+            let mut n = (whole * self.sector).min(self.max_io);
             self.held = (0, 0);
             self.buf[..n].copy_from_slice(&data[..n]);
             self.dirty = true;
             if let Err(e) = self.write_run(0, n, start) {
                 // The same refusal a USB floppy drive gives a large read (R19).
-                if n == SECTOR || self.write_run(0, SECTOR, start).is_err() {
+                if n == self.sector || self.write_run(0, self.sector, start).is_err() {
                     return Err(e);
                 }
-                self.max_io = SECTOR;
-                n = SECTOR;
+                self.max_io = self.sector;
+                n = self.sector;
             }
             self.held = (start, n);
             self.pos += n as u64;
             return Ok(n);
         }
         if !self.holds(start) {
-            self.load(start, SECTOR)?;
+            self.load(start, self.sector)?;
         }
         let at = if self.holds(start) {
             (start - self.held.0) as usize
         } else {
             self.held.1
         };
-        if self.held.1 < at + SECTOR {
+        if self.held.1 < at + self.sector {
             self.held = (0, 0);
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "could not read the whole sector to change part of it",
             ));
         }
-        let n = data.len().min(SECTOR - within);
+        let n = data.len().min(self.sector - within);
         self.buf[at + within..at + within + n].copy_from_slice(&data[..n]);
         self.dirty = true;
-        if let Err(e) = self.write_run(at, SECTOR, start) {
+        if let Err(e) = self.write_run(at, self.sector, start) {
             self.held = (0, 0);
             return Err(e);
         }
@@ -298,6 +322,7 @@ mod tests {
     struct RawDisk {
         bytes: Arc<Mutex<Vec<u8>>>,
         max_io: usize,
+        sector: usize,
     }
 
     impl RawDisk {
@@ -305,11 +330,12 @@ mod tests {
             Self {
                 bytes: Arc::new(Mutex::new(bytes)),
                 max_io,
+                sector: SECTOR,
             }
         }
 
         fn check(&self, len: usize, offset: u64) -> io::Result<()> {
-            if len % SECTOR != 0 || offset % SECTOR as u64 != 0 || len > self.max_io {
+            if len % self.sector != 0 || offset % self.sector as u64 != 0 || len > self.max_io {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "EINVAL"));
             }
             Ok(())
@@ -341,10 +367,16 @@ mod tests {
     /// Random reads, writes and seeks match a plain in-memory file at every step.
     #[test]
     fn unaligned_access_matches_a_plain_file() {
-        for max_io in [CHUNK, SECTOR] {
-            let size = 300 * SECTOR;
+        for (max_io, sector) in [
+            (CHUNK, SECTOR),
+            (SECTOR, SECTOR),
+            (CHUNK, 4096),
+            (4096, 4096),
+        ] {
+            let size = 304 * SECTOR;
             let start: Vec<u8> = (0..size).map(|i| (i * 7 / 3) as u8).collect();
-            let disk = RawDisk::new(start.clone(), max_io);
+            let mut disk = RawDisk::new(start.clone(), max_io);
+            disk.sector = sector;
             let mut dev = DeviceRw::new(disk.clone(), size as u64);
             let mut plain = io::Cursor::new(start);
             let mut seed = 0x2545_F491_4F6C_DD1Du64;

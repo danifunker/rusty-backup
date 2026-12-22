@@ -847,5 +847,12 @@ mod tests {
         crate::fat::set_fat_clean_flags(&mut cur, 0, &mut |_| {}).unwrap();
         assert!(!grown);
         assert_eq!(cur.get_ref()[..512], before[..]);
+        assert!(crate::fat::lacks_bpb(&mut cur, 0));
+        // On a bigger target the length no longer names a format; the boot code is still code.
+        let mut big = cur.into_inner();
+        big.resize(1_474_560, 0);
+        let mut cur = Cursor::new(big);
+        crate::fat::patch_bpb_hidden_sectors(&mut cur, 0, 0, &mut |_| {}).unwrap();
+        assert_eq!(cur.get_ref()[..512], before[..]);
     }
 }
