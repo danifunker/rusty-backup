@@ -1866,6 +1866,7 @@ dependencies = [
  "anyhow",
  "disk-core",
  "flate2",
+ "lzma-rs",
  "tempfile",
  "zstd 0.13.6",
 ]

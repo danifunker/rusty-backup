@@ -184,7 +184,10 @@ crates/fs-unix/src/reiserfs*	case:reiser
 crates/fs-unix/src/vxfs*	case:vxfs
 crates/fs-unix/src/romfs*	case:romfs
 crates/fs-unix/src/uwbfs*	case:uwbfs
+crates/fs-unix/src/omfs*	case:omfs
+crates/fs-unix/src/ocfs2*	case:ocfs2
 crates/dsk-vm/src/ewf*	case:ewf
+crates/dsk-vm/src/aff*	case:convert.aff
 crates/dsk-vm/src/pc98*	case:pc98
 crates/fs-unix/src/f2fs*	case:f2fs
 crates/fs-unix/src/nilfs2*	case:nilfs2

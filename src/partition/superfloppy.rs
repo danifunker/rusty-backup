@@ -180,6 +180,14 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // OMFS (Rio Karma, ReplayTV): a superblock at byte 256.
+    if fs_unix::omfs::looks_like_omfs(reader, 0) {
+        return Some("omfs".to_string());
+    }
+    // OCFS2: an inode-shaped superblock in block 2, whatever the block size.
+    if fs_unix::ocfs2::looks_like_ocfs2(reader, 0) {
+        return Some("ocfs2".to_string());
+    }
     // TRS-80 DOSes: a directory whose names all match its hash table.
     if fs_8bit::trsdos::looks_like_trsdos(reader, 0) {
         return Some("TRSDOS".to_string());

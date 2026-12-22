@@ -81,6 +81,11 @@ fs.eightbit.sedoric	repo:tests/fixtures/oric/sedoric.dsk.zst	12987	21b5cd4b85198
 fs.eightbit.n88	repo:tests/fixtures/n88/basic-2d.d88.zst	3175	b284061e7c11bc02643ade7a36a34e740e6ce4fc515fb095d13e2633d9f6e304		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
 fs.eightbit.spartados	repo:tests/fixtures/atari/sparta-dd.atr.zst	2587	7e4193950eef8f1b7ce89cbf478bd1573a8b6fe4ab07c66c26cdc53a0ae2a490		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
 fs.eightbit.mydos	repo:tests/fixtures/atari/mydos-dd.atr.zst	821	ca295269677c826b705079439431af31aa00dd74e46a52312fcab2cfd6f88bd0		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.ocfs2	repo:tests/fixtures/ocfs2/ocfs2.img.zst	42024	e20d4a53417e7277c0f4870c25703109274ab0b35640e0540e100a7243efd26c		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/ocfs2/README.md
+convert.aff.zlib	repo:tests/fixtures/aff/zlib.aff.zst	213523	58ad1e5624d426f8f27e4b857154f4e6161e45a7cc4ab39c68172d4ed9820f9d		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/aff/README.md
+convert.aff.lzma	repo:tests/fixtures/aff/lzma.aff.zst	280220	ca0f76880951e8135d4e4f9fa54298bf8ebba43b6a90f1d50408a6279add0e5e		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/aff/README.md
+convert.aff.plain	repo:tests/fixtures/aff/plain.aff.zst	280996	a135fe25fbe30b869364ed17a9fc32b7ecc43e746840cc7cc081146fc8686506		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/aff/README.md
+fs.omfs	repo:tests/fixtures/omfs/omfs.img.zst	17008	ecea99227c668de5e3048e4d471f51ee2c0e0ceac8f39b5f701a74e2c986a332		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/omfs/README.md
 fs.uwbfs	repo:tests/fixtures/uwbfs/uwbfs.img.zst	1969	ac4aa302f4ecc2fc8e0dc394422907f7fc450ab82807bccc67786f5cc08f2ba9		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/uwbfs/README.md
 fs.romfs.genromfs.image	repo:tests/fixtures/romfs/fs.romfs.zst	12701	df33bd1f206754b410662ce1d0fa59d63fcad20850554d4656cc97fe4ca91347		committed-in-repo	yes	synthetic-minimal	genromfs -V RBROMFS, hard link + symlink
 fs.ubifs.lzo.bare	repo:tests/fixtures/ubifs/lzo.ubifs.zst	21337	20a68c5ca81bbd7faf137f8db191672d2bbd379d721c83bf6328c93e710aa0a7		committed-in-repo	yes	synthetic-minimal	mkfs.ubifs 2.3.0 -m 512 -e 15872 -x lzo, 121-entry folder, hole, hard link

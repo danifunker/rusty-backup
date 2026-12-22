@@ -13,6 +13,8 @@
 //! | `early-linux` | [`early_linux`] | the original Linux extfs (1992) and xiafs (1993): read-only |
 //! | `f2fs` | [`f2fs`] | F2FS: read-only |
 //! | `nilfs2` | [`nilfs2`] | NILFS2, newest checkpoint: read-only |
+//! | `ocfs2` | [`ocfs2`] | OCFS2 (Oracle cluster filesystem): read-only |
+//! | `omfs` | [`omfs`] | OMFS (Rio Karma, ReplayTV): read-only |
 //! | `gfs2` | [`gfs2`] | GFS2: read-only |
 //! | `romfs` | [`romfs`] | Linux romfs (`-rom1fs-`): read-only |
 //! | `uwbfs` | [`uwbfs`] | UnixWare / SCO boot filesystem: read-only |
@@ -69,12 +71,16 @@ pub mod minix;
 pub mod minix_fsck;
 #[cfg(feature = "nilfs2")]
 pub mod nilfs2;
+#[cfg(feature = "ocfs2")]
+pub mod ocfs2;
 #[cfg(feature = "ofs")]
 pub mod ofs;
 #[cfg(feature = "ofs")]
 pub mod ofs_fsck;
 #[cfg(feature = "ofs")]
 pub mod ofs_write;
+#[cfg(feature = "omfs")]
+pub mod omfs;
 #[cfg(feature = "reiserfs")]
 pub mod reiserfs;
 #[cfg(feature = "romfs")]

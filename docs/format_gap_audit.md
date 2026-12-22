@@ -33,7 +33,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | ~~P0~~ (shipped) | Picker extensions `.vfd .flp .360 .720 .12 .144 .288` | TotalImage | XS | Plain sector images that already open by content |
 | P2 | Lisa **BLU** (Basic Lisa Utility) | Aaru | S | ProFile / Widget dumps; we already read LisaFS and Profile volumes |
 | P2 | PCjs `.json` | TotalImage | S | Content-detected; never associate `.json` |
-| P3 | Forensic containers **EWF2 `.Ex01`**, **AFF / AFF4** | Aaru | M | Archives (e.g. donated vintage drives) are often imaged this way |
+| P3 | Forensic containers **EWF2 `.Ex01`**, **AFF4** | Aaru | M | Archives (e.g. donated vintage drives) are often imaged this way |
 | P3 | Other DOS floppy imagers: DiskDupe `.ddi`, SaveDskF, HD-Copy, MaxiDisk, DRI DiskCopy, Apridisk, CrunchDisk, Snatch-It, WinCatch / WCDiskImage, TheDuplicator, RayDIM, QRST, Xpack | Aaru | S each | Long tail; batch them behind the TeleDisk work |
 | P3 | NTBackup: **MTF** (`.bkf`) + SIMH **`.tap`** | TotalImage | M | Also the first piece of OPEN-WORK §3.6's tape layer |
 | P3 | UDF **VAT** (packet-written CD-RW) + **metadata partition** (2.50+) | both | M | In `opticaldiscs-rs`; crate bump + publish |
@@ -128,6 +128,14 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 - **TRS-80 DOSes, Oric Sedoric, SAMDOS / MasterDOS, N88-BASIC, SpartaDOS and MyDOS** were shipped on
   2026-12-22 (`fs-8bit` 0.2.3), read-only, with the JV3, DMK, `MFM_DISK` and SAD containers
   (`dsk-floppy` 0.2.2). The disks used to check them are synthetic, so real ones are still wanted.
+
+- **OCFS2** (not on the original list) was shipped on 2026-12-22 (`fs-unix` 0.3.7), read-only, checked
+  against a volume the Linux driver wrote.
+
+- **AFF** (P3) was shipped on 2026-12-22 (`dsk-vm` 0.2.2), read-only, checked against afflib.
+
+- **OMFS** (not on the original list) was shipped on 2026-12-22 (`fs-unix` 0.3.7), read-only, checked
+  against the Linux driver.
 
 ## Already covered (no action)
 

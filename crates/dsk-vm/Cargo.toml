@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Virtual-machine disk images: VHD (fixed / dynamic), VMDK (flat and sparse) and QCOW2, read, write and edit in place; VDI, VHDX, Parallels, QED and EnCase E01, read-only; PC-98 emulator disks"
+description = "Virtual-machine disk images: VHD (fixed / dynamic), VMDK (flat and sparse) and QCOW2, read, write and edit in place; VDI, VHDX, Parallels, QED, EnCase E01 and AFF, read-only; PC-98 emulator disks"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["vhd", "vmdk", "qcow2", "virtualization", "disk-image"]
@@ -19,6 +19,7 @@ rust173-polyfill = ["disk-core/rust173-polyfill"]
 disk-core = { path = "../disk-core", version = "0.3.1", default-features = false }
 anyhow = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lzma-rs = "0.3.0"
 
 [dev-dependencies]
 tempfile = "3"

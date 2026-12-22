@@ -15,6 +15,8 @@ Unix-family filesystems, one Cargo feature each:
 | `early-linux` | the original Linux extfs (1992) and xiafs (1993) | read |
 | `f2fs` | F2FS | read |
 | `nilfs2` | NILFS2, at the newest checkpoint | read |
+| `ocfs2` | OCFS2 (Oracle cluster filesystem) | read |
+| `omfs` | OMFS (Rio Karma, ReplayTV) | read |
 | `gfs2` | GFS2 | read |
 | `romfs` | Linux romfs (`-rom1fs-`) | read |
 | `uwbfs` | UnixWare / SCO boot filesystem (BFS) | read |

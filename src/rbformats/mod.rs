@@ -1515,6 +1515,8 @@ pub enum ImageFormat {
     },
     /// EnCase / EWF forensic image, read-only through [`dsk_vm::ewf::EwfReader`].
     Ewf { path: PathBuf, logical_size: u64 },
+    /// Advanced Forensic Format image, read-only through [`dsk_vm::aff::AffReader`].
+    Aff { path: PathBuf, logical_size: u64 },
     /// VDI, VHDX, Parallels or QED, read-only through [`dsk_vm::mapped::MappedReader`].
     VmMapped {
         path: PathBuf,
@@ -1601,6 +1603,9 @@ impl ImageFormat {
                 ..
             } => {
                 format!("QCOW2 v{} (disk: {} bytes)", version, logical_size)
+            }
+            ImageFormat::Aff { logical_size, .. } => {
+                format!("AFF (disk: {logical_size} bytes)")
             }
             ImageFormat::Ewf { logical_size, .. } => {
                 format!("EnCase E01 (disk: {logical_size} bytes)")
@@ -1816,6 +1821,13 @@ pub fn detect_image_format_with_path(file: File, path: Option<&Path>) -> Result<
         file.seek(SeekFrom::Start(0))?;
         let mut head = [0u8; 512];
         if file.read_exact(&mut head).is_ok() {
+            if let (true, Some(p)) = (dsk_vm::aff::looks_like_aff(&head), path) {
+                let logical_size = dsk_vm::aff::AffReader::open(p)?.len();
+                return Ok(ImageFormat::Aff {
+                    path: p.to_path_buf(),
+                    logical_size,
+                });
+            }
             if let (true, Some(p)) = (dsk_vm::ewf::looks_like_ewf(&head), path) {
                 let logical_size = dsk_vm::ewf::EwfReader::open(p)?.len();
                 return Ok(ImageFormat::Ewf {
@@ -2156,6 +2168,10 @@ pub fn wrap_image_reader(file: File, format: ImageFormat) -> Result<(BoxReadSeek
             drop(file);
             let reader = qcow2::Qcow2Reader::open(File::open(&path)?)?;
             Ok((Box::new(reader), logical_size))
+        }
+        ImageFormat::Aff { path, logical_size } => {
+            drop(file);
+            Ok((Box::new(dsk_vm::aff::AffReader::open(&path)?), logical_size))
         }
         ImageFormat::Ewf { path, logical_size } => {
             drop(file);

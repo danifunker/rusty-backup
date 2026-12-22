@@ -1,0 +1,23 @@
+# Tier 2 - OMFS, from mkomfs.py with files added by the Linux driver.
+
+[meta]
+tier = 2
+group = "fs.omfs"
+description = "Open, list and extract an OMFS volume."
+
+[[case]]
+id = "read.omfs"
+description = "A folder lists and a file with a chained extent table extracts exactly"
+fixture = "fs.omfs"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["omfs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/newdir"]
+expect_exit = 0
+stdout_contains = ["copy"]
+[[case.step]]
+args = ["get", "{fixture}", "/big.txt", "{scratch}/big.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/big.txt", sha256 = "c375916554350c2275ea77a8b9d026016320d6b03f341e0adaf80942700fc7ef" }]

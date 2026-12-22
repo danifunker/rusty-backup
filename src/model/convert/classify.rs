@@ -74,7 +74,9 @@ pub fn kind_of_extension(path: &Path) -> Option<ImageKind> {
         | "dsk" | "imd" | "td0" | "cqm" | "nib" | "nb2" | "jv1" | "jv3" | "dmk" | "mgt" | "sad"
         | "fdi" | "a2r" => ImageKind::Floppy,
         "vhd" | "vmdk" | "vdi" | "vhdx" | "hdd" | "qed" | "qcow2" | "qcow" | "hdf" | "hdz"
-        | "hfv" | "hda" | "hds" | "hdi" | "nhd" | "e01" | "gho" | "dmg" => ImageKind::HardDisk,
+        | "hfv" | "hda" | "hds" | "hdi" | "nhd" | "e01" | "aff" | "gho" | "dmg" => {
+            ImageKind::HardDisk
+        }
         _ => return None,
     })
 }
@@ -237,6 +239,9 @@ fn mapped_vm_disk(path: &Path) -> Option<&'static str> {
     let head = crate::compat::read_head(path, 512).ok()?;
     if dsk_vm::ewf::looks_like_ewf(&head) {
         return Some("EnCase E01");
+    }
+    if dsk_vm::aff::looks_like_aff(&head) {
+        return Some("AFF");
     }
     let len = std::fs::metadata(path).ok()?.len();
     let mapped = dsk_vm::mapped::MappedKind::detect(&head).map(|k| k.name());

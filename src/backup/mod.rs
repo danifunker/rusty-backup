@@ -829,6 +829,7 @@ pub(crate) fn container_needing_decode(path: &std::path::Path) -> Option<&'stati
         crate::rbformats::ImageFormat::Qcow2 { .. } => Some("QCOW2"),
         crate::rbformats::ImageFormat::VmMapped { kind, .. } => Some(kind.name()),
         crate::rbformats::ImageFormat::Ewf { .. } => Some("EnCase E01"),
+        crate::rbformats::ImageFormat::Aff { .. } => Some("AFF"),
         crate::rbformats::ImageFormat::VmdkSparse { .. } => Some("sparse VMDK"),
         crate::rbformats::ImageFormat::VmdkFlat { .. } => Some("flat VMDK"),
         _ => Some("wrapped"),

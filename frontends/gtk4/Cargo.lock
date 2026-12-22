@@ -1135,6 +1135,8 @@ version = "0.2.2"
 dependencies = [
  "anyhow",
  "disk-core",
+ "flate2",
+ "lzma-rs",
 ]
 
 [[package]]

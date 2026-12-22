@@ -69,6 +69,7 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "nhd",
     "fdi",
     "e01",
+    "aff",
     "s01",
     "gho",
     "ghs",
@@ -458,7 +459,7 @@ mod tests {
                 "vm container",
                 &[
                     "qcow2", "qcow", "vmdk", "vdi", "vhdx", "hdd", "hds", "qed", "hdi", "nhd",
-                    "fdi", "e01", "s01",
+                    "fdi", "e01", "s01", "aff",
                 ],
             ),
         ];

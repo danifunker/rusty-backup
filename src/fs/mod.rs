@@ -430,6 +430,8 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "omfs" => "OMFS",
+        "ocfs2" => "OCFS2",
         "TRSDOS" => "TRSDOS",
         "SAMDOS" => "SAMDOS",
         "Sedoric" => "Sedoric",
@@ -514,6 +516,14 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // OMFS (Rio Karma, ReplayTV): a superblock at byte 256.
+    if fs_unix::omfs::looks_like_omfs(reader, partition_offset) {
+        return "omfs";
+    }
+    // OCFS2: an inode-shaped superblock in block 2, whatever the block size.
+    if fs_unix::ocfs2::looks_like_ocfs2(reader, partition_offset) {
+        return "ocfs2";
     }
     // TRS-80 DOSes: a directory whose names all match its hash table.
     if fs_8bit::trsdos::looks_like_trsdos(reader, partition_offset) {
@@ -1030,6 +1040,8 @@ pub fn probe_0x83_fs_type<R: Read + Seek>(
         // plain 0x83 partition.
         "squashfs" => Some("SquashFS"),
         "cramfs" => Some("cramfs"),
+        "omfs" => Some("omfs"),
+        "ocfs2" => Some("ocfs2"),
         "f2fs" => Some("f2fs"),
         "nilfs2" => Some("nilfs2"),
         "gfs2" => Some("gfs2"),
@@ -2201,6 +2213,14 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "omfs" => Ok(Box::new(fs_unix::omfs::OmfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ocfs2" => Ok(Box::new(fs_unix::ocfs2::Ocfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "TRSDOS" => Ok(Box::new(fs_8bit::trsdos::open(reader, partition_offset)?)),
                 "SAMDOS" => Ok(Box::new(fs_8bit::samdos::open(reader, partition_offset)?)),
                 "Sedoric" => Ok(Box::new(fs_8bit::sedoric::open(reader, partition_offset)?)),
@@ -2478,6 +2498,14 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "omfs" => Ok(Box::new(fs_unix::omfs::OmfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ocfs2" => Ok(Box::new(fs_unix::ocfs2::Ocfs2Filesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3769,8 +3797,9 @@ pub fn is_amiga_sfs_type(s: &str) -> bool {
 pub fn gate_type_byte_for_hint(fs_hint: &str) -> u8 {
     match fs_hint {
         "HFS" | "HFS+" | "HFSX" => 0xAF,
-        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "f2fs"
-        | "nilfs2" | "gfs2" | "ubifs" | "xiafs" | "extfs" | "erofs" | "jffs2" | "romfs" => 0x83,
+        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "omfs"
+        | "ocfs2" | "f2fs" | "nilfs2" | "gfs2" | "ubifs" | "xiafs" | "extfs" | "erofs"
+        | "jffs2" | "romfs" => 0x83,
         "ProDOS" => 0xA8,
         "FAT" => 0x0C,
         "NTFS" | "exFAT" | "HPFS" => 0x07,
@@ -3926,6 +3955,8 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "omfs"
+            | "ocfs2"
             | "TRSDOS"
             | "SAMDOS"
             | "Sedoric"
@@ -4838,6 +4869,8 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "omfs",
+            "ocfs2",
             "TRSDOS",
             "SAMDOS",
             "Sedoric",

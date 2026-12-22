@@ -709,6 +709,7 @@ readable.
 | TeleDisk (`.td0`), CopyQM (`.cqm`) | Yes | No | The Sydex archives much of the old PC and CP/M floppy software is kept in. TeleDisk's plain and "advanced compression" files both open, whatever they are named; the method TeleDisk 1.x used does not. Sectors recorded with an error are listed as they are for ImageDisk. |
 | PC-98 emulator disks (`.hdi`, `.nhd`, `.hdd`, `.fdi`) | Yes | Edit in place | Anex86, T98-Next and Virtual98 images, as Neko Project and DOSBox-X also use them: a header and then plain sectors, recognised by content. |
 | EnCase / EWF (`.E01`, `.s01`) | Yes | No | Forensic images from EnCase, FTK Imager and `ewfacquire`, compressed or not, in one file or split (open the first segment). EnCase 7's `.Ex01` is not read. |
+| AFF (`.aff`) | Yes | No | Forensic images in the Advanced Forensic Format, version 3: uncompressed, zlib or LZMA. Encrypted, bzip2, `.afd` / `.afm` and AFF4 images are not read. |
 | Apple II nibble (`.nib`, `.nb2`) | Yes | No | Raw 5.25" track bytes, 35 or 40 tracks, decoded like a WOZ. DOS 3.2 (13-sector) disks are not supported. |
 | HFE bitstream image (`.hfe`) | Yes | No | HxC Floppy Emulator format, v1 (`HXCPICFE`) and v3 (`HXCHFEV3`, with its bit-rate / skip-bits / weak-bit opcodes), as Greaseweazle and HxC write it. The cells become flux intervals and go through the same MFM decoder. Checked on Greaseweazle-written v1 and v3 images of the ICON disks: byte-identical to the sector dumps. |
 | MFM reader capture (`.emu`) | Yes | No | David Gesswein's MFM reader/emulator format: the raw MFM cells of an ST-506 hard disk, track by track, with the capture's command line. Decoded with the format it names; `Intel_iSBC_214` (ICON / LEXICON drives) is supported: CRC-checked IDs whose mark byte carries the cylinder's high bits, and 512-byte data fields with a 32-bit ECC. Decoded one track at a time into a temp file; unreadable sectors are zero-filled and listed like a KryoFlux set's. A real LEXICON ST-251 capture decodes byte-identical to its sector dump. Other sector formats are refused by name. |
@@ -779,6 +780,8 @@ inspect-tab Edit Mode.
 | F2FS | Yes | — | — | — | Samsung's flash filesystem from Android phones and SD cards. Shows the last checkpoint; compressed and encrypted files are listed but not read. |
 | NILFS2 | Yes | — | — | — | The log-structured Linux filesystem, at its newest checkpoint. |
 | GFS2 | Yes | — | — | — | Red Hat's cluster filesystem. The journals are not replayed. |
+| OCFS2 | Yes | — | — | — | Oracle's shared-disk cluster filesystem. The journal isn't replayed. The older OCFS is a different format. |
+| OMFS | Yes | — | — | — | The Rio Karma music player and ReplayTV recorders. Checked against the Linux driver, not a real unit's disk; byte-swapped ReplayTV disks are not recognised. |
 | extfs / Xia | Yes | — | — | — | The two Linux filesystems between Minix and ext2: the original extfs (1992) and Q. Frank Xia's xiafs (1993), also in a Minix (0x81) partition. |
 | romfs | Yes | — | — | — | Linux romfs (`-rom1fs-`), the tiny uncompressed read-only filesystem of boot ROMs and small initrds (`genromfs`). Hard links resolve; `.` and `..` entries are hidden. |
 | UnixWare BFS | Yes | — | — | — | The small boot filesystem UnixWare and SCO OpenServer keep `/stand` on (not the BeOS one). |
