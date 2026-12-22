@@ -346,8 +346,8 @@ as one **M** infrastructure piece rather than re-solving it per filesystem.
 
 Survey done 2026-05-31 to answer "can we reuse existing code instead of
 writing every outstanding filesystem from scratch?" The TotalImage part was
-refreshed on 2026-12-21; [`totalimage_gap_audit.md`](totalimage_gap_audit.md)
-has the current gaps and their priority.
+refreshed on 2026-12-21. [`format_gap_audit.md`](format_gap_audit.md) has the
+current gaps against TotalImage and Aaru, with priorities.
 
 ### TotalImage (`../TotalImage`)
 

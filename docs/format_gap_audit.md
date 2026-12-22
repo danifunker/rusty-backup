@@ -1,0 +1,90 @@
+# Format gap audit: TotalImage and Aaru (2026-12-21)
+
+A format-by-format comparison of Rusty Backup's `main` (`ddd6c98f`) with two
+other disk-image tools:
+
+- [TotalImage](https://github.com/TotalImage/TotalImage), commit `9cc43c0`
+  (2026-11-30). MIT, C# / WinForms.
+- [Aaru](https://github.com/aaru-dps/Aaru) (formerly DiscImageChef), commit
+  `9798a85` (2026-12-11). LGPL-2.1-or-later, C#.
+
+The optical side counts what the `opticaldiscs` crate (0.16.3) already reads.
+
+This audit refreshes the 2026-05-31 survey in
+[`full_MiSTer_support_status.md`](full_MiSTer_support_status.md) § Prior art.
+
+**Licensing.** TotalImage code can be ported with attribution. Aaru is LGPL,
+so a port is a derived work under LGPL; [`license_audit.md`](license_audit.md)
+already tracks one such case (`shrinkwrap.rs`). Most of our crates are MIT,
+so for Aaru, reimplement from the on-disk layout and cite Aaru as a reference
+for facts, the way `partition/x68k.rs` was done. Don't port Aaru code.
+
+**Read vs edit.** Aaru reads filesystems read-only and never writes one. Where
+both tools cover a format, we are usually ahead: we edit, resize and fsck.
+The gaps below are formats we can't open at all.
+
+## Merged priority list
+
+The ranking puts our users first: DOS / Win 9x / early-Linux media, vintage
+Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
+
+| # | Gap | Source | Effort | Why |
+|---|---|---|---|---|
+| P0 | Picker extensions `.vfd .flp .360 .720 .12 .144 .288` | TotalImage | XS | Plain sector images that already open by content |
+| P1 | BPB-less FAT detection + floppy geometry table (DMF, 1722K, 8", Victor 9000, Tandy 2000, Apricot, Z-100) | TotalImage | S-M | DOS 1.x 160/180/320K and some ST / MSX disks fail to open today |
+| P1 | **TeleDisk `.td0`** (incl. LZH "advanced compression") and **CopyQM `.cqm`** | Aaru | S-M | The two commonest DOS-era floppy archive formats; much of the online PC floppy archive is in them |
+| P1 | **OnTrack Disk Manager / EZ-Drive / other MBR overlays** (`MBR.DiskManager`, `MBR.BootManager`, `MBR.Aap`) | Aaru | S-M | Win 9x-era IDE drives over 528 MB. Today `mbr_gap.bin` keeps the overlay's bytes but we don't parse the shifted table, so the partitions behind it are invisible |
+| P2 | Apple II **`.nib`** | Aaru | S | Common on Apple II archives, MiSTer Apple II core. Denibblise via the existing WOZ GCR path |
+| P2 | Lisa **BLU** (Basic Lisa Utility) | Aaru | S | ProFile / Widget dumps; we already read LisaFS and Profile volumes |
+| P2 | **VirtualBox VDI**, **Hyper-V VHDX**, **Parallels `.hdd`**, QEMU **QED** | Aaru | M (S each after the first) | Emulator / VM disks people keep old installs in; slots into `dsk-vm` beside VMDK / QCOW2 |
+| P2 | PC-98: **IPL partition table** + Anex86 `.fdi`/`.hdi`, T98-Next `.nhd`, T98 `.hdd`, Virtual98 `.hdd` | both | S each + M for the table | Without the partition table, PC-98 HDDs open only as blobs |
+| P2 | PCjs `.json` | TotalImage | S | Content-detected; never associate `.json` |
+| P3 | Forensic containers **EWF `.E01`/`.Ex01`**, **AFF / AFF4** | Aaru | M | Archives (e.g. donated vintage drives) are often imaged this way; EWF is zlib chunks + a table |
+| P3 | Other DOS floppy imagers: DiskDupe `.ddi`, SaveDskF, HD-Copy, MaxiDisk, DRI DiskCopy, Apridisk, CrunchDisk, Snatch-It, WinCatch / WCDiskImage, TheDuplicator, RayDIM, QRST, Xpack | Aaru | S each | Long tail; batch them behind the TeleDisk work |
+| P3 | NTBackup: **MTF** (`.bkf`) + SIMH **`.tap`** | TotalImage | M | Also the first piece of OPEN-WORK §3.6's tape layer |
+| P3 | UDF **VAT** (packet-written CD-RW) + **metadata partition** (2.50+) | both | M | In `opticaldiscs-rs`; crate bump + publish |
+| P3 | Compressed / proprietary ISO wrappers: UltraISO `.isz`, PowerISO `.daa`, MagicISO `.uif`, BlindWrite `.b5t/.b6t`, EasyCD, WinOnCD | Aaru | M each | Early-2000s download archives; `opticaldiscs-rs` |
+| P3 | **Xbox**: FATX + the fixed Xbox HDD partition layout | Aaru | M | Xbox HDD backups are a big retro-scene use; GDFX discs already read |
+| P3 | **RT-11** filesystem | Aaru | S | Small, flat; PDP-11 RL01/RL02/RX images |
+| P4 | Flux: HxC Stream, DiscFerret | Aaru | S-M | We already read KryoFlux / SCP / HFE / A2R / EMU |
+| P4 | Partition schemes: DEC / Ultrix, Acorn (RISC iX, Linux-on-FileCore), Apricot, Xenix `divvy`, AIX minidisk, DragonFly `disklabel64`, Plan 9, Rio Karma | Aaru | S each | Niche; add when a real disk turns up |
+| P4 | **PS2** APA partitions + Sony PFS | Aaru | L | PS2 HDD backups (OPL); large, own track |
+| P4 | Novell **NetWare** NWFS 286 / 386, NSS | Aaru | L | Vintage servers; real but rare |
+| P4 | Unix long tail: SCO DTFS / HTFS, `dump(8)`, Xia, original Linux extfs, Locus, UNICOS, JXFS | Aaru | S-M each | Xia / extfs are 1992-93 Linux; very rare |
+| P4 | Eastern-bloc / 8-bit: AODOS, MicroDOS (BK-0010), ECMA-67, MiniDisc MDFS, Solar_OS | Aaru | S each | Add on request |
+| P4 | Redumper, SVOD, Wii U `.wux` | Aaru | M | Console preservation, outside our scope so far |
+| P5 | Windows CE IMGFS + `MSFLSH50` flash table | TotalImage | L | PocketPC ROMs; candidate for OPEN-WORK §9 |
+| P5 | Modern / out of scope: F2FS, NILFS2, ZFS, ReFS, Reiser4, HAMMER, cramfs, Fossil, VMFS, AtheOS, HPOFS, AaruFormat `.aaruf` | Aaru | - | Not vintage media. cramfs is the one cheap exception if embedded-Linux dumps come up |
+
+## Already covered (no action)
+
+**Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,
+XFS, btrfs, SquashFS, Minix, UFS, System V / Xenix, UNIX BFS, VxFS, EFS,
+LIF, ODS-2/5, QNX 4/6, RBF, UCSD, ProDOS, DOS 3.3, MFS / HFS / HFS+ / APFS,
+LisaFS, AFFS / PFS3 / SFS, ADFS, CBM, CP/M, BeFS / BeOS OFS.
+
+**Optical.** ISO 9660 / High Sierra / Joliet, UDF 1.02-2.01, Opera,
+GameCube / Wii, Xbox GDFX.
+
+**Partition tables.** MBR, GPT, APM, RDB, Atari AHDI, Sun, NeXT, SGI, BSD,
+Human68k, Solaris / SysV VTOC.
+
+**Containers.** VHD, VMDK, QCOW / QCOW2, UDIF / NDIF / DC42 / DART, 2MG,
+A2R, KryoFlux, SCP, IMD, D88, DIM, CPC DSK, CHD, CUE/BIN, CloneCD, Alcohol
+MDS / MDX, Nero NRG, cdrdao TOC, DiscJuggler, GDI, CSO, IMZ / ZIP,
+PartClone (Clonezilla).
+
+TotalImage also has a pending-changes editor, a hash calculator and shell
+integration. Our equivalents are sync-boundary edits, checksum sidecars and
+OS associations.
+
+## TotalImage-specific notes
+
+- **BPB-less FAT.** Port `FatFactory.cs` (MIT). It infers the geometry from
+  image size, media byte and a validated pair of FATs (4 rounds), and tries
+  the BPB at 0x04 (Z-100) and 0x50 (Apricot). It special-cases Acorn DOS 800K
+  and Victor 9000. `FloppyGeometry.cs` gives the table, which also feeds the
+  `new volume fat` presets. The work belongs in `crates/fs-pc`, with one test
+  per geometry. This was item A1 in `mister_filesystem_implementation_plan.md`.
+- **Anex86 `.fdi`.** It shares the extension with the Spectrum UKV `.fdi`.
+  Detect it from the header, never from the extension.
