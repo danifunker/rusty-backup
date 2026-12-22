@@ -423,7 +423,8 @@ or ported with attribution under our AGPL.
 | Sharp MZ FD | SharpMZ | Yes | Read done (`fs_8bit::sharpmz`) |
 | EOS | ColecoAdam | Yes | Read done (`fs_8bit::adam`) |
 | TI-99 FS | TI-99_4A | No | Ground-up |
-| ANDOS/CSIDOS, MicroDOS, Specialist-MX | BK0011M, Vector-06C, Specialist | No | Ground-up (niche) |
+| MicroDOS (Vector-06C) | Vector-06C | Partial | `cpm:vector_06c` preset, never checked on a disk |
+| ANDOS/CSIDOS, Specialist-MX | BK0011M, Specialist | No | Ground-up (niche) |
 
 ### Revised takeaway
 

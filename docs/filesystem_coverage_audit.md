@@ -381,9 +381,9 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 
 ### Low value (Soviet / hobby / research)
 
-- Finish the **ANDOS** and **QL Microdrive** scaffolds; **CSIDOS**,
-  **MicroDOS** (Vector-06C), **Specialist-MX**
-- **Reiser4**, **NILFS**, **F2FS**, **bcachefs**, **HAMMER/HAMMER2**
+- Finish the **QL Microdrive** scaffold; **CSIDOS**, **Specialist-MX**. **ANDOS** stays detect-only
+  (`docs/OPEN-WORK.md`)
+- **Reiser4**, **bcachefs**, **HAMMER/HAMMER2**
   (modern/experimental Linux & BSD — detected-not-read where they collide with
   supported magics)
 

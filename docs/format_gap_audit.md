@@ -38,8 +38,6 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P3 | NTBackup: **MTF** (`.bkf`) | TotalImage | M | Needs a real backup to check against |
 | P3 | UDF **VAT** (packet-written CD-RW) + **metadata partition** (2.50+) | both | M | In `opticaldiscs-rs`; crate bump + publish |
 | P3 | Compressed / proprietary ISO wrappers: UltraISO `.isz`, PowerISO `.daa`, MagicISO `.uif`, BlindWrite `.b5t/.b6t`, EasyCD, WinOnCD | Aaru | M each | Early-2000s download archives; `opticaldiscs-rs` |
-| P3 | **Xbox**: FATX + the fixed Xbox HDD partition layout | Aaru | M | Xbox HDD backups are a big retro-scene use; GDFX discs already read |
-| P3 | **RT-11** filesystem | Aaru | S | Small, flat; PDP-11 RL01/RL02/RX images |
 | P4 | Flux: HxC Stream, DiscFerret | Aaru | S-M | We already read KryoFlux / SCP / HFE / A2R / EMU |
 | P4 | Partition schemes: DEC / Ultrix, Acorn (RISC iX, Linux-on-FileCore), Apricot, Xenix `divvy`, AIX minidisk, DragonFly `disklabel64`, Plan 9, Rio Karma | Aaru | S each | Niche; add when a real disk turns up |
 | P4 | **PS2** APA partitions + Sony PFS | Aaru | L | PS2 HDD backups (OPL); large, own track |
@@ -48,7 +46,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P4 | Eastern-bloc / 8-bit: AODOS, ECMA-67, MiniDisc MDFS, Solar_OS | Aaru | S each | Add on request |
 | P4 | Redumper, SVOD, Wii U `.wux` | Aaru | M | Console preservation, outside our scope so far |
 | P5 | Windows CE IMGFS + `MSFLSH50` flash table | TotalImage | L | PocketPC ROMs; candidate for OPEN-WORK §9 |
-| P5 | Modern / out of scope: ReFS, Reiser4, HAMMER, cramfs, Fossil, VMFS, AtheOS, HPOFS, AaruFormat `.aaruf` | Aaru | - | Not vintage media. cramfs is the one cheap exception if embedded-Linux dumps come up |
+| P5 | Modern / out of scope: ReFS, Reiser4, HAMMER, Fossil, VMFS, AtheOS, HPOFS, AaruFormat `.aaruf` | Aaru | - | Not vintage media |
 
 ## Shipped from this list
 

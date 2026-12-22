@@ -516,6 +516,29 @@ two archive toggles (`--expand-archives`; `--expand-gunzip` for NeXT), driving
 the same `run` functions the TUI wizard calls.
 
 
+### 6.4 XFS bulk deletes are very slow (logged 2026-12-22)
+
+`rb-cli rm IMAGE '/d/f*'` on XFS took 27 s for 1000 files and 77 s for 2000 (release build);
+ext4, NTFS and FAT take about 1.5 s for 1000. `churn.xfs-freeindex` passed in 23 s on 2026-11-01 and now
+exceeds its 15-minute limit; `churn.xfs-deep` deletes ten times as many.
+
+The likely cause is `0a751738` (LFI-024): the glob loop in `src/cli/verbs/rm.rs` now calls
+`lookup_child` before each delete, which lists the whole directory, and XFS reads every child's inode to
+do that. Confirm it, then give XFS a by-name lookup, keeping LFI-024's protection against stale handles.
+
+### 6.5 `convert --format chd-cd` makes a VHD from an SGI disc (logged 2026-12-22)
+
+`disc_of` in `src/model/convert/classify.rs` knows a raw disc only by its ISO 9660, UDF or High Sierra
+marks, so an SGI EFS CD `.iso` counts as a hard disk, and the requested `chd-cd` is dropped with exit 0. The
+`optical.chdcd` recipe in `produce.toml` fails on it. Honour an explicit disc format, or refuse it.
+
+### 6.6 Alto edits don't save in the Rust 1.73 build on Windows (logged 2026-12-22)
+
+`editable_rename_persists_to_pdi` and `editable_create_delete_persists_to_pdi` (`fs-xerox`) fail every time
+with "Access is denied" under `scripts/test-crates-msrv.sh` on Windows, and pass on the current toolchain.
+Probably `save_to` replaces the image while the volume still holds it open, which 1.73's `rename` refuses.
+The vintage Windows build would be affected; Linux runs don't show it.
+
 ---
 
 ## 7. User-side verification (not coding)
