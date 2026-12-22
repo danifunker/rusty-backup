@@ -8,6 +8,7 @@
 #![allow(clippy::incompatible_msrv)]
 
 pub mod cramfs;
+pub mod erofs;
 pub mod jffs2;
 pub mod squashfs;
 pub mod squashfs_edit;

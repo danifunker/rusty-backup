@@ -7,6 +7,8 @@ SquashFS 4.0 (the Linux kernel's read-only compressed filesystem, found in live 
 - **edit:** create, delete and rename through the `disk-core` editing trait; the image is rebuilt on sync, keeping unchanged files byte for byte
 - **verify:** a full structural traversal (SquashFS has no checksums, so this is not an fsck)
 
+Also **EROFS**, the read-only filesystem of Android system images and container layers: read only, uncompressed data (inline tails and whole blocks); compressed and chunk-based files are refused per file.
+
 Also **JFFS2**, the flash filesystem of routers and embedded boards: read only, in either byte order, with zlib, rtime and uncompressed nodes (LZO, LZMA and rubin are refused per file).
 
 Also **cramfs**, the older compressed read-only Linux filesystem (initrds, embedded and router firmware): read only, in either byte order, at any page size from 4 to 64 KiB, with holes and a 512-byte boot pad.

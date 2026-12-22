@@ -17,6 +17,11 @@ All notable changes to this crate are documented here. This project follows
   - Reads zlib, rtime, uncompressed and zero (hole) nodes. Newest versions win, and deleted names are
     hidden.
   - Refuses LZO, LZMA and rubin data per file.
+- `erofs`: a read-only EROFS reader for Android system images and container layers.
+  - Reads compact and extended inodes, flat-plain and inline-tail data, and multi-block
+    directories.
+  - Reads mtimes, including under the `mtime` compat feature.
+  - Refuses compressed and chunk-based files per file; their folders still list.
 
 ## 0.3.0
 

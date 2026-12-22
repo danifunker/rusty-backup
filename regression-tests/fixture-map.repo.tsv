@@ -51,3 +51,5 @@ fs.cramfs.be.image	repo:tests/fixtures/cramfs/be.cramfs.zst	20871	2b939f62165748
 fs.romfs.genromfs.image	repo:tests/fixtures/romfs/fs.romfs.zst	12701	df33bd1f206754b410662ce1d0fa59d63fcad20850554d4656cc97fe4ca91347		committed-in-repo	yes	synthetic-minimal	genromfs -V RBROMFS, hard link + symlink
 fs.jffs2.le.image	repo:tests/fixtures/jffs2/le.jffs2.zst	10241	31df46af6054bd29f6185ce25d88686353cdcb70c465b4bae438e644885f7ba0		committed-in-repo	yes	synthetic-minimal	mtd-utils mkfs.jffs2 -e 0x4000 -p
 fs.jffs2.be.image	repo:tests/fixtures/jffs2/be.jffs2.zst	10240	fe0cb4c96710ad984b4ea68cc11285b1cb292939a7e2c794ce9b30bfb9a0f92e		committed-in-repo	yes	synthetic-minimal	mtd-utils mkfs.jffs2 -e 0x4000 -p -b
+fs.erofs.plain.image	repo:tests/fixtures/erofs/plain.erofs.zst	12517	136cad1c25bd19e7c8beb6eb5f456047aa3a63b7cf56c649189e7465b7d410f0		committed-in-repo	yes	synthetic-minimal	erofs-utils mkfs.erofs -L RBEROFS
+fs.erofs.blocks.image	repo:tests/fixtures/erofs/blocks.erofs.zst	12489	982935fb148d7b3fcbdc17297088baed4a7e5e2b62f185f8ab73372a168bedc2		committed-in-repo	yes	synthetic-minimal	erofs-utils mkfs.erofs -L RBEROFS -E noinline_data

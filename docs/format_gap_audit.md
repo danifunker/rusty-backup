@@ -74,6 +74,9 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 - **JFFS2** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1). It is in neither tool's list. Checked
   against `mkfs.jffs2` images in both byte orders and with each compressor.
 
+- **EROFS** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1), uncompressed data only. It is in
+  neither tool's list. LZ4 / LZMA cluster decompression is a follow-up.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,

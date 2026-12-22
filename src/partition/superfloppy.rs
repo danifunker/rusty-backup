@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // EROFS (Android system images, container layers): magic 0xE0F5E1E2 at byte 1024.
+    if fs_squashfs::erofs::looks_like_erofs(reader, 0) {
+        return Some("erofs".to_string());
+    }
     // JFFS2 flash dump: a node with magic 0x1985 and a good header CRC at byte 0.
     if fs_squashfs::jffs2::looks_like_jffs2(reader, 0) {
         return Some("jffs2".to_string());
