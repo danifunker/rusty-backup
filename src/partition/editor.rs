@@ -239,6 +239,9 @@ pub fn apply_edits(
         PartitionTable::Overlay(o) => {
             bail!("this disk's table is behind {}; partition editing is not implemented (read / browse / back up only)", o.kind.name())
         }
+        PartitionTable::Pc98(_) => {
+            bail!("PC-98 partition-table editing is not implemented (read / browse / back up only)")
+        }
         PartitionTable::Xbox(_) => {
             bail!("an Xbox drive's partitions are fixed by the console and cannot be edited")
         }

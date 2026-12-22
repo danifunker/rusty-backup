@@ -344,8 +344,8 @@ and `ßa.txt` added clean.
 ### 3.8 Format gaps vs TotalImage and Aaru
 
 [`format_gap_audit.md`](format_gap_audit.md) (2026-12-21) ranks what TotalImage
-and Aaru open and we don't. Its P1 items have shipped. P2 covers Lisa BLU, the
-PC-98 partition table and its containers, and PCjs. Work top-down.
+and Aaru open and we don't. Its P1 items have shipped. P2 covers Lisa BLU
+and PCjs. Work top-down.
 
 ## 4. Clonezilla import — remaining gaps
 

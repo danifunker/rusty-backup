@@ -1,0 +1,24 @@
+# Tier 2 - EnCase forensic images made by libewf from one raw disk.
+
+[meta]
+tier = 2
+group = "container.ewf"
+description = "Convert each E01 back to the raw disk it was made from."
+
+[[case]]
+id = "convert.ewf.encase5"
+description = "encase5.E01 converts back to the exact raw disk"
+fixture = "disk.ewf.encase5"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/encase5.img", sha256 = "eb75239f73383175ec4a59695aa693e3f5af90cfea40024ec32cc6d3d2aa5424" }]
+
+[[case]]
+id = "convert.ewf.ftk"
+description = "ftk.E01 converts back to the exact raw disk"
+fixture = "disk.ewf.ftk"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/ftk.img", sha256 = "eb75239f73383175ec4a59695aa693e3f5af90cfea40024ec32cc6d3d2aa5424" }]

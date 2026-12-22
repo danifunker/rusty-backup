@@ -38,7 +38,14 @@ pub fn can_patch(table_type: &str) -> bool {
 pub fn restores_as_is_only(table_type: &str) -> bool {
     matches!(
         table_type,
-        "BSD" | "Apollo" | "HP-UX LVM" | "AIX LVM" | "Xbox" | "OnTrack Disk Manager" | "EZ-Drive"
+        "BSD"
+            | "Apollo"
+            | "HP-UX LVM"
+            | "AIX LVM"
+            | "Xbox"
+            | "OnTrack Disk Manager"
+            | "EZ-Drive"
+            | "PC-98"
     )
 }
 

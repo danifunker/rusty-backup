@@ -72,6 +72,7 @@ filesystem-*aware* value-adds (browse, edit, shrink, fsck) on top of that.
 | XFS (v4 / v5) | Auto | Yes (v4 edit) | Yes (v4) | No | Grow only (disk-layout + `xfs_growfs`) | check+repair | SGI IRIX 6.x, Linux |
 | JFS (JFS2) | Auto | Yes | **No** (read-only) | No | compaction | check+repair | IBM OS/2 Warp Server, AIX 5+, Linux JFS2 |
 | ReiserFS (v3.5 / v3.6) | Auto | Yes | **No** (read-only) | No | compaction | No | Linux, late-1990s → mid-2000s |
+| UnixWare BFS | Auto | Yes | No (read-only) | No | No | No | UnixWare, SCO OpenServer 5 `/stand` |
 | Minix (V1 / V2 / V3) | Auto | Yes | Yes | Yes | — | check+repair | Minix, early Linux (pre-ext); full quartet, fsck.minix-validated |
 | UFS / FFS (UFS1 / UFS2) | Auto | Yes | Yes | No | compaction | check+repair | 4.2/4.4BSD, FreeBSD, SunOS / Solaris, NeXTSTEP |
 
@@ -232,6 +233,8 @@ Gap: UDF 2.50+ metadata-partition discs (Blu-ray) are **detected only**.
 | EDSK / DSK (CPCEMU) | Yes | **No** | Amstrad CPC/PCW, Einstein, Oric |
 | ImageDisk (`.imd`) | Yes | No | Dunfield's per-track sector dumps, all record types; placed by physical side and the sector map (never the head map, which ICON fills with F0h / F2h); unavailable and data-error sectors join the flux fault report |
 | TeleDisk (`.td0`) / CopyQM (`.cqm`) | Yes | No | `dsk_floppy::{td0, cqm}`; TeleDisk 1.x compression refused |
+| PC-98 `.hdi` / `.nhd` / `.hdd` / `.fdi` | Yes | In place | `dsk_vm::pc98`, a window past the header |
+| EnCase `.E01` | Yes | No | `dsk_vm::ewf`; split images too |
 | Apple II `.nib` / `.nb2` | Yes | No | `dsk_apple::nib`, through the WOZ sector decoder |
 
 **Flux / low-level captures** (`src/rbformats/flux/`, all read-only; decoded to

@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // UnixWare / SCO boot filesystem: magic 1BADFACEh at byte 0.
+    if fs_unix::uwbfs::looks_like_uwbfs(reader, 0) {
+        return Some("uwbfs".to_string());
+    }
     // dump(8) tape of a Unix filesystem: a checksummed 1 KiB header.
     if dsk_tape::dump::looks_like_dump(reader, 0) {
         return Some("dump".to_string());

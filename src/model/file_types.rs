@@ -64,6 +64,12 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "vhdx",
     "hdd",
     "qed",
+    // PC-98 emulators (`hdd` is above), and EnCase forensic images.
+    "hdi",
+    "nhd",
+    "fdi",
+    "e01",
+    "s01",
     "gho",
     "ghs",
     "GHO",
@@ -443,7 +449,10 @@ mod tests {
             // writes `.qcow2` for its classic-Mac disks.
             (
                 "vm container",
-                &["qcow2", "qcow", "vmdk", "vdi", "vhdx", "hdd", "hds", "qed"],
+                &[
+                    "qcow2", "qcow", "vmdk", "vdi", "vhdx", "hdd", "hds", "qed", "hdi", "nhd",
+                    "fdi", "e01", "s01",
+                ],
             ),
         ];
         let exts = association_exts();

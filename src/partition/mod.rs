@@ -5,6 +5,7 @@ mod superfloppy;
 use part_tables::apm;
 use part_tables::apollo::ApolloDiskLabel;
 use part_tables::ddo::DriveOverlay;
+use part_tables::pc98::Pc98Table;
 use part_tables::xbox::XboxDiskLayout;
 /// `partition_type_string` of a Domain/OS logical volume.
 pub const APOLLO_LV_TYPE: &str = "apollo-lv";
@@ -56,7 +57,7 @@ pub use free::{
 };
 use rows::{
     apollo_partitions, bsd_partitions, hpux_lvm_partitions, lvm_rows, mbr_partitions,
-    solaris_slice_partitions, ts_map_partitions, xbox_partitions,
+    pc98_partitions, solaris_slice_partitions, ts_map_partitions, xbox_partitions,
 };
 pub use rows::{
     is_volume_view, partitions_with_volumes, volume_rows, APOLLO_RESERVED_ROW_INDEX,
@@ -127,6 +128,8 @@ pub enum PartitionTable {
     /// OnTrack Disk Manager or EZ-Drive disk: the table behind the overlay's decoy; read-only,
     /// see `part_tables::ddo`.
     Overlay(DriveOverlay),
+    /// NEC PC-98 hard disk; read-only table, see `part_tables::pc98`.
+    Pc98(Pc98Table),
     /// HP-UX LVM physical volume (HP-UX 10.x / 11.x), single-disk groups only;
     /// see `src/partition/lvm/hpux.rs`.
     HpuxLvm(HpuxLvm),
@@ -441,6 +444,9 @@ impl PartitionTable {
         if let Some(overlay) = DriveOverlay::detect(reader) {
             return Ok(PartitionTable::Overlay(overlay));
         }
+        if let Some(table) = Pc98Table::detect(reader) {
+            return Ok(PartitionTable::Pc98(table));
+        }
         reader
             .seek(SeekFrom::Start(0))
             .map_err(RustyBackupError::Io)?;
@@ -712,6 +718,7 @@ impl PartitionTable {
             | PartitionTable::Bsd(_)
             | PartitionTable::Apollo(_)
             | PartitionTable::Xbox(_)
+            | PartitionTable::Pc98(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_) => Some(raw),
             // Solaris `format(1M)` numbers slices from 0 and `index` keeps the
@@ -739,6 +746,7 @@ impl PartitionTable {
                 | PartitionTable::Apollo(_)
                 | PartitionTable::Xbox(_)
                 | PartitionTable::Overlay(_)
+                | PartitionTable::Pc98(_)
                 | PartitionTable::HpuxLvm(_)
                 | PartitionTable::AixLvm(_)
                 | PartitionTable::SolarisX86 { .. }
@@ -932,6 +940,7 @@ impl PartitionTable {
             PartitionTable::Apollo(label) => apollo_partitions(label),
             PartitionTable::Xbox(layout) => xbox_partitions(layout),
             PartitionTable::Overlay(overlay) => mbr_partitions(&overlay.mbr),
+            PartitionTable::Pc98(table) => pc98_partitions(table),
             PartitionTable::HpuxLvm(lvm) => hpux_lvm_partitions(lvm),
             PartitionTable::AixLvm(lvm) => {
                 lvm_rows("AIX LVM", &lvm.volumes, lvm.pp_start, Vec::new())
@@ -1253,6 +1262,7 @@ impl PartitionTable {
             PartitionTable::Apollo(_) => "Apollo",
             PartitionTable::Xbox(_) => "Xbox",
             PartitionTable::Overlay(o) => o.kind.name(),
+            PartitionTable::Pc98(_) => "PC-98",
             PartitionTable::HpuxLvm(_) => "HP-UX LVM",
             PartitionTable::AixLvm(_) => "AIX LVM",
             PartitionTable::SolarisX86 { .. } => "Solaris-x86",
@@ -1289,6 +1299,7 @@ impl PartitionTable {
             | PartitionTable::Bsd(_)
             | PartitionTable::Apollo(_)
             | PartitionTable::Xbox(_)
+            | PartitionTable::Pc98(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::SolarisX86 { .. }
@@ -1363,6 +1374,7 @@ mod type_name_parity {
             PartitionTable::Apollo(_) => 17,
             PartitionTable::Xbox(_) => 18,
             PartitionTable::Overlay(_) => 19,
+            PartitionTable::Pc98(_) => 20,
         }
     }
 

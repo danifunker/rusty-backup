@@ -3296,6 +3296,7 @@ mod tests {
             "Xbox",
             "OnTrack Disk Manager",
             "EZ-Drive",
+            "PC-98",
         ];
         for table in unpatchable {
             let mut metadata = apm_metadata(vec![apm_part(0, 8, 8 * MIB, 4 * MIB)], 16 * MIB);

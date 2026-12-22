@@ -183,6 +183,9 @@ crates/fs-unix/src/ofs*	case:ofs
 crates/fs-unix/src/reiserfs*	case:reiser
 crates/fs-unix/src/vxfs*	case:vxfs
 crates/fs-unix/src/romfs*	case:romfs
+crates/fs-unix/src/uwbfs*	case:uwbfs
+crates/dsk-vm/src/ewf*	case:ewf
+crates/dsk-vm/src/pc98*	case:pc98
 crates/fs-unix/src/f2fs*	case:f2fs
 crates/fs-unix/src/nilfs2*	case:nilfs2
 crates/fs-unix/src/gfs2*	case:gfs2

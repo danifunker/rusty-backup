@@ -15,6 +15,7 @@
 //! | `nilfs2` | [`nilfs2`] | NILFS2, newest checkpoint: read-only |
 //! | `gfs2` | [`gfs2`] | GFS2: read-only |
 //! | `romfs` | [`romfs`] | Linux romfs (`-rom1fs-`): read-only |
+//! | `uwbfs` | [`uwbfs`] | UnixWare / SCO boot filesystem: read-only |
 //! | `sysv` | [`sysv`] | System V (68000, x86) and 68000 Xenix (UniPlus, Lisa Xenix): read-only |
 //! | `bfs` | [`bfs`], [`bfs_fsck`], [`bfs_write`] | BeOS / Haiku BFS: read, edit, create, check |
 //! | `ofs` | [`ofs`], [`ofs_fsck`], [`ofs_write`] | the old BeOS fs (BeBox prototypes, DR8 and earlier): read, edit, check. Off by default; pulls in `fs-mac` with no features, for the Mac type / creator codes |
@@ -87,6 +88,8 @@ pub mod ufs_format;
 #[cfg(feature = "ufs")]
 pub mod ufs_fsck;
 pub mod unix_common;
+#[cfg(feature = "uwbfs")]
+pub mod uwbfs;
 #[cfg(feature = "vxfs")]
 pub mod vxfs;
 #[cfg(feature = "vxfs")]

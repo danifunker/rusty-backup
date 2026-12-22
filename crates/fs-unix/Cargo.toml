@@ -5,14 +5,14 @@ edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Read, edit and check Unix-family filesystems: ext2/3/4, UFS/FFS, SGI EFS, JFS, btrfs, ReiserFS, VxFS, Minix and BeOS BFS; read F2FS, NILFS2, GFS2, romfs, extfs and xiafs"
+description = "Read, edit and check Unix-family filesystems: ext2/3/4, UFS/FFS, SGI EFS, JFS, btrfs, ReiserFS, VxFS, Minix and BeOS BFS; read F2FS, NILFS2, GFS2, romfs, UnixWare BFS, extfs and xiafs"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["filesystem", "ext4", "ufs", "retro", "disk-image"]
 categories = ["filesystem"]
 
 [features]
-default = ["bfs", "btrfs", "early-linux", "efs", "ext", "f2fs", "gfs2", "jfs", "minix", "nilfs2", "reiserfs", "romfs", "sysv", "ufs", "vxfs"]
+default = ["bfs", "btrfs", "early-linux", "efs", "ext", "f2fs", "gfs2", "jfs", "minix", "nilfs2", "reiserfs", "romfs", "sysv", "ufs", "uwbfs", "vxfs"]
 # One feature per filesystem (or family) so users only build what they need.
 bfs = []
 btrfs = []
@@ -26,6 +26,7 @@ minix = []
 nilfs2 = []
 reiserfs = []
 romfs = []
+uwbfs = []
 sysv = []
 ufs = []
 vxfs = []

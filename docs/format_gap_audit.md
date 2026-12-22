@@ -32,9 +32,8 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 |---|---|---|---|---|
 | ~~P0~~ (shipped) | Picker extensions `.vfd .flp .360 .720 .12 .144 .288` | TotalImage | XS | Plain sector images that already open by content |
 | P2 | Lisa **BLU** (Basic Lisa Utility) | Aaru | S | ProFile / Widget dumps; we already read LisaFS and Profile volumes |
-| P2 | PC-98: **IPL partition table** + Anex86 `.fdi`/`.hdi`, T98-Next `.nhd`, T98 `.hdd`, Virtual98 `.hdd` | both | S each + M for the table | Without the partition table, PC-98 HDDs open only as blobs |
 | P2 | PCjs `.json` | TotalImage | S | Content-detected; never associate `.json` |
-| P3 | Forensic containers **EWF `.E01`/`.Ex01`**, **AFF / AFF4** | Aaru | M | Archives (e.g. donated vintage drives) are often imaged this way; EWF is zlib chunks + a table |
+| P3 | Forensic containers **EWF2 `.Ex01`**, **AFF / AFF4** | Aaru | M | Archives (e.g. donated vintage drives) are often imaged this way |
 | P3 | Other DOS floppy imagers: DiskDupe `.ddi`, SaveDskF, HD-Copy, MaxiDisk, DRI DiskCopy, Apridisk, CrunchDisk, Snatch-It, WinCatch / WCDiskImage, TheDuplicator, RayDIM, QRST, Xpack | Aaru | S each | Long tail; batch them behind the TeleDisk work |
 | P3 | NTBackup: **MTF** (`.bkf`) + SIMH **`.tap`** | TotalImage | M | Also the first piece of OPEN-WORK §3.6's tape layer |
 | P3 | UDF **VAT** (packet-written CD-RW) + **metadata partition** (2.50+) | both | M | In `opticaldiscs-rs`; crate bump + publish |
@@ -115,6 +114,16 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 
 - **Apple II `.nib` / `.nb2`** (P2) was shipped on 2026-12-22 (`dsk-apple` 0.2.4), read-only, through
   the WOZ sector decoder. The tests encode their own tracks.
+
+- **PC-98 partition table and emulator images** (P2) were shipped on 2026-12-22 (`part-tables` 0.3.1,
+  `dsk-vm` 0.2.2). Written from the documented layouts and tested on disks we built; an image made
+  by a real PC-98 or its emulators is wanted. T98's `.thd` has no signature and is not recognised.
+
+- **EnCase `.E01`** (P3) was shipped on 2026-12-22 (`dsk-vm` 0.2.2), read-only, checked against
+  images written by libewf. SMART `.s01` uses the same code but had no sample to test.
+
+- **UnixWare BFS** (not on the original list) was shipped on 2026-12-22 (`fs-unix` 0.3.7), read-only,
+  checked against a volume the Linux driver wrote.
 
 ## Already covered (no action)
 

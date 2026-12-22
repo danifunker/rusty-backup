@@ -259,6 +259,12 @@ pub fn is_imd_path(path: &Path) -> bool {
     matches!(f.read(&mut head), Ok(4)) && dsk_floppy::imd::looks_like_imd(&head)
 }
 
+/// The disk inside a PC-98 emulator's image (`.hdi`, `.nhd`, `.hdd`, `.fdi`), by its header.
+pub fn pc98_image_payload(path: &Path) -> Option<dsk_vm::pc98::Payload> {
+    let head = crate::compat::read_head(path, dsk_vm::pc98::HEADER_LEN).ok()?;
+    dsk_vm::pc98::payload(&head, std::fs::metadata(path).ok()?.len())
+}
+
 /// True for a TeleDisk image; its header carries a CRC, so the name doesn't matter.
 pub fn is_td0_path(path: &Path) -> bool {
     crate::compat::read_head(path, 12).is_ok_and(|h| dsk_floppy::td0::looks_like_td0(&h))
@@ -1141,6 +1147,11 @@ fn open_read_dispatch(
     } else if is_imd_path(path) {
         // ImageDisk: per-track sector dumps, laid out by side and sector number like a flux decode.
         Ok(Box::new(std::io::Cursor::new(decode_imd_path(path)?)))
+    } else if let Some(p) = pc98_image_payload(path) {
+        let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+        Ok(Box::new(
+            crate::rbformats::payload_slice::PayloadSlice::bounded(file, p.offset, p.len),
+        ))
     } else if is_td0_path(path) {
         Ok(Box::new(std::io::Cursor::new(decode_td0_path(path)?)))
     } else if is_cqm_path(path) {
@@ -1702,6 +1713,17 @@ pub fn open_container_rw(path: &Path) -> Result<ContainerRw> {
             ));
         }
     }
+    // A PC-98 emulator image is plain sectors after a header, so edits go straight through.
+    if let Some(p) = pc98_image_payload(path) {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("opening {} for write", path.display()))?;
+        return Ok(ContainerRw::Handle(Box::new(
+            crate::rbformats::payload_slice::PayloadSlice::bounded(file, p.offset, p.len),
+        )));
+    }
     // Decode-only wrappers the image detector cannot see (GHO, IMZ, zip, gzip,
     // GCR/MSA/EDSK); a DOS-ordered Apple II .dsk is a plain sector image.
     if matches!(format, ImageFormat::Raw)
@@ -1849,6 +1871,7 @@ pub fn is_container_path(path: &Path) -> bool {
         || is_woz_path(path)
         || is_moof_path(path)
         || is_dsd_path(path)
+        || pc98_image_payload(path).is_some()
         || is_flat_floppy_container_path(path)
         || dsk_flux::flux::kryoflux::is_stream_path(path)
         || dsk_flux::flux::is_flux_file_path(path)

@@ -156,6 +156,29 @@ pub const APOLLO_RESERVED_ROW_INDEX: usize = 10;
 
 /// One row per Domain/OS logical volume (the type string routes it to the Domain/OS reader),
 /// then the badspot / diagnostic area so a whole-disk copy keeps it.
+/// One row per PC-98 entry; volumes open by detection, as their sectors run to 2048 bytes.
+pub(super) fn pc98_partitions(table: &part_tables::pc98::Pc98Table) -> Vec<PartitionInfo> {
+    table
+        .partitions
+        .iter()
+        .map(|p| PartitionInfo {
+            index: p.index as usize,
+            type_name: format!("{} ({})", p.type_name(), p.name),
+            partition_type_byte: 0,
+            start_lba: p.start_lba,
+            start_byte: None,
+            size_bytes: p.sectors * 512,
+            bootable: p.bootable(),
+            is_logical: false,
+            is_extended_container: false,
+            partition_type_string: None,
+            hfs_block_size: None,
+            rdb_part_block: None,
+            drv_name: None,
+        })
+        .collect()
+}
+
 /// One row per fixed Xbox partition; each opens by FATX auto-detection at its start.
 pub(super) fn xbox_partitions(layout: &XboxDiskLayout) -> Vec<PartitionInfo> {
     layout

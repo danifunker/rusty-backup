@@ -71,9 +71,9 @@ pub fn kind_of_extension(path: &Path) -> Option<ImageKind> {
         "iso" | "cue" | "toast" | "nrg" | "gdi" | "ccd" | "mds" | "cso" => ImageKind::Disc,
         "adf" | "adz" | "st" | "msa" | "d64" | "d71" | "d81" | "g64" | "woz" | "moof" | "dc42"
         | "xdf" | "hdm" | "dim" | "d88" | "atr" | "dsd" | "ima" | "do" | "po" | "trd" | "ssd"
-        | "dsk" | "imd" | "td0" | "cqm" | "nib" | "nb2" | "a2r" => ImageKind::Floppy,
+        | "dsk" | "imd" | "td0" | "cqm" | "nib" | "nb2" | "fdi" | "a2r" => ImageKind::Floppy,
         "vhd" | "vmdk" | "vdi" | "vhdx" | "hdd" | "qed" | "qcow2" | "qcow" | "hdf" | "hdz"
-        | "hfv" | "hda" | "hds" | "gho" | "dmg" => ImageKind::HardDisk,
+        | "hfv" | "hda" | "hds" | "hdi" | "nhd" | "e01" | "gho" | "dmg" => ImageKind::HardDisk,
         _ => return None,
     })
 }
@@ -213,7 +213,7 @@ fn container_name(path: &Path) -> &'static str {
     {
         "flux capture"
     } else if let Some(name) = mapped_vm_disk(path) {
-        // By content: Parallels disks go by `.hdd`, `.hds` and no extension at all.
+        // By content: PC-98 and Parallels disks share `.hdd`, and Parallels has `.hds` too.
         name
     } else {
         match ext.as_str() {
@@ -234,7 +234,12 @@ fn container_name(path: &Path) -> &'static str {
 
 fn mapped_vm_disk(path: &Path) -> Option<&'static str> {
     let head = crate::compat::read_head(path, 512).ok()?;
-    dsk_vm::mapped::MappedKind::detect(&head).map(|k| k.name())
+    if dsk_vm::ewf::looks_like_ewf(&head) {
+        return Some("EnCase E01");
+    }
+    let len = std::fs::metadata(path).ok()?.len();
+    let mapped = dsk_vm::mapped::MappedKind::detect(&head).map(|k| k.name());
+    mapped.or_else(|| dsk_vm::pc98::payload(&head, len).map(|p| p.name))
 }
 
 /// DiskCopy 4.2: a Pascal name of at most 63 bytes and the 0x0100 magic at 0x52.
@@ -253,7 +258,7 @@ fn has_partition_table(path: &Path) -> bool {
     };
     matches!(
         T::detect(&mut r),
-        Ok(T::Mbr(_) | T::Overlay(_) | T::Gpt { .. } | T::Rdb(_) | T::Apm(_))
+        Ok(T::Mbr(_) | T::Overlay(_) | T::Pc98(_) | T::Gpt { .. } | T::Rdb(_) | T::Apm(_))
     )
 }
 

@@ -16,6 +16,7 @@
 //! | `lvm` | [`lvm`] | AIX and HP-UX LVM volume groups |
 //! | `xbox` | [`xbox`] | Xbox / Xbox 360 fixed drive layouts and 360 memory units |
 //! | `ddo` | [`ddo`] | OnTrack Disk Manager and EZ-Drive overlay disks |
+//! | `pc98` | [`pc98`] | NEC PC-98 hard disks |
 //!
 //! [`PartitionError`], [`PartitionSizeOverride`] and the [`lif`] probe are always built.
 //! Detection across schemes, resizing, restore patching and disk builders are the host
@@ -45,6 +46,8 @@ pub mod lvm;
 pub mod mbr;
 #[cfg(feature = "next")]
 pub mod next;
+#[cfg(feature = "pc98")]
+pub mod pc98;
 #[cfg(feature = "rdb")]
 pub mod rdb;
 #[cfg(feature = "sgi")]

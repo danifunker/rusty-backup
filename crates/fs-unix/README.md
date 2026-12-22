@@ -17,6 +17,7 @@ Unix-family filesystems, one Cargo feature each:
 | `nilfs2` | NILFS2, at the newest checkpoint | read |
 | `gfs2` | GFS2 | read |
 | `romfs` | Linux romfs (`-rom1fs-`) | read |
+| `uwbfs` | UnixWare / SCO boot filesystem (BFS) | read |
 | `sysv` | System V (68000 and x86) and 68000 Xenix (the V7 family: UniPlus and Xenix on the Lisa) | read, edit |
 | `bfs` | BeOS / Haiku BFS | read, edit, create, check |
 | `ofs` | the old BeOS fs (BeBox prototypes, DR8 and earlier) | read, edit, check |
