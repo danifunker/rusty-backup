@@ -180,6 +180,14 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // Linux xiafs (1993): magic 0x012FD16D at byte 572.
+    if fs_unix::early_linux::looks_like_xiafs(reader, 0) {
+        return Some("xiafs".to_string());
+    }
+    // Original Linux extfs (1992): 0x137D where ext2 later put 0xEF53.
+    if fs_unix::early_linux::looks_like_extfs(reader, 0) {
+        return Some("extfs".to_string());
+    }
     // Xbox / Xbox 360 FATX partition dump: "FATX" or "XTAF" at byte 0.
     if fs_pc::fatx::looks_like_fatx(reader, 0) {
         return Some("fatx".to_string());

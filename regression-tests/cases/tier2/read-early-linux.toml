@@ -1,0 +1,65 @@
+# Tier 2 — the original Linux extfs (1992) and xiafs (1993).
+#
+# Synthetic images from tests/fixtures/early-linux/mkearly.py; no mkfs for either runs on a current host.
+
+[meta]
+tier = 2
+group = "fs.early-linux"
+description = "Open, list and extract extfs and xiafs volumes."
+
+[[case]]
+id = "read.early-linux.extfs"
+env = { TZ = "UTC" }
+description = "An extfs volume lists without its deleted entry and extracts a double-indirect file byte for byte"
+fixture = "fs.early-linux.extfs.synthetic"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["extfs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "holes.bin", "link -> sub/big.txt"]
+stdout_not_contains = ["gone"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/big.txt", "{scratch}/big.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/big.txt", sha256 = "94909e26cc9c00baf1cc1dbfefda0c42990f8f363eb0aa4ecaa096135f876efd" }]
+
+[[case]]
+id = "read.early-linux.xiafs-1k"
+env = { TZ = "UTC" }
+description = "An xiafs volume lists without its deleted entry and extracts a double-indirect file byte for byte"
+fixture = "fs.early-linux.xiafs-1k.synthetic"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["xiafs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "holes.bin", "link -> sub/big.txt"]
+stdout_not_contains = ["gone"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/big.txt", "{scratch}/big.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/big.txt", sha256 = "94909e26cc9c00baf1cc1dbfefda0c42990f8f363eb0aa4ecaa096135f876efd" }]
+
+[[case]]
+id = "read.early-linux.xiafs-4k"
+env = { TZ = "UTC" }
+description = "An xiafs volume lists without its deleted entry and extracts a double-indirect file byte for byte"
+fixture = "fs.early-linux.xiafs-4k.synthetic"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["xiafs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "holes.bin", "link -> sub/big.txt"]
+stdout_not_contains = ["gone"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/big.txt", "{scratch}/big.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/big.txt", sha256 = "2680700068c17565c6a14ea6548e39526847f9e3092881dcf1441c64b8598916" }]

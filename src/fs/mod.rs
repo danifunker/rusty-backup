@@ -430,6 +430,8 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "xiafs" => "Xia (1993 Linux)",
+        "extfs" => "extfs (1992 Linux)",
         "rt11" => "RT-11",
         "fatx" => "FATX",
         "erofs" => "EROFS",
@@ -500,6 +502,14 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // Linux xiafs (1993): magic 0x012FD16D at byte 572.
+    if fs_unix::early_linux::looks_like_xiafs(reader, partition_offset) {
+        return "xiafs";
+    }
+    // Original Linux extfs (1992): 0x137D where ext2 later put 0xEF53.
+    if fs_unix::early_linux::looks_like_extfs(reader, partition_offset) {
+        return "extfs";
     }
     // Xbox / Xbox 360 FATX partition dump: "FATX" or "XTAF" at byte 0.
     if fs_pc::fatx::looks_like_fatx(reader, partition_offset) {
@@ -960,6 +970,8 @@ pub fn probe_0x83_fs_type<R: Read + Seek>(
         // plain 0x83 partition.
         "squashfs" => Some("SquashFS"),
         "cramfs" => Some("cramfs"),
+        "xiafs" => Some("xiafs"),
+        "extfs" => Some("extfs"),
         "erofs" => Some("erofs"),
         "jffs2" => Some("jffs2"),
         "romfs" => Some("romfs"),
@@ -2125,6 +2137,14 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "xiafs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "extfs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "rt11" => Ok(Box::new(fs_dec::rt11::Rt11Filesystem::open(
                     reader,
                     partition_offset,
@@ -2361,6 +2381,14 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "xiafs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "extfs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "erofs" => Ok(Box::new(fs_squashfs::erofs::ErofsFilesystem::open(
                     reader,
                     partition_offset,
@@ -2464,10 +2492,20 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
         )?)),
         // Minix (MBR type 0x81) and old Minix (0x80). The superblock magic is
         // validated in open(), so a mislabeled partition fails cleanly.
-        0x80 | 0x81 => Ok(Box::new(minix::MinixFilesystem::open(
-            reader,
-            partition_offset,
-        )?)),
+        0x80 | 0x81 => {
+            // 1992-93 Linux kept its Minix partition type when it moved to extfs or xiafs.
+            let mut reader = reader;
+            if fs_unix::early_linux::detect(&mut reader, partition_offset).is_some() {
+                return Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?));
+            }
+            Ok(Box::new(minix::MinixFilesystem::open(
+                reader,
+                partition_offset,
+            )?))
+        }
         // An unhandled type byte is not proof there is nothing here. MBR type
         // codes are a sprawl - the "hidden" FAT variants (0x11/0x14/0x1B/0x1C),
         // 0x27 for Windows RE, 0xEF for an ESP on an MBR disk - and no table
@@ -3615,8 +3653,8 @@ pub fn is_amiga_sfs_type(s: &str) -> bool {
 pub fn gate_type_byte_for_hint(fs_hint: &str) -> u8 {
     match fs_hint {
         "HFS" | "HFS+" | "HFSX" => 0xAF,
-        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "erofs"
-        | "jffs2" | "romfs" => 0x83,
+        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "xiafs"
+        | "extfs" | "erofs" | "jffs2" | "romfs" => 0x83,
         "ProDOS" => 0xA8,
         "FAT" => 0x0C,
         "NTFS" | "exFAT" | "HPFS" => 0x07,
@@ -3772,6 +3810,8 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "xiafs"
+            | "extfs"
             | "rt11"
             | "fatx"
             | "erofs"
@@ -4670,6 +4710,8 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "xiafs",
+            "extfs",
             "rt11",
             "fatx",
             "erofs",

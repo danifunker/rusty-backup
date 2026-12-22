@@ -49,7 +49,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P4 | Partition schemes: DEC / Ultrix, Acorn (RISC iX, Linux-on-FileCore), Apricot, Xenix `divvy`, AIX minidisk, DragonFly `disklabel64`, Plan 9, Rio Karma | Aaru | S each | Niche; add when a real disk turns up |
 | P4 | **PS2** APA partitions + Sony PFS | Aaru | L | PS2 HDD backups (OPL); large, own track |
 | P4 | Novell **NetWare** NWFS 286 / 386, NSS | Aaru | L | Vintage servers; real but rare |
-| P4 | Unix long tail: SCO DTFS / HTFS, `dump(8)`, Xia, original Linux extfs, Locus, UNICOS, JXFS | Aaru | S-M each | Xia / extfs are 1992-93 Linux; very rare |
+| P4 | Unix long tail: SCO DTFS / HTFS, `dump(8)`, Locus, UNICOS, JXFS | Aaru | S-M each | Very rare |
 | P4 | Eastern-bloc / 8-bit: AODOS, MicroDOS (BK-0010), ECMA-67, MiniDisc MDFS, Solar_OS | Aaru | S each | Add on request |
 | P4 | Redumper, SVOD, Wii U `.wux` | Aaru | M | Console preservation, outside our scope so far |
 | P5 | Windows CE IMGFS + `MSFLSH50` flash table | TotalImage | L | PocketPC ROMs; candidate for OPEN-WORK §9 |
@@ -86,6 +86,10 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   date fields disagree with DEC's manual; this reader follows the manual, which two other
   independent RT-11 tools agree with. The tests are synthetic; a real PDP-11 / UKNC disk is still
   wanted.
+
+- **Original Linux extfs and Xia** (P4) were shipped on 2026-12-22 (`fs-unix` 0.3.7), read-only, from
+  the Linux 1.0 headers. The tests are synthetic, since no current host has a mkfs for either. An
+  image from a 1992-93 Linux install is still wanted, above all an xiafs one with 2 or 4 KiB zones.
 
 ## Already covered (no action)
 

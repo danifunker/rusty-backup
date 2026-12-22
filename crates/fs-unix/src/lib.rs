@@ -10,6 +10,7 @@
 //! | `reiserfs` | [`reiserfs`] | ReiserFS 3.5 / 3.6, read-only |
 //! | `vxfs` | [`vxfs`], [`vxfs_edit`] | Veritas VxFS (HP-UX, UnixWare): read, edit |
 //! | `minix` | [`minix`], [`minix_fsck`] | Minix V1 / V2 / V3: read, edit, create, check |
+//! | `early-linux` | [`early_linux`] | the original Linux extfs (1992) and xiafs (1993): read-only |
 //! | `romfs` | [`romfs`] | Linux romfs (`-rom1fs-`): read-only |
 //! | `sysv` | [`sysv`] | System V (68000, x86) and 68000 Xenix (UniPlus, Lisa Xenix): read-only |
 //! | `bfs` | [`bfs`], [`bfs_fsck`], [`bfs_write`] | BeOS / Haiku BFS: read, edit, create, check |
@@ -26,6 +27,8 @@ pub mod bfs_fsck;
 pub mod bfs_write;
 #[cfg(feature = "btrfs")]
 pub mod btrfs;
+#[cfg(feature = "early-linux")]
+pub mod early_linux;
 #[cfg(feature = "efs")]
 pub mod efs;
 #[cfg(feature = "efs")]

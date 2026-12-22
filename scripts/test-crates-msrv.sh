@@ -27,6 +27,8 @@ members = ["crates/*"]
 resolver = "2"
 TOML
 # Fixture-reading tests resolve `CARGO_MANIFEST_DIR/../../tests/fixtures`.
+# Git Bash on Windows makes `ln -s` a copy, which would hide fixtures added since the last run.
+rm -rf "$WS/tests" "$WS/scripts"
 ln -sfn "$RB_DIR/tests" "$WS/tests"
 ln -sfn "$RB_DIR/scripts" "$WS/scripts"
 
