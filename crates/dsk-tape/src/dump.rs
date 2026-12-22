@@ -16,7 +16,7 @@
 //! - With compression, the first tape block is plain and each later one starts with a word: bit 0 is
 //!   "compressed", bits 1-3 the method, the rest the length. Only zlib is read here.
 //!
-//! An incremental dump shows only what is on it. The oldest format (magic 60011) isn't read.
+//! A directory names everything it held; what an incremental or damaged dump lacks is listed as such. The oldest format (magic 60011) isn't read.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -373,7 +373,7 @@ impl<R: Read + Seek> DumpFilesystem<R> {
         Ok(done)
     }
 
-    /// Names in a directory whose files are on the tape.
+    /// Every name in a directory, on the tape or not.
     fn names(&mut self, ino: u32) -> Result<Vec<(String, u32)>, FilesystemError> {
         let node = self.node(ino)?;
         let big = self.tape.header(node.at)?.is_some_and(|h| h.big);
@@ -403,7 +403,7 @@ impl<R: Read + Seek> DumpFilesystem<R> {
             }
             if let Some(name) = d.get(8..8 + name_len) {
                 let skip = name.is_empty() || name == b"." || name == b"..";
-                if !skip && ino != 0 && self.nodes.contains_key(&ino) {
+                if !skip && ino != 0 {
                     out.push((String::from_utf8_lossy(name).into_owned(), ino));
                 }
             }
@@ -478,10 +478,20 @@ impl<R: Read + Seek + Send> Filesystem for DumpFilesystem<R> {
             return Err(bad(format!("{} is not a directory", entry.path)));
         }
         let names = self.names(ino)?;
-        names
-            .into_iter()
-            .map(|(name, ino)| self.entry_for(name, &entry.path, ino))
-            .collect()
+        let mut out = Vec::new();
+        for (name, ino) in names {
+            let found = self.entry_for(name.clone(), &entry.path, ino);
+            out.push(found.unwrap_or_else(|_| {
+                let what = if self.nodes.contains_key(&ino) {
+                    "damaged on this tape"
+                } else {
+                    "not on this tape"
+                };
+                let path = format!("{}/{name}", entry.path.trim_end_matches('/'));
+                FileEntry::new_special(name, path, ino.into(), what.into())
+            }));
+        }
+        Ok(out)
     }
 
     fn read_file(
@@ -638,7 +648,11 @@ mod tests {
         let mut fs = DumpFilesystem::open(Cursor::new(sun_tape()), 0).unwrap();
         let root = fs.root().unwrap();
         // Inode 6 is named but not on the tape, as in an incremental dump.
-        assert_eq!(fs.list_directory(&root).unwrap().len(), 1);
+        let list = fs.list_directory(&root).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].name, "gone");
+        assert_eq!(list[1].special_type.as_deref(), Some("not on this tape"));
+        assert!(fs.read_file(&list[1], usize::MAX).is_err());
         let file = find(&mut fs, "file.txt");
         assert_eq!((file.uid, file.gid), (Some(9), Some(10)));
         assert_eq!(file.modified_unix, Some(500_000_000));

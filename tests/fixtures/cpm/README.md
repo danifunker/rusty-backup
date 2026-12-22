@@ -9,6 +9,11 @@ directory of `cpm86_1440k` at byte 0x9000, two tracks past the 0x4800 that the d
 give, so a disk `cpmcp` wrote with the stock definitions won't open with our preset. No real 1.44 MB CP/M-86 disk
 was checked to say which is right. The other 32 disks are the same with or without such lines.
 
+Our three double-sided CP/M-86 presets (`cpm86_320k`, `cpm86_720k`, `cpm86_1440k`) therefore open read-only and
+can't be formatted: <https://www.seasip.info/Cpm/cpm86form.html> gives the 320 KB format other parameters, and says
+the two bigger ones run up side 0 and back down side 1, where cpmtools takes the sides in turn. A disk written by a
+real machine would settle it.
+
 The list it read, as `preset cpmtools-format bytes`:
 
 ```

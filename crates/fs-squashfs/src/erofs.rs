@@ -35,6 +35,8 @@ const LAYOUT_CHUNKS: u16 = 4;
 /// Chunk addresses are 8-byte entries that also name a device.
 const CHUNK_INDEXES: u16 = 0x20;
 const DIRENT: usize = 12;
+/// Far past any real directory; a bigger size is damage.
+const MAX_DIR: u64 = 1 << 28;
 
 const S_IFMT: u16 = 0o170000;
 const S_IFDIR: u16 = 0o040000;
@@ -137,7 +139,13 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
     }
 
     fn inode(&mut self, nid: u64) -> Result<Inode, FilesystemError> {
-        let at = self.meta_at + nid * 32;
+        let at = nid
+            .checked_mul(32)
+            .and_then(|n| n.checked_add(self.meta_at));
+        let at = at.filter(|&at| at < self.blocks.saturating_mul(self.block));
+        let at = at.ok_or_else(|| {
+            FilesystemError::InvalidData(format!("EROFS inode {nid} is past the end of the volume"))
+        })?;
         let mut b = [0u8; 64];
         self.read_at(at, &mut b[..32])?;
         let u16_at = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
@@ -167,7 +175,7 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
             }
         } else {
             let mtime = if self.compat & COMPAT_MTIME != 0 {
-                self.build_time + u64::from(u32_at(&b, 12))
+                self.build_time.saturating_add(u32_at(&b, 12).into())
             } else {
                 self.build_time
             };
@@ -205,13 +213,13 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
     ) -> Result<u64, FilesystemError> {
         let blocks_at = u64::from(ino.raw_blkaddr) * self.block;
         match ino.layout {
-            LAYOUT_FLAT_PLAIN => self.copy_span(blocks_at + skip, len, out),
+            LAYOUT_FLAT_PLAIN => self.copy_span(blocks_at.saturating_add(skip), len, out),
             LAYOUT_FLAT_INLINE => {
                 // Whole blocks, then the tail after the inode.
                 let whole = ino.size / self.block * self.block;
                 let first = whole.saturating_sub(skip).min(len);
                 if first > 0 {
-                    self.copy_span(blocks_at + skip, first, out)?;
+                    self.copy_span(blocks_at.saturating_add(skip), first, out)?;
                 }
                 let tail = ino.at + ino.meta_len + (skip + first).saturating_sub(whole);
                 self.copy_span(tail, len - first, out)?;
@@ -234,7 +242,7 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
         out: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
         self.reader
-            .seek(SeekFrom::Start(self.partition_offset + at))?;
+            .seek(SeekFrom::Start(self.partition_offset.saturating_add(at)))?;
         if std::io::copy(&mut (&mut self.reader).take(len), out)? != len {
             return Err(FilesystemError::InvalidData(
                 "EROFS file data runs past the image".into(),
@@ -363,6 +371,12 @@ impl<R: Read + Seek + Send> Filesystem for ErofsFilesystem<R> {
                 entry.path
             )));
         }
+        if dir.size > MAX_DIR {
+            return Err(FilesystemError::InvalidData(format!(
+                "{} is impossibly big for a directory",
+                entry.path
+            )));
+        }
         let mut data = Vec::new();
         self.copy_data(&dir, u64::MAX, &mut data)?;
         let mut kids = Vec::new();
@@ -373,7 +387,11 @@ impl<R: Read + Seek + Send> Filesystem for ErofsFilesystem<R> {
         let mut out = Vec::with_capacity(kids.len());
         for (name, nid) in kids {
             let path = format!("{base}/{name}");
-            out.push(self.entry_for(name, path, nid)?);
+            // One damaged inode must not hide the others.
+            let found = self.entry_for(name.clone(), path.clone(), nid);
+            out.push(found.unwrap_or_else(|_| {
+                FileEntry::new_special(name, path, nid, "unreadable inode".into())
+            }));
         }
         Ok(out)
     }
@@ -518,6 +536,15 @@ mod tests {
                 let data = data.unwrap_or_else(|e| panic!("{name}:{path}: {e}"));
                 assert_eq!(data.len() as u64, e.size, "{name}:{path}");
                 assert_eq!(format!("{:08x}", crc(&data)), want, "{name}:{path}");
+                // A preview stops in the middle of an extent.
+                for len in [1, 100, 4095, 5000, 70_001] {
+                    let start = fs.read_file(&e, len);
+                    let start = start.unwrap_or_else(|e| panic!("{name}:{path} to {len}: {e}"));
+                    assert!(
+                        start == data[..len.min(data.len())],
+                        "{name}:{path} to {len}"
+                    );
+                }
             }
         }
     }

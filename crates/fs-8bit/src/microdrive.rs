@@ -26,18 +26,29 @@ fn sum_ok(raw: &[u8], sum: u8) -> bool {
     raw.iter().map(|&b| u32::from(b)).sum::<u32>() % 255 == u32::from(sum) % 255
 }
 
-/// A file's records by number: where the data is, how long, and whether it is the last.
-type Records = BTreeMap<u8, (u64, u64, bool)>;
+/// One record: where the data is, how long, whether it is the last, and whether its sum is right.
+#[derive(Clone, Copy)]
+struct Record {
+    at: u64,
+    len: u64,
+    last: bool,
+    sound: bool,
+}
+
+type Records = BTreeMap<u8, Record>;
 
 fn join(records: &Records) -> Result<(Vec<Run>, u64), FilesystemError> {
     let (mut runs, mut size) = (Vec::new(), 0);
-    for (want, (number, &(at, len, last))) in records.iter().enumerate() {
+    for (want, (number, r)) in records.iter().enumerate() {
         if usize::from(*number) != want {
             return Err(bad(format!("record {want} is missing")));
         }
-        push_run(&mut runs, Some(at), len);
-        size += len;
-        if last {
+        if !r.sound {
+            return Err(bad(format!("record {want} is damaged")));
+        }
+        push_run(&mut runs, Some(r.at), r.len);
+        size += r.len;
+        if r.last {
             return Ok((runs, size));
         }
     }
@@ -53,7 +64,7 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
     let (mut sound, mut used) = (0, 0);
     let (mut seen, mut label) = ([false; 256], None);
     for i in 0..count {
-        let r = d.read(i * RECORD, DATA as usize)?;
+        let r = d.read(i * RECORD, RECORD as usize)?;
         if r[0] & 1 == 0 || r[15] & 1 != 0 || !sum_ok(&r[..14], r[14]) {
             continue;
         }
@@ -73,8 +84,16 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
             files.push((r[19..29].to_vec(), Records::new()));
             files.len() - 1
         });
-        let entry = (i * RECORD + DATA, len, r[15] & 2 != 0);
-        files[at].1.entry(r[16]).or_insert(entry);
+        let record = Record {
+            at: i * RECORD + DATA,
+            len,
+            last: r[15] & 2 != 0,
+            sound: sum_ok(&r[DATA as usize..542], r[542]),
+        };
+        let kept = files[at].1.entry(r[16]).or_insert(record);
+        if !kept.sound && record.sound {
+            *kept = record;
+        }
     }
     // Every formatted sector has a sound header, so a file that only resembles one fails here.
     if sound * 2 < count {
@@ -124,11 +143,25 @@ mod tests {
         expect(&mut fs, &want);
         // Without one of its records a file is listed but not read.
         let mut img = img;
+        let whole = img.clone();
         let hit =
             (0..254).find(|i| img[i * 543 + 16] == 3 && img[i * 543 + 19..].starts_with(b"long"));
         img[hit.unwrap() * 543 + 15] = 0;
         let mut fs = open(Cursor::new(img), 0).unwrap();
         let broken = files(&mut fs).into_iter().find(|f| f.0 == "/long").unwrap();
         assert!(broken.1.unwrap_err().contains("record 3 is missing"));
+
+        // A changed data byte is caught, and a second good copy of the record stands in for it.
+        let mut img = whole;
+        let at = hit.unwrap() * 543;
+        let copy = img[at..at + 543].to_vec();
+        img[at + 40] ^= 1;
+        let mut fs = open(Cursor::new(img.clone()), 0).unwrap();
+        let broken = files(&mut fs).into_iter().find(|f| f.0 == "/long").unwrap();
+        assert!(broken.1.unwrap_err().contains("record 3 is damaged"));
+        let free = (0..254).find(|i| (img[i * 543 + 15] | img[i * 543 + 18]) & 2 == 0);
+        let free = free.unwrap() * 543;
+        img[free + 15..free + 543].copy_from_slice(&copy[15..]);
+        expect(&mut open(Cursor::new(img), 0).unwrap(), &want);
     }
 }

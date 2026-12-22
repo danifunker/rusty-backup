@@ -213,8 +213,8 @@ impl<R: Read + Seek> CramfsFilesystem<R> {
         for p in PAGE_SIZES {
             match self.page_fits(inode, p) {
                 Some(true) => {
-                    // A file of one page fits every candidate, so only a longer one decides.
-                    if size > PAGE_SIZES[0] {
+                    // A file of one page fits every larger candidate too, so only a longer one decides.
+                    if size > p {
                         self.page_size = Some(p);
                     }
                     return Ok(p);
@@ -564,6 +564,32 @@ mod tests {
     }
 
     #[test]
+    fn a_one_page_file_does_not_settle_the_page_size() {
+        let mut fs = CramfsFilesystem::open(Cursor::new(fixture("blk8k")), 0).unwrap();
+        // One page of 8, 16, 32 or 64 KiB lays out the same.
+        let mut img = Vec::new();
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(&[7u8; 5000]).unwrap();
+        let z = z.finish().unwrap();
+        img.extend_from_slice(&(4 + z.len() as u32).to_le_bytes());
+        img.extend_from_slice(&z);
+        let mut small = CramfsFilesystem {
+            reader: Cursor::new(img),
+            ..CramfsFilesystem::open(Cursor::new(fixture("blk8k")), 0).unwrap()
+        };
+        let inode = Inode {
+            size: 5000,
+            offset: 0,
+            ..small.root
+        };
+        assert_eq!(small.page_size_for(&inode).unwrap(), 8192);
+        assert_eq!(small.page_size, None);
+        let e = find(&mut fs, "sub/text.txt");
+        fs.read_file(&e, usize::MAX).unwrap();
+        assert_eq!(fs.page_size, Some(8192));
+    }
+
+    #[test]
     fn read_file_stops_at_max_bytes() {
         let mut fs = CramfsFilesystem::open(Cursor::new(fixture("le")), 0).unwrap();
         let e = find(&mut fs, "sub/text.txt");
@@ -574,10 +600,17 @@ mod tests {
     fn rejects_other_data_and_unknown_flags() {
         assert!(!looks_like_cramfs(&mut Cursor::new(vec![0u8; 4096]), 0));
         let mut img = fixture("le");
-        img[8] |= 0x08; // EXT_BLOCK_POINTERS
-        assert!(matches!(
-            CramfsFilesystem::open(Cursor::new(img), 0),
-            Err(FilesystemError::Unsupported(_))
-        ));
+        let mut xip = img.clone();
+        xip[9] |= 0x08;
+        for (img, want) in [(xip, "XIP"), (std::mem::take(&mut img), "unknown features")] {
+            let mut img = img;
+            if want != "XIP" {
+                img[8] |= 0x08;
+            }
+            match CramfsFilesystem::open(Cursor::new(img), 0) {
+                Err(FilesystemError::Unsupported(why)) => assert!(why.contains(want), "{why}"),
+                _ => panic!("opened"),
+            }
+        }
     }
 }

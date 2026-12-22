@@ -204,9 +204,8 @@ impl<R: Read + Seek> ZfsFilesystem<R> {
                 node.size = bonus.u64(80);
                 node.uid = bonus.u64(128);
                 node.gid = bonus.u64(136);
-                let text = bonus
-                    .data
-                    .get(OLD_ZNODE_LEN..OLD_ZNODE_LEN + node.size as usize);
+                let end = OLD_ZNODE_LEN.saturating_add(node.size as usize);
+                let text = bonus.data.get(OLD_ZNODE_LEN..end);
                 node.target = text
                     .filter(|_| node.mode & 0xF000 == 0xA000)
                     .map(<[u8]>::to_vec);
@@ -256,16 +255,11 @@ impl<R: Read + Seek> ZfsFilesystem<R> {
     }
 
     /// Give a child dataset a number, and make its entry.
-    fn child(
-        &mut self,
-        name: String,
-        dir: u64,
-        parent: &str,
-    ) -> Result<FileEntry, FilesystemError> {
+    fn child(&mut self, name: String, dir: u64, parent: &str) -> FileEntry {
         let known = self.sets.iter().position(|s| s.dir == dir);
         let index = known.unwrap_or(self.sets.len());
         if index >= 1 << (64 - SET_SHIFT) {
-            return Err(unsupported("the pool has too many datasets".into()));
+            return unreadable(name, parent, 0);
         }
         if known.is_none() {
             self.sets.push(Dataset { dir, set: None });
@@ -278,22 +272,25 @@ impl<R: Read + Seek> ZfsFilesystem<R> {
             Err(_) => (FILESYSTEM, 0),
         };
         if kind == VOLUME {
-            // Object 1 is the volume's data; object 2 has its size.
-            let table = self.locate(base | 2)?;
-            let all = zap::all(&mut self.pool, &table)?;
-            let size = all
-                .iter()
-                .find(|e| e.name == "size")
-                .map_or(0, |e| e.number());
-            return Ok(FileEntry::new_file(name, path, size, base | 1));
+            return match self.volume_size(base) {
+                Ok(size) => FileEntry::new_file(name, path, size, base | 1),
+                Err(_) => unreadable(name, parent, base | 1),
+            };
         }
         if root == 0 {
-            return Ok(FileEntry::new_directory(name, path, base));
+            return FileEntry::new_directory(name, path, base);
         }
-        match self.entry(name.clone(), parent, base | root) {
-            Ok(entry) => Ok(entry),
-            Err(_) => Ok(FileEntry::new_directory(name, path, base | root)),
-        }
+        self.entry(name.clone(), parent, base | root)
+            .unwrap_or_else(|_| FileEntry::new_directory(name, path, base | root))
+    }
+
+    /// Object 1 of a volume is its data; object 2 has its size.
+    fn volume_size(&mut self, base: u64) -> Result<u64, FilesystemError> {
+        let table = self.locate(base | 2)?;
+        let all = zap::all(&mut self.pool, &table)?;
+        let size = all.iter().find(|e| e.name == "size");
+        size.map(|e| e.number())
+            .ok_or_else(|| bad("a volume has no size"))
     }
 
     fn entry(&mut self, name: String, parent: &str, at: u64) -> Result<FileEntry, FilesystemError> {
@@ -334,6 +331,12 @@ impl<R: Read + Seek> ZfsFilesystem<R> {
             ..FileEntry::bare(name, path, kind, size, at)
         })
     }
+}
+
+/// The listing's entry for something that can't be read, so its neighbours still show.
+fn unreadable(name: String, parent: &str, at: u64) -> FileEntry {
+    let path = format!("{}/{name}", parent.trim_end_matches('/'));
+    FileEntry::new_special(name, path, at, "unreadable".into())
 }
 
 impl Opened {
@@ -426,7 +429,7 @@ impl<R: Read + Seek + Send> Filesystem for ZfsFilesystem<R> {
         let mut out = Vec::new();
         if at == base | root {
             for (name, dir) in self.children(index)? {
-                out.push(self.child(name, dir, &entry.path)?);
+                out.push(self.child(name, dir, &entry.path));
             }
         }
         let datasets = out.len();
@@ -439,8 +442,8 @@ impl<R: Read + Seek + Send> Filesystem for ZfsFilesystem<R> {
             // The file type is repeated in the top bits of the object number.
             let object = e.number() & OBJECT_MASK;
             if !out[..datasets].iter().any(|d| d.name == e.name) {
-                let found = self.entry(e.name, &entry.path, base | object)?;
-                out.push(found);
+                let found = self.entry(e.name.clone(), &entry.path, base | object);
+                out.push(found.unwrap_or_else(|_| unreadable(e.name, &entry.path, base | object)));
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -609,6 +612,26 @@ mod tests {
         let secret = find(&mut fs, "secret");
         let error = fs.list_directory(&secret).unwrap_err().to_string();
         assert!(error.contains("encrypted"), "{error}");
+    }
+
+    #[test]
+    fn damaged_files_do_not_hide_their_neighbours() {
+        let mut fs = open("features");
+        let at = find(&mut fs, "many/entry-number-699").location;
+        let set = fs.dataset((at >> SET_SHIFT) as usize).unwrap();
+        let objects = set.objects.clone();
+        let mut img = image("features");
+        for copy in objects.copies(&mut fs.pool, at & OBJECT_MASK) {
+            img[copy as usize + 8] ^= 0xFF;
+        }
+        let mut fs = ZfsFilesystem::open(Cursor::new(img), 0).unwrap();
+        let many = find(&mut fs, "many");
+        let list = fs.list_directory(&many).unwrap();
+        assert_eq!(list.len(), 700);
+        let lost = |e: &&FileEntry| e.special_type.as_deref() == Some("unreadable");
+        let count = list.iter().filter(lost).count();
+        assert!((1..64).contains(&count), "{count}");
+        assert_eq!(read(&mut fs, "hello.txt"), b"hello zfs\n");
     }
 
     #[test]

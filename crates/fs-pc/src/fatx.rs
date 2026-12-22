@@ -25,6 +25,7 @@ const HEADER: u64 = 4096;
 const SECTOR: u64 = 512;
 const MAX_FAT16_CLUSTERS: u64 = 65_525;
 const ENTRY: usize = 64;
+const FAT_PAGE: u64 = 64 * 1024;
 const MAX_NAME: usize = 42;
 const ATTR_DIRECTORY: u8 = 0x10;
 /// Any FAT link at or past this (after masking) ends or poisons a chain.
@@ -73,7 +74,11 @@ pub struct FatxFilesystem<R> {
     data_at: u64,
     root_cluster: u32,
     serial: u32,
-    fat: Vec<u32>,
+    /// 28-bit links in 4 bytes; else 16-bit in 2.
+    wide: bool,
+    used: u64,
+    /// The piece of the FAT last looked at, and where in the FAT it starts.
+    page: (u64, Vec<u8>),
     label: Option<String>,
 }
 
@@ -117,29 +122,9 @@ impl<R: Read + Seek> FatxFilesystem<R> {
                 "FATX FAT does not fit the volume".into(),
             ));
         }
-        let mut raw = vec![0u8; fat_bytes as usize];
-        reader.seek(SeekFrom::Start(partition_offset + HEADER))?;
-        reader.read_exact(&mut raw)?;
-        let fat: Vec<u32> = if wide {
-            raw.chunks(4)
-                .map(|c| word(c, 0, big) & 0x0FFF_FFFF)
-                .collect()
-        } else {
-            raw.chunks(2).map(|c| u32::from(half(c, 0, big))).collect()
-        };
-        let media_ok = if wide {
-            fat[0] == 0x0FFF_FFF8
-        } else {
-            fat[0] == 0xFFF8
-        };
-        if !media_ok {
-            return Err(FilesystemError::Parse(
-                "FATX FAT has no media marker in entry 0".into(),
-            ));
-        }
         let label = utf16_label(&head[16..48], big);
         let clusters = clusters.min((size - HEADER - fat_bytes) / cluster_bytes);
-        Ok(Self {
+        let mut fs = Self {
             reader,
             partition_offset,
             big_endian: big,
@@ -149,8 +134,40 @@ impl<R: Read + Seek> FatxFilesystem<R> {
             data_at: HEADER + fat_bytes,
             root_cluster: word(&head, 12, big),
             serial: word(&head, 4, big),
-            fat,
+            wide,
+            used: 0,
+            page: (u64::MAX, Vec::new()),
             label,
+        };
+        if fs.link(0)? != if wide { 0x0FFF_FFF8 } else { 0xFFF8 } {
+            return Err(FilesystemError::Parse(
+                "FATX FAT has no media marker in entry 0".into(),
+            ));
+        }
+        for c in 1..=clusters as u32 {
+            fs.used += u64::from(fs.link(c)? != 0);
+        }
+        Ok(fs)
+    }
+
+    /// The FAT entry of cluster `c`, through a one-page cache.
+    fn link(&mut self, c: u32) -> Result<u32, FilesystemError> {
+        let at = u64::from(c) * if self.wide { 4 } else { 2 };
+        let page = at / FAT_PAGE * FAT_PAGE;
+        if self.page.0 != page {
+            self.page.0 = u64::MAX;
+            let len = FAT_PAGE.min((self.data_at - HEADER).saturating_sub(page));
+            self.page.1.resize(len as usize, 0);
+            let from = self.partition_offset + HEADER + page;
+            self.reader.seek(SeekFrom::Start(from))?;
+            self.reader.read_exact(&mut self.page.1)?;
+            self.page.0 = page;
+        }
+        let at = (at - page) as usize;
+        Ok(if self.wide {
+            word(&self.page.1, at, self.big_endian) & 0x0FFF_FFFF
+        } else {
+            u32::from(half(&self.page.1, at, self.big_endian))
         })
     }
 
@@ -160,7 +177,7 @@ impl<R: Read + Seek> FatxFilesystem<R> {
     }
 
     fn last_marker(&self) -> u32 {
-        if self.clusters > MAX_FAT16_CLUSTERS {
+        if self.wide {
             FAT32_LAST
         } else {
             FAT16_LAST
@@ -168,7 +185,7 @@ impl<R: Read + Seek> FatxFilesystem<R> {
     }
 
     /// The cluster chain from `first`, stopping at the end marker, a bad link or a loop.
-    fn chain(&self, first: u32) -> Result<Vec<u32>, FilesystemError> {
+    fn chain(&mut self, first: u32) -> Result<Vec<u32>, FilesystemError> {
         let mut out = Vec::new();
         let mut c = first;
         while c != 0 && c < self.last_marker() {
@@ -178,7 +195,7 @@ impl<R: Read + Seek> FatxFilesystem<R> {
                 )));
             }
             out.push(c);
-            c = *self.fat.get(c as usize).unwrap_or(&0);
+            c = self.link(c)?;
         }
         Ok(out)
     }
@@ -361,14 +378,7 @@ impl<R: Read + Seek + Send> Filesystem for FatxFilesystem<R> {
     }
 
     fn used_size(&self) -> u64 {
-        let used = self
-            .fat
-            .iter()
-            .skip(1)
-            .take(self.clusters as usize)
-            .filter(|&&v| v != 0)
-            .count() as u64;
-        self.data_at + used * self.cluster_bytes
+        self.data_at + self.used * self.cluster_bytes
     }
 
     fn allocation_unit(&self) -> Option<u64> {

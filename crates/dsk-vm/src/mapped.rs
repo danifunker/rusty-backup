@@ -11,13 +11,19 @@
 //! The tables are read through one cached page, so memory stays the same for any disk size.
 //!
 //! Disks that depend on another file (differencing, snapshots, backing files) are refused, and so is
-//! a VHDX whose log still holds changes: it would read as an older, possibly torn, state.
+//! a VHDX whose log still holds changes: it would read as an older, possibly torn, state. A Parallels
+//! disk that is in use, or whose `DiskDescriptor.xml` lists snapshots or parts, is refused for the same
+//! reasons ([`check_parallels_bundle`]).
 
 use std::io::{self, Read, Seek, SeekFrom};
+
+use std::path::Path;
 
 use anyhow::{bail, Result};
 
 const VDI_SIGNATURE: u32 = 0xBEDA_107F;
+/// Parallels sets this while a disk is open (`Yont`).
+const PARALLELS_IN_USE: u32 = 0x746F_6E59;
 const PAGE: u64 = 64 * 1024;
 const MIB: u64 = 1 << 20;
 const VHDX_BAT: [u8; 16] = guid(0x2DC2_7766, 0xF623, 0x4200, 0x9D64_115E_9BFD_4A08);
@@ -263,6 +269,12 @@ fn open_parallels(h: &[u8; 512]) -> Result<Opened> {
     if le32(h, 16) != 2 {
         bail!("Parallels disk: unknown version {}", le32(h, 16));
     }
+    if le32(h, 44) == PARALLELS_IN_USE {
+        bail!(
+            "this Parallels disk is in use or was not closed cleanly, so its block table may be out \
+             of date. Start the virtual machine and shut it down, then retry"
+        );
+    }
     let extended = h.starts_with(b"WithouFreSpacExt");
     let sectors = if extended {
         le64(h, 36)
@@ -279,6 +291,38 @@ fn open_parallels(h: &[u8; 512]) -> Result<Opened> {
         bail!("Parallels disk: bad disk size");
     };
     Ok((Table::Parallels { unit }, size, block, le32(h, 32).into()))
+}
+
+/// Refuse a Parallels image that its bundle's descriptor says is only part of a disk.
+pub fn check_parallels_bundle(image: &Path) -> Result<()> {
+    let Some(file) = image.parent().map(|p| p.join("DiskDescriptor.xml")) else {
+        return Ok(());
+    };
+    let Ok(file) = std::fs::File::open(file) else {
+        return Ok(());
+    };
+    let mut raw = Vec::new();
+    file.take(MIB).read_to_end(&mut raw)?;
+    let text = String::from_utf8_lossy(&raw);
+    let name = image.file_name().unwrap_or_default().to_string_lossy();
+    if !text.contains(&format!("<File>{name}</File>")) {
+        return Ok(());
+    }
+    // One <Storage> is one stretch of the disk; each <Image> in it is a layer.
+    let (parts, layers) = (
+        text.matches("<Storage>").count(),
+        text.matches("<Image>").count(),
+    );
+    if parts > 1 {
+        bail!("this Parallels disk is split into {parts} files, and this is only one of them");
+    }
+    if layers > 1 {
+        bail!(
+            "this Parallels disk has snapshots, so one file does not hold all of it. \
+             Delete the snapshots in Parallels (which merges them), then retry"
+        );
+    }
+    Ok(())
 }
 
 fn open_qed(h: &[u8; 512]) -> Result<Opened> {
@@ -420,11 +464,12 @@ impl<R: Read + Seek> Read for MappedReader<R> {
         buf.fill(0);
         if let Some(at) = self.locate(self.pos / self.block)? {
             self.inner.seek(SeekFrom::Start(at + intra))?;
-            // A growing file may end inside its last block; the rest was never written.
+            // A QED file may end inside its last cluster, the rest never written; the others write whole blocks.
             let mut got = 0;
             while got < n {
                 match self.inner.read(&mut buf[got..]) {
-                    Ok(0) => break,
+                    Ok(0) if self.kind == MappedKind::Qed => break,
+                    Ok(0) => return Err(damaged(self.kind, "the file is cut short")),
                     Ok(k) => got += k,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) => return Err(e),
@@ -533,6 +578,52 @@ mod tests {
         vhdx[64 * 1024 + 100] ^= 1;
         vhdx[128 * 1024 + 100] ^= 1;
         assert!(refusal(vhdx).contains("neither header"));
+    }
+
+    #[test]
+    fn a_cut_file_is_an_error_where_it_was_cut() {
+        for name in ["vdi.vdi", "static.vdi", "dynamic.vhdx", "parallels.hds"] {
+            let mut img = fixture(name);
+            let mut whole = MappedReader::open(Cursor::new(&img)).unwrap();
+            let blocks = whole.len().div_ceil(whole.block);
+            let last = (0..blocks).filter_map(|b| whole.locate(b).unwrap()).max();
+            img.truncate(last.unwrap() as usize + 100);
+            let mut r = MappedReader::open(Cursor::new(img)).unwrap();
+            let err = r.read_to_end(&mut Vec::new()).unwrap_err();
+            assert!(err.to_string().contains("cut short"), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn parallels_disks_in_use_or_in_parts_are_refused() {
+        let mut img = fixture("parallels.hds");
+        img[44..48].copy_from_slice(&PARALLELS_IN_USE.to_le_bytes());
+        let err = MappedReader::open(Cursor::new(img)).err().unwrap();
+        assert!(err.to_string().contains("in use"), "{err}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("a.hds");
+        let part = |files: &[&str]| {
+            let images = files
+                .iter()
+                .map(|f| format!("<Image><Type>Compressed</Type><File>{f}</File></Image>"));
+            format!("<Storage>{}</Storage>", images.collect::<String>())
+        };
+        let verdict = |parts: &[String]| {
+            let xml = format!("<StorageData>{}</StorageData>", parts.concat());
+            std::fs::write(dir.path().join("DiskDescriptor.xml"), xml).unwrap();
+            check_parallels_bundle(&disk).map_err(|e| e.to_string())
+        };
+        assert!(check_parallels_bundle(&disk).is_ok());
+        assert!(verdict(&[part(&["a.hds"])]).is_ok());
+        // Another disk's descriptor says nothing about this file.
+        assert!(verdict(&[part(&["b.hds", "c.hds"])]).is_ok());
+        assert!(verdict(&[part(&["a.hds", "b.hds"])])
+            .unwrap_err()
+            .contains("snapshots"));
+        assert!(verdict(&[part(&["a.hds"]), part(&["b.hds"])])
+            .unwrap_err()
+            .contains("split"));
     }
 
     #[test]

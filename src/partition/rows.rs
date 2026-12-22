@@ -85,7 +85,7 @@ pub const LVM2_ROW: &str = "LVM2 ";
 /// Type-name prefix of a row for a Linux RAID member's data, also a view of a partition.
 pub const MD_ROW: &str = "Linux md ";
 
-fn is_lvm_type(ts: &str) -> bool {
+pub(crate) fn is_lvm_type(ts: &str) -> bool {
     ts.starts_with(LVM_UNAVAILABLE) || ts.starts_with(lvm::LVM_RUNS) || ts.starts_with(lvm::MD_RUNS)
 }
 
@@ -115,13 +115,20 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
         .max()
         .unwrap_or(0)
         .max(LVM2_INDEX_BASE);
-    let pvs: Vec<(u64, u64)> = rows
+    let mut pvs: Vec<(u64, u64)> = rows
         .iter()
         .filter(|p| {
             !p.is_extended_container && !p.partition_type_string.as_deref().is_some_and(is_lvm_type)
         })
         .map(|p| (p.byte_offset(), p.size_bytes))
         .collect();
+    // mdadm leaves an old table on a disk it takes whole, so a member behind one is listed beside it.
+    if !rows.is_empty() && pvs.iter().all(|p| p.0 != 0) {
+        let size = reader.seek(SeekFrom::End(0)).unwrap_or(0);
+        if part_tables::md::detect(reader, 0, size).is_some_and(|m| m.data_offset > 0) {
+            pvs.push((0, size));
+        }
+    }
     for (start, len) in pvs {
         let raid = part_tables::md::detect(reader, start, len);
         let raid_name = raid
@@ -178,8 +185,6 @@ pub const BSD_LIF_ROW_INDEX: usize = 26;
 /// Row index of the area after the last Domain/OS logical volume (LVs use 0..9).
 pub const APOLLO_RESERVED_ROW_INDEX: usize = 10;
 
-/// One row per Domain/OS logical volume (the type string routes it to the Domain/OS reader),
-/// then the badspot / diagnostic area so a whole-disk copy keeps it.
 /// One row per PC-98 entry; volumes open by detection, as their sectors run to 2048 bytes.
 pub(super) fn pc98_partitions(table: &part_tables::pc98::Pc98Table) -> Vec<PartitionInfo> {
     table
@@ -230,6 +235,8 @@ pub(super) fn xbox_partitions(layout: &XboxDiskLayout) -> Vec<PartitionInfo> {
         .collect()
 }
 
+/// One row per Domain/OS logical volume (the type string routes it to the Domain/OS reader),
+/// then the badspot / diagnostic area so a whole-disk copy keeps it.
 pub(super) fn apollo_partitions(label: &ApolloDiskLabel) -> Vec<PartitionInfo> {
     label
         .volumes

@@ -13,13 +13,14 @@
 //! The journal isn't replayed, so a volume that wasn't unmounted shows what had reached its place.
 //! The older OCFS (Red Hat 2.1 era) is a different format.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 
-use crate::unix_common::block_reader::{copy_chunks, wrong_kind, Blocks, Posix};
+use crate::unix_common::block_reader::{copy_chunks, unreadable, wrong_kind, Blocks, Posix};
 
 const SUPER: &[u8] = b"OCFSV2\0\0";
 const INODE: &[u8] = b"INODE01\0";
@@ -32,6 +33,8 @@ const DYN_INLINE: u16 = 0x1;
 /// Space reserved for a file but never written.
 const UNWRITTEN: u8 = 0x1;
 const MAX_DEPTH: u16 = 8;
+/// Far past any real directory; a bigger size is damage.
+const MAX_DIR: u64 = 1 << 28;
 /// Heartbeat-only volumes hold no files, and a resize or feature change can be cut short.
 const UNREADABLE: u32 = 0x2 | 0x4;
 
@@ -125,13 +128,19 @@ impl<R: Read + Seek> Ocfs2Filesystem<R> {
             return Err(bad("the root inode is not a directory"));
         }
         // The cluster bitmap is a system file that counts its own used and total bits.
-        let system = fs.inode(le64(&sb, BODY + 0x30))?;
-        let names = fs.names(&system)?;
-        if let Some((_, at)) = names.iter().find(|(n, _)| n == "global_bitmap") {
-            let used = u64::from(le32(fs.inode(*at)?.as_slice(), 0xB8));
+        // Without it only the free-space figure is lost.
+        if let Ok(used) = fs.used_clusters(le64(&sb, BODY + 0x30)) {
             fs.used = used.min(clusters) << (cluster_shift + bits);
         }
         Ok(fs)
+    }
+
+    fn used_clusters(&mut self, system: u64) -> Result<u64, FilesystemError> {
+        let system = self.inode(system)?;
+        let names = self.names(&system)?;
+        let bitmap = names.iter().find(|(n, _)| n == "global_bitmap");
+        let (_, at) = bitmap.ok_or_else(|| bad("no cluster bitmap"))?;
+        Ok(le32(self.inode(*at)?.as_slice(), 0xB8).into())
     }
 
     fn typed(&mut self, at: u64, magic: &[u8]) -> Result<Arc<Vec<u8>>, FilesystemError> {
@@ -153,10 +162,11 @@ impl<R: Read + Seek> Ocfs2Filesystem<R> {
         block: &[u8],
         list: usize,
         above: Option<u16>,
+        seen: &mut HashSet<u64>,
         out: &mut Vec<Extent>,
     ) -> Result<(), FilesystemError> {
         let (depth, used) = (le16(block, list), usize::from(le16(block, list + 4)));
-        if above.map_or(depth > MAX_DEPTH, |a| depth + 1 != a) {
+        if above.map_or(depth > MAX_DEPTH, |a| a.checked_sub(1) != Some(depth)) {
             return Err(bad("an extent tree has the wrong depth"));
         }
         let records = block
@@ -167,8 +177,11 @@ impl<R: Read + Seek> Ocfs2Filesystem<R> {
             if depth > 0 {
                 // An emptied record keeps its slot with a zero address.
                 if at != 0 {
+                    if !seen.insert(at) {
+                        return Err(bad("an extent tree uses a block twice"));
+                    }
                     let child = self.typed(at, EXTENT)?;
-                    self.extents(&child, EXTENT_LIST, Some(depth), out)?;
+                    self.extents(&child, EXTENT_LIST, Some(depth), seen, out)?;
                 }
                 continue;
             }
@@ -204,22 +217,39 @@ impl<R: Read + Seek> Ocfs2Filesystem<R> {
             return Ok(len);
         }
         let mut map = Vec::new();
-        self.extents(inode, BODY, None, &mut map)?;
+        self.extents(inode, BODY, None, &mut HashSet::new(), &mut map)?;
         copy_chunks(len, self.blocks.size, out, |index, buf| {
             let next = map.partition_point(|e| e.first <= index);
             let Some(e) = next.checked_sub(1).map(|i| map[i]) else {
                 return Ok(());
             };
             match e.disk {
-                Some(at) if index < e.first + e.len => self.blocks.data(at + index - e.first, buf),
+                Some(at) if index < e.first + e.len => {
+                    self.blocks.data(at.saturating_add(index - e.first), buf)
+                }
                 _ => Ok(()),
             }
         })
     }
 
+    /// An inode's attributes and, for a symlink, its text.
+    fn child(&mut self, at: u64) -> Result<(Posix, Option<Vec<u8>>), FilesystemError> {
+        let inode = self.inode(at)?;
+        let attrs = posix(at, &inode);
+        let mut text = Vec::new();
+        if attrs.is_symlink() {
+            self.copy_data(&inode, self.blocks.size, &mut text)?;
+        }
+        let target = attrs.is_symlink().then_some(text);
+        Ok((attrs, target))
+    }
+
     fn names(&mut self, dir: &[u8]) -> Result<Vec<(String, u64)>, FilesystemError> {
+        if le64(dir, 0x20) > MAX_DIR {
+            return Err(bad("a directory is impossibly big"));
+        }
         let mut data = Vec::new();
-        self.copy_data(dir, 1 << 30, &mut data)?;
+        self.copy_data(dir, u64::MAX, &mut data)?;
         let mut out = Vec::new();
         // Records never cross a block, and each block ends in a trailer with inode 0.
         for block in data.chunks(self.blocks.size as usize) {
@@ -266,15 +296,10 @@ impl<R: Read + Seek + Send> Filesystem for Ocfs2Filesystem<R> {
         names.sort();
         let mut out = Vec::new();
         for (name, at) in names {
-            let inode = self.inode(at)?;
-            let attrs = posix(at, &inode);
-            let mut target = None;
-            if attrs.is_symlink() {
-                let mut text = Vec::new();
-                self.copy_data(&inode, self.blocks.size, &mut text)?;
-                target = Some(text);
-            }
-            out.push(attrs.entry(name, &entry.path, target));
+            out.push(match self.child(at) {
+                Ok((attrs, target)) => attrs.entry(name, &entry.path, target),
+                Err(_) => unreadable(name, &entry.path, at),
+            });
         }
         Ok(out)
     }
@@ -373,6 +398,21 @@ mod tests {
         assert_eq!((hello.uid, hello.gid), (Some(5), Some(7)));
         let pipe = find(&mut fs, "pipe");
         assert_eq!(pipe.special_type.as_deref(), Some("fifo"));
+    }
+
+    #[test]
+    fn a_damaged_inode_does_not_hide_its_neighbours() {
+        let mut img = image();
+        let mut fs = Ocfs2Filesystem::open(Cursor::new(img.clone()), 0).unwrap();
+        let root = fs.root().unwrap();
+        let count = fs.list_directory(&root).unwrap().len();
+        let at = find(&mut fs, "hello.txt").location as usize;
+        img[at * 4096] ^= 1;
+        let mut fs = Ocfs2Filesystem::open(Cursor::new(img), 0).unwrap();
+        let list = fs.list_directory(&root).unwrap();
+        assert_eq!(list.len(), count);
+        let hello = list.iter().find(|e| e.name == "hello.txt").unwrap();
+        assert_eq!(hello.special_type.as_deref(), Some("unreadable inode"));
     }
 
     #[test]

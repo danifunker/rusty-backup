@@ -19,7 +19,7 @@ use std::sync::Arc;
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 
-use crate::unix_common::block_reader::{copy_chunks, wrong_kind, Blocks, Posix};
+use crate::unix_common::block_reader::{copy_chunks, unreadable, wrong_kind, Blocks, Posix};
 
 const MAGIC: u32 = 0x0116_1970;
 const SB_AT: u64 = 65_536;
@@ -100,7 +100,10 @@ impl<R: Read + Seek> Gfs2Filesystem<R> {
         if !posix(fs.root, &root).is_dir() {
             return Err(bad("the root inode is not a directory"));
         }
-        fs.measure(be64(&sb, 56))?;
+        // Damaged system files only cost the free-space figure.
+        if fs.measure(be64(&sb, 56)).is_err() {
+            fs.used = fs.blocks.count * fs.blocks.size;
+        }
         Ok(fs)
     }
 
@@ -147,6 +150,9 @@ impl<R: Read + Seek> Gfs2Filesystem<R> {
     /// The block holding a file's `index`th data block; 0 is a hole.
     fn block_at(&mut self, inode: &[u8], index: u64) -> Result<u64, FilesystemError> {
         let height = u32::from(be16(inode, 138));
+        if height == 0 || height > u32::from(MAX_HEIGHT) {
+            return Err(bad("an inode has an impossible height"));
+        }
         let per_block = (self.blocks.size - HEADER as u64) / 8;
         let mut span = per_block
             .checked_pow(height - 1)
@@ -174,9 +180,10 @@ impl<R: Read + Seek> Gfs2Filesystem<R> {
         let len = be64(inode, 56).min(limit);
         let height = be16(inode, 138);
         if height == 0 {
-            let end = DINODE as u64 + len;
-            let data = inode
-                .get(DINODE..end as usize)
+            let end = usize::try_from(len.saturating_add(DINODE as u64));
+            let data = end
+                .ok()
+                .and_then(|end| inode.get(DINODE..end))
                 .ok_or_else(|| bad("stuffed data is longer than its block"))?;
             out.write_all(data)?;
             return Ok(len);
@@ -198,10 +205,22 @@ impl<R: Read + Seek> Gfs2Filesystem<R> {
         })
     }
 
+    /// An inode's attributes and, for a symlink, its text.
+    fn child(&mut self, at: u64) -> Result<(Posix, Option<Vec<u8>>), FilesystemError> {
+        let inode = self.dinode(at)?;
+        let attrs = posix(at, &inode);
+        let mut text = Vec::new();
+        if attrs.is_symlink() {
+            self.copy_data(&inode, self.blocks.size, &mut text)?;
+        }
+        let target = attrs.is_symlink().then_some(text);
+        Ok((attrs, target))
+    }
+
     fn names(&mut self, dir: &[u8]) -> Result<Vec<(String, u64)>, FilesystemError> {
         let mut out = Vec::new();
         if be32(dir, 128) & EXHASH == 0 {
-            parse_dirents(&dir[DINODE..], &mut out);
+            parse_dirents(&dir[DINODE..], &mut out)?;
             return Ok(out);
         }
         let mut table = Vec::new();
@@ -213,7 +232,7 @@ impl<R: Read + Seek> Gfs2Filesystem<R> {
             let mut at = be64(slot, 0);
             while at != 0 && seen.insert(at) {
                 let leaf = self.typed(at, TYPE_LEAF)?;
-                parse_dirents(&leaf[LEAF..], &mut out);
+                parse_dirents(&leaf[LEAF..], &mut out)?;
                 at = be64(&leaf, 32);
             }
         }
@@ -232,13 +251,13 @@ fn posix(at: u64, inode: &[u8]) -> Posix {
     }
 }
 
-fn parse_dirents(area: &[u8], out: &mut Vec<(String, u64)>) {
+fn parse_dirents(area: &[u8], out: &mut Vec<(String, u64)>) -> Result<(), FilesystemError> {
     let mut at = 0;
     while at + DIRENT <= area.len() {
         let rec_len = usize::from(be16(area, at + 20));
         let name_len = usize::from(be16(area, at + 22));
         if rec_len < DIRENT || at + rec_len > area.len() {
-            return;
+            return Err(bad("a directory record is damaged"));
         }
         let live = be64(area, at) != 0 && be64(area, at + 8) != 0;
         if live && DIRENT + name_len <= rec_len {
@@ -250,6 +269,7 @@ fn parse_dirents(area: &[u8], out: &mut Vec<(String, u64)>) {
         }
         at += rec_len;
     }
+    Ok(())
 }
 
 impl<R: Read + Seek + Send> Filesystem for Gfs2Filesystem<R> {
@@ -266,15 +286,10 @@ impl<R: Read + Seek + Send> Filesystem for Gfs2Filesystem<R> {
         names.sort();
         let mut out = Vec::new();
         for (name, at) in names {
-            let inode = self.dinode(at)?;
-            let attrs = posix(at, &inode);
-            let mut target = None;
-            if attrs.is_symlink() {
-                let mut text = Vec::new();
-                self.copy_data(&inode, self.blocks.size, &mut text)?;
-                target = Some(text);
-            }
-            out.push(attrs.entry(name, &entry.path, target));
+            out.push(match self.child(at) {
+                Ok((attrs, target)) => attrs.entry(name, &entry.path, target),
+                Err(_) => unreadable(name, &entry.path, at),
+            });
         }
         Ok(out)
     }
@@ -340,6 +355,22 @@ mod tests {
         let mut fs = open();
         assert!(fs.used_size() < fs.total_size() && fs.total_size() <= 64 << 20);
         check_vm_tree(&mut fs);
+    }
+
+    #[test]
+    fn a_damaged_inode_does_not_hide_its_neighbours() {
+        let mut img = fixture("gfs2/gfs2.img.zst");
+        let mut fs = open();
+        let root = fs.root().unwrap();
+        let count = fs.list_directory(&root).unwrap().len();
+        let at = find(&mut fs, "hello.txt").location;
+        img[(at * fs.blocks.size) as usize] ^= 1;
+        let mut fs = Gfs2Filesystem::open(Cursor::new(img), 0).unwrap();
+        let list = fs.list_directory(&root).unwrap();
+        assert_eq!(list.len(), count);
+        let hello = list.iter().find(|e| e.name == "hello.txt").unwrap();
+        assert_eq!(hello.special_type.as_deref(), Some("unreadable inode"));
+        assert_eq!(find(&mut fs, "rand.bin").size, 12_345);
     }
 
     #[test]

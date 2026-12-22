@@ -141,6 +141,28 @@ pub(crate) fn wrong_kind(entry: &FileEntry, wanted: &str) -> FilesystemError {
     FilesystemError::InvalidData(format!("{} is not a {wanted}", entry.path))
 }
 
+/// The listing's entry for a name whose inode can't be read, so its neighbours still show.
+pub(crate) fn unreadable(name: String, parent: &str, location: u64) -> FileEntry {
+    let path = format!("{}/{name}", parent.trim_end_matches('/'));
+    FileEntry::new_special(name, path, location, "unreadable inode".into())
+}
+
+/// Copy exactly `len` bytes from the reader's position; a short copy is an error.
+pub(crate) fn copy_exact<R: Read>(
+    reader: &mut R,
+    len: u64,
+    out: &mut dyn Write,
+) -> Result<u64, FilesystemError> {
+    let done = std::io::copy(&mut reader.take(len), out)?;
+    if done != len {
+        return Err(FilesystemError::InvalidData(format!(
+            "the image ends {} bytes before the file does",
+            len - done
+        )));
+    }
+    Ok(done)
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     //! Checks for the tree the test VM writes (`tests/fixtures/vm-tree.md`).

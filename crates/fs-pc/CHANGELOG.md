@@ -6,6 +6,8 @@ All notable changes to this crate are documented here. This project follows
 ## 0.2.9
 
 ### Added
+- `FatFilesystem::open_editable` opens for writing, and refuses a BPB-less floppy that fits two layouts
+  (`InferredBpb::ambiguous`): a 1,232 KB disk can be PC-98 or 86-DOS, whose root folders differ in size.
 - `fat::lacks_bpb` says whether the FAT volume at an offset has no BPB of its own, so nothing on the disk
   records its size and it can't be resized.
 - FAT floppies with no usable BPB open for read and edit (new `fat_nobpb` module). This covers
@@ -24,6 +26,9 @@ All notable changes to this crate are documented here. This project follows
   `CompactFatReader` refuse a boot sector whose BPB can't lay out a volume (sector size not
   a power of two from 128 to 8192, or regions that don't fit). They no longer write BPB
   fields into DOS 1.x boot code.
+
+### Fixed
+- `fatx` reads the FAT a page at a time instead of holding all of it in memory twice.
 
 ## 0.2.8
 

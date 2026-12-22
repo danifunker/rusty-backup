@@ -180,7 +180,8 @@ impl<R: Read + Seek> Rt11Filesystem<R> {
                 let base = rad50(word(&seg_buf, p + 2)) + &rad50(word(&seg_buf, p + 4));
                 let ty = rad50(word(&seg_buf, p + 6));
                 let name = format!("{}.{}", base.trim_end(), ty.trim_end());
-                if data + len > blocks {
+                // Images are often cut after the last file, inside the free space that follows it.
+                if data + len > blocks && status & E_PERM != 0 {
                     return Err(FilesystemError::InvalidData(format!(
                         "RT-11 file {name} runs past the volume"
                     )));
@@ -437,6 +438,19 @@ mod tests {
         let first = fs.read_file(&files[1], usize::MAX).unwrap();
         assert!(first.iter().all(|&b| b == 2));
         assert_eq!(fs.used_size(), 97 * 512);
+    }
+
+    #[test]
+    fn an_image_cut_inside_its_free_space_opens() {
+        let spec: &[Spec] = &[(E_PERM, "HELLO", "MAC", 2, 0), (E_MPTY, "", "", 380, 0)];
+        let mut img = volume(400, 0, &[spec]);
+        img.truncate(20 * BLOCK as usize);
+        let mut fs = Rt11Filesystem::open(Cursor::new(&img), 0).unwrap();
+        let root = fs.root().unwrap();
+        assert_eq!(fs.list_directory(&root).unwrap().len(), 1);
+        // A file that is cut off still means the image is damaged.
+        img.truncate(15 * BLOCK as usize);
+        assert!(Rt11Filesystem::open(Cursor::new(img), 0).is_err());
     }
 
     #[test]

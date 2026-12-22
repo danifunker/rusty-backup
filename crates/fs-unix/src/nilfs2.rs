@@ -10,6 +10,10 @@
 //! - Pointers inside the DAT are real block numbers; every other file's are virtual.
 //! - An inode maps blocks with 6 direct pointers or the root of a B-tree.
 //!
+//! A log counts only when the checksums of both its summary and its data hold, as in the kernel: a power
+//! cut can leave the summary written and the rest not. If neither superblock's newest log leads anywhere,
+//! the volume doesn't open.
+//!
 //! Older checkpoints and snapshots aren't shown.
 
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -17,7 +21,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 
-use crate::unix_common::block_reader::{copy_chunks, wrong_kind, Blocks, Posix};
+use crate::unix_common::block_reader::{copy_chunks, unreadable, wrong_kind, Blocks, Posix};
 
 const MAGIC: u16 = 0x3434;
 const SEGSUM_MAGIC: u32 = 0x1EAF_FA11;
@@ -26,6 +30,8 @@ const ROOT_INO: u64 = 2;
 const BMAP: usize = 56;
 const BMAP_LARGE: u8 = 1;
 const MAX_LEVEL: u8 = 14;
+/// Far past any real directory; a bigger size is damage.
+const MAX_DIR: u64 = 1 << 28;
 
 fn le16(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
@@ -107,8 +113,8 @@ impl Super {
         (sizes && s.seg_blocks >= 16 && s.segments > 0).then_some(s)
     }
 
-    /// The first superblock, or the copy in the last whole 4 KiB of the volume; the newer one wins.
-    fn read<R: Read + Seek>(reader: &mut R, offset: u64) -> Option<Self> {
+    /// The first superblock and the copy in the last whole 4 KiB of the volume, the newer one first.
+    fn read<R: Read + Seek>(reader: &mut R, offset: u64) -> Option<(Self, Option<Self>)> {
         let mut at_offset = |at: u64| {
             let mut sb = vec![0u8; 1024];
             reader.seek(SeekFrom::Start(offset + at)).ok()?;
@@ -120,8 +126,8 @@ impl Super {
             .checked_sub(1)
             .and_then(|n| at_offset(n << 12));
         Some(match second {
-            Some(copy) if copy.last_seq > first.last_seq => copy,
-            _ => first,
+            Some(copy) if copy.last_seq > first.last_seq => (copy, Some(first)),
+            second => (first, second),
         })
     }
 }
@@ -143,7 +149,7 @@ pub struct Nilfs2Filesystem<R> {
 
 impl<R: Read + Seek> Nilfs2Filesystem<R> {
     pub fn open(mut reader: R, partition_offset: u64) -> Result<Self, FilesystemError> {
-        let sb = Super::read(&mut reader, partition_offset)
+        let (sb, older) = Super::read(&mut reader, partition_offset)
             .ok_or_else(|| FilesystemError::Parse("no NILFS2 superblock".into()))?;
         let count = sb.dev_size / sb.block;
         let mut fs = Self {
@@ -152,7 +158,14 @@ impl<R: Read + Seek> Nilfs2Filesystem<R> {
             dat: Vec::new(),
             ifile: Vec::new(),
         };
-        let (root_block, cno) = fs.newest_super_root()?;
+        let newest = match (fs.newest_super_root(), older) {
+            (Err(_), Some(older)) => {
+                (fs.sb.last_pseg, fs.sb.last_seq) = (older.last_pseg, older.last_seq);
+                fs.newest_super_root()
+            }
+            (found, _) => found,
+        };
+        let (root_block, cno) = newest?;
         let root = fs.blocks.meta(root_block)?;
         let size = fs.sb.inode_size;
         fs.dat = root[16..16 + size].to_vec();
@@ -202,7 +215,7 @@ impl<R: Read + Seek> Nilfs2Filesystem<R> {
             }
             // Out of logs in this segment: try the one the last log named, once.
             match next_segment.take() {
-                Some(next) => (at, seq) = (next, seq + 1),
+                Some(next) => (at, seq) = (next, seq.wrapping_add(1)),
                 None => break,
             }
         }
@@ -230,6 +243,16 @@ impl<R: Read + Seek> Nilfs2Filesystem<R> {
             summary.extend_from_slice(&self.blocks.meta(at + n)?);
         }
         if crc32_le(self.sb.seed, &summary[8..sum_bytes]) != le32(&head, 4) {
+            return Ok(None);
+        }
+        // The rest of the log has its own checksum, over everything after that checksum itself.
+        let mut sum = crc32_le(self.sb.seed, &head[4..]);
+        let mut block = vec![0u8; head.len()];
+        for n in 1..blocks {
+            self.blocks.data(at + n, &mut block)?;
+            sum = crc32_le(sum, &block);
+        }
+        if sum != le32(&head, 0) {
             return Ok(None);
         }
         Ok(Some((
@@ -329,6 +352,18 @@ impl<R: Read + Seek> Nilfs2Filesystem<R> {
         }
     }
 
+    /// An inode's attributes and, for a symlink, its text.
+    fn child(&mut self, ino: u64) -> Result<(Posix, Option<Vec<u8>>), FilesystemError> {
+        let inode = self.inode(ino)?;
+        let attrs = self.posix(ino, &inode);
+        let mut text = Vec::new();
+        if attrs.is_symlink() {
+            self.copy_data(&inode, self.sb.block, &mut text)?;
+        }
+        let target = attrs.is_symlink().then_some(text);
+        Ok((attrs, target))
+    }
+
     fn copy_data(
         &mut self,
         inode: &[u8],
@@ -370,7 +405,7 @@ fn tree_find(
     Ok(Some(le64(node, from + (room + slot) * 8)))
 }
 
-fn parse_dir_block(block: &[u8], out: &mut Vec<(String, u64)>) {
+fn parse_dir_block(block: &[u8], out: &mut Vec<(String, u64)>) -> Result<(), FilesystemError> {
     let mut at = 0;
     while at + 12 <= block.len() {
         let rec_len = usize::from(le16(block, at + 8));
@@ -378,7 +413,7 @@ fn parse_dir_block(block: &[u8], out: &mut Vec<(String, u64)>) {
         // 65535 stands for 65536 in a 64 KiB block.
         let rec_len = if rec_len == 65_535 { 65_536 } else { rec_len };
         if rec_len < 12 + name_len || at + rec_len > block.len() {
-            return;
+            return Err(bad("a directory record is damaged"));
         }
         let name = &block[at + 12..at + 12 + name_len];
         if le64(block, at) != 0 && name != b"." && name != b".." {
@@ -386,6 +421,7 @@ fn parse_dir_block(block: &[u8], out: &mut Vec<(String, u64)>) {
         }
         at += rec_len;
     }
+    Ok(())
 }
 
 impl<R: Read + Seek + Send> Filesystem for Nilfs2Filesystem<R> {
@@ -399,24 +435,23 @@ impl<R: Read + Seek + Send> Filesystem for Nilfs2Filesystem<R> {
         if !attrs.is_dir() {
             return Err(wrong_kind(entry, "directory"));
         }
+        if attrs.size > MAX_DIR {
+            return Err(bad(format!("{} is impossibly big", entry.path)));
+        }
         let mut names = Vec::new();
-        for index in 0..attrs.size.div_ceil(self.sb.block).min(self.blocks.count) {
+        for index in 0..attrs.size.div_ceil(self.sb.block) {
             if let Some(at) = self.file_block(&dir, index)? {
                 let block = self.blocks.meta(at)?;
-                parse_dir_block(&block, &mut names);
+                parse_dir_block(&block, &mut names)?;
             }
         }
         let mut out = Vec::new();
         for (name, ino) in names {
-            let inode = self.inode(ino)?;
-            let attrs = self.posix(ino, &inode);
-            let mut target = None;
-            if attrs.is_symlink() {
-                let mut text = Vec::new();
-                self.copy_data(&inode, self.sb.block, &mut text)?;
-                target = Some(text);
-            }
-            out.push(attrs.entry(name, &entry.path, target));
+            let found = self.child(ino);
+            out.push(match found {
+                Ok((attrs, target)) => attrs.entry(name, &entry.path, target),
+                Err(_) => unreadable(name, &entry.path, ino),
+            });
         }
         Ok(out)
     }
@@ -496,6 +531,44 @@ mod tests {
             fs.blocks.data(at, &mut buf).unwrap();
             assert_eq!(buf[..], format!("at {index:09}\n").as_bytes()[..13]);
             assert_eq!(fs.file_block(&inode, index - 1).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_half_written_log_is_passed_over() {
+        let good = fixture("nilfs2/nilfs2.img.zst");
+        let mut fs = open(good.clone());
+        let (root_block, _) = fs.newest_super_root().unwrap();
+        // The summary still holds, but the super root's block never reached the disk.
+        let at = (root_block * fs.sb.block) as usize;
+        let mut img = good;
+        img[at + 200] ^= 1;
+        match Nilfs2Filesystem::open(Cursor::new(img), 0) {
+            Ok(mut fs) => assert!(fs.newest_super_root().unwrap().0 != root_block),
+            Err(e) => assert!(e.to_string().contains("no super root"), "{e}"),
+        }
+    }
+
+    #[test]
+    fn a_damaged_inode_does_not_hide_its_neighbours() {
+        let mut fs = open(fixture("nilfs2/nilfs2.img.zst"));
+        let root = fs.root().unwrap();
+        let count = fs.list_directory(&root).unwrap().len();
+        // Cut the volume short of the block that holds one symlink's text.
+        let link = find(&mut fs, "link-to-text").location;
+        let inode = fs.inode(link).unwrap();
+        let at = fs.file_block(&inode, 0).unwrap().unwrap();
+        let (good, inodes) = (fs.blocks.count, fs.inode(link).is_ok());
+        fs.blocks.count = at;
+        let still = fs.inode(link).is_ok();
+        fs.blocks.count = good;
+        assert!(inodes);
+        if still {
+            fs.blocks.count = at;
+            let list = fs.list_directory(&root).unwrap();
+            assert_eq!(list.len(), count);
+            let link = list.iter().find(|e| e.name == "link-to-text").unwrap();
+            assert_eq!(link.special_type.as_deref(), Some("unreadable inode"));
         }
     }
 

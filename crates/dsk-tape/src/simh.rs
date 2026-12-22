@@ -8,6 +8,8 @@
 //! What lies between two tape marks is a tape file. Each shows as one file, except that:
 //!
 //! - a tar archive (its first block has a good checksum) shows as a folder;
+//!   What a tar holds that can't be read is still listed: a member after a damaged header (listing picks up at the
+//!   next sound one), a hard link whose target is missing, a GNU sparse file (its holes aren't expanded);
 //! - ANSI and IBM label groups (80-byte `VOL1`, `HDR1`, `EOF1`, ... records, in ASCII or EBCDIC) aren't listed. They
 //!   name the file they precede, and the volume.
 
@@ -117,12 +119,56 @@ pub fn looks_like_simh<R: Read + Seek>(reader: &mut R, offset: u64) -> bool {
     records > 0
 }
 
-/// One tape file: where its records are, joined when they touch.
-#[derive(Default)]
+/// Records of one length, evenly spaced in the image, as a drive writes them.
+struct Run {
+    at: u64,
+    len: u64,
+    stride: u64,
+    count: u64,
+}
+
+/// One tape file: where its records are.
 struct TapeFile {
-    runs: Vec<(u64, u64)>,
+    /// Counted from 1, as `mt fsf` users do from the start of the tape.
+    number: u64,
+    runs: Vec<Run>,
     size: u64,
     broken: bool,
+}
+
+impl TapeFile {
+    fn new(number: u64) -> Self {
+        TapeFile {
+            number,
+            runs: Vec::new(),
+            size: 0,
+            broken: false,
+        }
+    }
+
+    fn push(&mut self, at: u64, len: u64) {
+        self.size += len;
+        if let Some(r) = self.runs.last_mut().filter(|r| r.len == len) {
+            if r.count == 1 {
+                r.stride = at - r.at;
+            }
+            if at == r.at + r.stride * r.count {
+                r.count += 1;
+                return;
+            }
+        }
+        self.runs.push(Run {
+            at,
+            len,
+            stride: 0,
+            count: 1,
+        });
+    }
+
+    /// Whether every record could be an 80-byte label.
+    fn may_be_labels(&self) -> bool {
+        self.size <= 32 * 80 && self.runs.iter().all(|r| r.len == 80)
+    }
 }
 
 struct Node {
@@ -133,6 +179,8 @@ struct Node {
     offset: u64,
     size: u64,
     link: Option<String>,
+    /// What this is instead of a file: a device, or why it can't be read.
+    special: Option<String>,
     /// Mode, owner, group and mtime, from a tar header.
     owner: Option<(u32, u32, u32, u64)>,
 }
@@ -156,7 +204,7 @@ impl<R: Read + Seek> SimhTape<R> {
                 start: offset,
                 len,
             },
-            files: vec![TapeFile::default()],
+            files: vec![TapeFile::new(1)],
             nodes: Vec::new(),
             label: None,
         };
@@ -174,11 +222,18 @@ impl<R: Read + Seek> SimhTape<R> {
             };
             match frame {
                 Frame::Record { at, len } => {
-                    let file = self.files.last_mut().unwrap();
-                    file.runs.push((at, len));
-                    file.size += len;
+                    self.files.last_mut().unwrap().push(at, len);
                 }
-                Frame::Mark => self.files.push(TapeFile::default()),
+                // A run of tape marks takes no memory, only numbers.
+                Frame::Mark => {
+                    let last = self.files.last_mut().unwrap();
+                    let next = last.number + 1;
+                    if last.size == 0 {
+                        last.number = next;
+                    } else {
+                        self.files.push(TapeFile::new(next));
+                    }
+                }
                 Frame::Skip => {}
                 Frame::End => break,
             }
@@ -193,8 +248,8 @@ impl<R: Read + Seek> SimhTape<R> {
             if file.size == 0 && !file.broken {
                 continue;
             }
-            // Tape files are counted from 1, as `mt fsf` users do from the start of the tape.
-            if file.runs.iter().all(|r| r.1 == 80) && file.runs.len() <= 32 {
+            let number = file.number;
+            if file.may_be_labels() {
                 if let Some(labels) = self.labels(n)? {
                     for l in labels {
                         match &l[..4] {
@@ -219,7 +274,7 @@ impl<R: Read + Seek> SimhTape<R> {
                 } else {
                     "bin"
                 };
-                format!("file-{}.{kind}", n + 1)
+                format!("file-{number}.{kind}")
             });
             let name = self.free_name(None, name);
             let size = self.files[n].size;
@@ -231,6 +286,7 @@ impl<R: Read + Seek> SimhTape<R> {
                 offset: 0,
                 size: if tar { 0 } else { size },
                 link: None,
+                special: None,
                 owner: None,
             });
             if tar {
@@ -278,15 +334,48 @@ impl<R: Read + Seek> SimhTape<R> {
         let mut seen = std::collections::HashMap::new();
         let (mut at, size) = (0, self.files[n].size);
         let (mut long_name, mut long_link) = (None, None);
+        let (mut long_size, mut sparse) = (None, false);
+        let mut lost = false;
         while at + TAR_BLOCK <= size {
             let h = self.read(n, at, TAR_BLOCK)?;
-            // The archive ends at an empty block; a damaged header ends what can be listed.
             if !is_tar(&h) {
-                break;
+                // The archive ends at an empty block.
+                if !lost && h.iter().all(|&b| b == 0) {
+                    break;
+                }
+                // One entry for each damaged stretch, then on to the next sound header.
+                if !lost {
+                    let why = "a damaged header; what it named is lost".to_string();
+                    self.nodes.push(Node {
+                        name: format!("(damaged at byte {at})"),
+                        parent: Some(top),
+                        is_dir: false,
+                        file: n,
+                        offset: at,
+                        size: 0,
+                        link: None,
+                        special: Some(why),
+                        owner: None,
+                    });
+                    (long_name, long_link, long_size, sparse) = (None, None, None, false);
+                }
+                lost = true;
+                at += TAR_BLOCK;
+                continue;
             }
-            let len = number(&h[124..136]);
-            let data = at + TAR_BLOCK;
+            lost = false;
             let kind = h[156];
+            let mut len = number(&h[124..136]);
+            if !matches!(kind, b'L' | b'K' | b'x' | b'g') {
+                len = long_size.take().unwrap_or(len);
+            }
+            let mut data = at + TAR_BLOCK;
+            // An old GNU sparse member's map can go on in blocks of its own.
+            let mut more = kind == b'S' && h[482] != 0;
+            while more && data + TAR_BLOCK <= size {
+                more = self.read(n, data, TAR_BLOCK)?[504] != 0;
+                data += TAR_BLOCK;
+            }
             let holds_data = !matches!(kind, b'1'..=b'6');
             let stored = if holds_data { len } else { 0 };
             at = data.saturating_add(stored.div_ceil(TAR_BLOCK).saturating_mul(TAR_BLOCK));
@@ -298,6 +387,12 @@ impl<R: Read + Seek> SimhTape<R> {
                     b'x' => {
                         long_name = pax(&body, "path").or(long_name);
                         long_link = pax(&body, "linkpath").or(long_link);
+                        long_size = pax(&body, "size").and_then(|s| s.parse().ok());
+                        let real = pax(&body, "GNU.sparse.name");
+                        sparse = real.is_some()
+                            || pax(&body, "GNU.sparse.size").is_some()
+                            || pax(&body, "GNU.sparse.realsize").is_some();
+                        long_name = real.or(long_name);
                     }
                     _ => {}
                 }
@@ -333,21 +428,35 @@ impl<R: Read + Seek> SimhTape<R> {
                 self.nodes[all].owner = owner;
                 continue;
             }
-            let (mut data, mut stored) = (data, stored);
+            let mut stored = stored;
+            let sparse = std::mem::take(&mut sparse) || kind == b'S';
+            let mut special = sparse.then(|| "a GNU sparse file, not supported".to_string());
             let link = match kind {
                 // A hard link has the data of an earlier entry.
                 b'1' => {
                     let to = link.trim_start_matches("./").trim_start_matches('/');
                     if let Some(&(at, len)) = seen.get(to) {
                         (data, stored) = (at, len);
+                    } else {
+                        special = Some(format!("hard link to {to}, which is not in the archive"));
                     }
                     None
                 }
                 b'2' => Some(link),
-                b'3' | b'4' | b'6' => continue,
+                b'3' | b'4' | b'6' => {
+                    let what = match kind {
+                        b'3' => "char device",
+                        b'4' => "block device",
+                        _ => "fifo",
+                    };
+                    special = Some(what.to_string());
+                    None
+                }
                 _ => None,
             };
-            seen.insert(parts.join("/"), (data, stored));
+            if special.is_none() && link.is_none() {
+                seen.insert(parts.join("/"), (data, stored));
+            }
             self.nodes.push(Node {
                 name: (*name).to_string(),
                 parent: Some(parent),
@@ -356,6 +465,7 @@ impl<R: Read + Seek> SimhTape<R> {
                 offset: data,
                 size: stored,
                 link,
+                special,
                 owner,
             });
         }
@@ -383,6 +493,7 @@ impl<R: Read + Seek> SimhTape<R> {
                         offset: 0,
                         size: 0,
                         link: None,
+                        special: None,
                         owner: None,
                     });
                     dirs.insert(path.clone(), self.nodes.len() - 1);
@@ -409,19 +520,26 @@ impl<R: Read + Seek> SimhTape<R> {
     ) -> Result<u64, FilesystemError> {
         let file = &self.files[n];
         let (mut skip, mut left) = (at, len);
-        for &(start, size) in &file.runs {
-            if left == 0 {
-                break;
-            }
-            if skip >= size {
-                skip -= size;
+        for run in &file.runs {
+            if skip >= run.len * run.count {
+                skip -= run.len * run.count;
                 continue;
             }
-            let take = (size - skip).min(left);
-            let from = self.image.start + start + skip;
-            self.image.reader.seek(SeekFrom::Start(from))?;
-            std::io::copy(&mut (&mut self.image.reader).take(take), out)?;
-            left -= take;
+            for i in skip / run.len..run.count {
+                if left == 0 {
+                    break;
+                }
+                let inside = skip % run.len;
+                let take = (run.len - inside).min(left);
+                let from = self.image.start + run.at + i * run.stride + inside;
+                self.image.reader.seek(SeekFrom::Start(from))?;
+                let done = std::io::copy(&mut (&mut self.image.reader).take(take), out)?;
+                if done < take {
+                    return Err(bad("the image is cut short"));
+                }
+                left -= take;
+                skip = 0;
+            }
             skip = 0;
         }
         Ok(len - left)
@@ -435,6 +553,9 @@ impl<R: Read + Seek> SimhTape<R> {
     ) -> Result<u64, FilesystemError> {
         let node = self.nodes.get(entry.location as usize);
         let node = node.ok_or_else(|| bad("no such file"))?;
+        if let Some(why) = &node.special {
+            return Err(bad(format!("{}: {why}", entry.path)));
+        }
         if node.is_dir || node.link.is_some() {
             return Err(bad(format!("{} has no data of its own", entry.path)));
         }
@@ -494,7 +615,7 @@ fn pax(body: &[u8], key: &str) -> Option<String> {
                 return Some(v.to_string());
             }
         }
-        rest = &rest[len..];
+        rest = rest.get(len..)?;
     }
     None
 }
@@ -536,6 +657,10 @@ impl<R: Read + Seek + Send> Filesystem for SimhTape<R> {
             let mut fe = match &n.link {
                 _ if n.is_dir => FileEntry::new_directory(name, path, i as u64),
                 Some(to) => FileEntry::new_symlink(name, path, 0, i as u64, to.clone()),
+                None if n.special.is_some() => {
+                    let why = n.special.clone().unwrap_or_default();
+                    FileEntry::new_special(name, path, i as u64, why)
+                }
                 None => FileEntry::new_file(name, path, n.size, i as u64),
             };
             if let Some((mode, uid, gid, mtime)) = n.owner {
@@ -667,6 +792,110 @@ mod tests {
             ];
             assert_eq!(walk(&mut fs), want, "{name}");
         }
+    }
+
+    /// A tar member's blocks, header first.
+    fn member(name: &str, kind: u8, link: &str, data: &[u8]) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..107].copy_from_slice(b"0000644");
+        h[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
+        h[156] = kind;
+        h[157..157 + link.len()].copy_from_slice(link.as_bytes());
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[148..156].fill(b' ');
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        h.extend_from_slice(data);
+        h.resize(h.len().next_multiple_of(512), 0);
+        h
+    }
+
+    /// A tape of tar blocks, 10 KiB to a record.
+    fn tape(tar: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for r in tar.chunks(10_240) {
+            let len = (r.len() as u32).to_le_bytes();
+            out.extend([&len[..], r, &len[..]].concat());
+        }
+        out.extend([0; 4]);
+        out
+    }
+
+    #[test]
+    fn what_a_tar_cannot_give_back_is_listed() {
+        let pax = b"22 GNU.sparse.major=1\n29 GNU.sparse.name=holes.img\n";
+        assert_eq!(pax.len(), 22 + 29);
+        assert_eq!(super::pax(b"99 a=b\n", "c"), None);
+        assert_eq!(super::pax(b"8 a=b\n", "c"), None);
+        let mut tar = [
+            member("first", b'0', "", b"first\n"),
+            member("lost", b'0', "", &[b'x'; 700]),
+            member("after", b'0', "", b"after\n"),
+            member("twin", b'1', "first", b""),
+            member("orphan", b'1', "lost", b""),
+            member("pipe", b'6', "", b""),
+            member("old-sparse", b'S', "", b"packed\n"),
+            member("x", b'x', "", pax),
+            member("GNUSparseFile.1/holes.img", b'0', "", b"packed\n"),
+            member("last", b'0', "", b"last\n"),
+            vec![0; 1024],
+        ]
+        .concat();
+        // The second header's name.
+        tar[1024] ^= 1;
+        let mut fs = SimhTape::open(Cursor::new(tape(&tar)), 0).unwrap();
+        let root = fs.root().unwrap();
+        let top = fs.list_directory(&root).unwrap().remove(0);
+        let list = fs.list_directory(&top).unwrap();
+        let names: Vec<&str> = list.iter().map(|e| e.name.as_str()).collect();
+        let want = [
+            "first",
+            "(damaged at byte 1024)",
+            "after",
+            "twin",
+            "orphan",
+            "pipe",
+            "old-sparse",
+            "holes.img",
+            "last",
+        ];
+        assert_eq!(names, want);
+        for e in &list {
+            let whole = matches!(&e.name[..], "first" | "after" | "twin" | "last");
+            assert_eq!(e.special_type.is_none(), whole, "{}", e.name);
+            assert_eq!(fs.read_file(e, usize::MAX).is_ok(), whole, "{}", e.name);
+        }
+        assert_eq!(fs.read_file(&list[3], usize::MAX).unwrap(), b"first\n");
+    }
+
+    #[test]
+    fn long_runs_of_records_and_marks_stay_small() {
+        let mut img = Vec::new();
+        for i in 0..1000u32 {
+            // Odd lengths are padded, and every hundredth record is shorter.
+            let len = if i % 100 == 99 { 51 } else { 101usize };
+            let word = (len as u32).to_le_bytes();
+            img.extend_from_slice(&word);
+            img.extend((0..len).map(|b| (b as u32 + i) as u8));
+            img.push(0);
+            img.extend_from_slice(&word);
+        }
+        img.extend([0u8; 4 * 5000]);
+        img.extend([4, 0, 0, 0, b'l', b'a', b's', b't', 4, 0, 0, 0]);
+        let mut fs = SimhTape::open(Cursor::new(img), 0).unwrap();
+        assert_eq!(fs.files.len(), 2);
+        assert!(fs.files[0].runs.len() <= 20);
+        let mut want = Vec::new();
+        for i in 0..1000u32 {
+            let len = if i % 100 == 99 { 51 } else { 101 };
+            want.extend((0..len).map(|b| (b + i) as u8));
+        }
+        assert!(fs.read(0, 0, u64::MAX).unwrap() == want);
+        assert_eq!(fs.read(0, 10_051, 300).unwrap(), want[10_051..10_351]);
+        let root = fs.root().unwrap();
+        let list = fs.list_directory(&root).unwrap();
+        assert_eq!(list[1].name, "file-5001.bin");
     }
 
     #[test]

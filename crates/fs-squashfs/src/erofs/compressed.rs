@@ -196,13 +196,14 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
         len: u64,
         out: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
-        let want_end = (skip + len).min(ino.size);
+        let want_end = skip.saturating_add(len).min(ino.size);
         if skip >= want_end {
             return Ok(0);
         }
         let map = self.map(ino)?;
         if map.clusters == 0 {
-            return self.copy_fragment(ino, map.fragment + skip, want_end - skip, out);
+            let at = map.fragment.saturating_add(skip);
+            return self.copy_fragment(ino, at, want_end - skip, out);
         }
         // Step back to the extent that holds `skip`.
         let mut n = skip >> map.bits;
@@ -243,7 +244,8 @@ impl<R: Read + Seek> ErofsFilesystem<R> {
             let last = next.is_none();
             if last && map.advice & FRAGMENT_TAIL != 0 {
                 let high = if map.compact { 0 } else { head.block << 32 };
-                done += self.copy_fragment(ino, (map.fragment | high) + first, take, out)?;
+                let at = (map.fragment | high).saturating_add(first);
+                done += self.copy_fragment(ino, at, take, out)?;
             } else {
                 let inline = last && map.advice & INLINE_TAIL != 0;
                 let (place, size) = if inline {
@@ -385,14 +387,52 @@ fn lz4(src: &[u8], want: usize) -> Result<Vec<u8>, FilesystemError> {
 /// An LZMA stream with no header, whose first byte is the inverted properties instead of zero.
 fn microlzma(src: &[u8], want: usize) -> Result<Vec<u8>, FilesystemError> {
     let (first, rest) = src.split_first().ok_or_else(|| bad("no LZMA data"))?;
-    let mut stream = vec![!first];
-    // The window only has to cover this extent.
-    stream.extend_from_slice(&(MAX_EXTENT as u32).to_le_bytes());
-    stream.extend_from_slice(&(want as u64).to_le_bytes());
-    stream.push(0);
-    stream.extend_from_slice(rest);
-    let mut out = Vec::with_capacity(want);
-    lzma_rs::lzma_decompress(&mut Cursor::new(stream), &mut out)
-        .map_err(|e| bad(format!("LZMA: {e:?}")))?;
-    Ok(out)
+    let run = |window: usize, size: u64| {
+        let mut stream = vec![!first];
+        stream.extend_from_slice(&(window as u32).to_le_bytes());
+        stream.extend_from_slice(&size.to_le_bytes());
+        stream.push(0);
+        stream.extend_from_slice(rest);
+        let mut out = Prefix(Vec::with_capacity(want));
+        let done = lzma_rs::lzma_decompress(&mut Cursor::new(stream), &mut out);
+        (out.0, done)
+    };
+    if want >= SMALLEST_WINDOW {
+        // The decoder writes each time its window fills, so one of `want` bytes stops it right there.
+        let (out, done) = run(want, u64::MAX);
+        return match done {
+            Err(e) if out.len() < want => Err(bad(format!("LZMA: {e:?}"))),
+            _ => Ok(out),
+        };
+    }
+    // It refuses a match that runs past the size it was given, by up to 272 bytes.
+    let mut error = None;
+    for extra in 0..LONGEST_MATCH {
+        // A window nothing here can fill, so there is one write at the end.
+        match run(2 * SMALLEST_WINDOW, (want + extra) as u64) {
+            (out, Ok(())) => return Ok(out),
+            (_, Err(e)) => error = Some(e),
+        }
+    }
+    Err(bad(format!("LZMA: {error:?}")))
+}
+
+const SMALLEST_WINDOW: usize = 4096;
+const LONGEST_MATCH: usize = 273;
+
+/// Takes one write and refuses the next.
+struct Prefix(Vec<u8>);
+
+impl Write for Prefix {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if !self.0.is_empty() {
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }

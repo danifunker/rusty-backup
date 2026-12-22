@@ -14,12 +14,13 @@
 //! Linux restarts its block count in each chained table, so it can't read a file of more than one; here
 //! they are one list. ReplayTV units that store every 16-bit word swapped are not recognised.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 
-use crate::unix_common::block_reader::{copy_chunks, wrong_kind, Blocks, Posix};
+use crate::unix_common::block_reader::{copy_chunks, unreadable, wrong_kind, Blocks, Posix};
 
 const SUPER: u64 = 256;
 const MAGIC: u32 = 0xC299_3D87;
@@ -108,7 +109,10 @@ impl<R: Read + Seek> OmfsFilesystem<R> {
         let label = text(&root[72..136]);
         fs.label = (!label.is_empty()).then_some(label);
         let mut used = 0;
-        fs.each_used(|_| used += 1)?;
+        // A damaged bitmap only costs the free-space figure.
+        if fs.each_used(|_| used += 1).is_err() {
+            used = sb.blocks;
+        }
         fs.used = used * sb.block;
         Ok(fs)
     }
@@ -131,7 +135,7 @@ impl<R: Read + Seek> OmfsFilesystem<R> {
         let bits = self.blocks.size * 8;
         let mut raw = vec![0u8; self.blocks.size as usize];
         for i in 0..self.blocks.count.div_ceil(bits) {
-            self.blocks.data(self.bitmap + i, &mut raw)?;
+            self.blocks.data(self.bitmap.saturating_add(i), &mut raw)?;
             let here = (self.blocks.count - i * bits).min(bits);
             for bit in (0..here).filter(|&b| raw[(b / 8) as usize] >> (b % 8) & 1 != 0) {
                 each(i * bits + bit);
@@ -152,6 +156,7 @@ impl<R: Read + Seek> OmfsFilesystem<R> {
             return Err(bad(format!("the file at block {number} is impossibly big")));
         }
         let (mut runs, mut have, mut at) = (Vec::new(), 0u64, EXTENT_START);
+        let mut tables = HashSet::new();
         while have < need {
             let next = be64(&raw, at);
             let count = be32(&raw, at + 8) as usize;
@@ -159,7 +164,6 @@ impl<R: Read + Seek> OmfsFilesystem<R> {
             if count == 0 || count > room {
                 return Err(bad(format!("block {number} has a bad extent table")));
             }
-            let before = have;
             for i in 0..count - 1 {
                 let e = at + TABLE_HEAD + i * 16;
                 let (first, len) = (be64(&raw, e), be64(&raw, e + 8));
@@ -171,8 +175,7 @@ impl<R: Read + Seek> OmfsFilesystem<R> {
                 have += len;
             }
             if have < need {
-                // A table that adds nothing would let a loop of them run for ever.
-                if next == NONE || have == before {
+                if next == NONE || !tables.insert(next) {
                     return Err(bad(format!("the file at block {number} is cut short")));
                 }
                 raw = self.node(next)?;
@@ -215,19 +218,23 @@ impl<R: Read + Seek + Send> Filesystem for OmfsFilesystem<R> {
         if dir[83] != b'D' {
             return Err(wrong_kind(entry, "directory"));
         }
-        let mut out = Vec::new();
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
         for slot in dir[DIR_START..].chunks_exact(8) {
             let mut next = be64(slot, 0);
             while next != NONE {
-                // No directory can hold more entries than the volume has blocks.
-                if out.len() as u64 >= self.blocks.count {
+                if !seen.insert(next) {
                     return Err(bad(format!("{} has a loop in it", entry.path)));
                 }
-                let node = self.node(next)?;
+                let node = self.node(next).ok();
+                let node = node.filter(|n| matches!(n[83], b'D' | b'F'));
+                let Some(node) = node else {
+                    // The name and the rest of this chain are in the damaged block.
+                    out.push(unreadable(format!("block-{next}"), &entry.path, next));
+                    break;
+                };
                 let (mode, size) = match node[83] {
                     b'D' => (0x41ED, 0),
-                    b'F' => (0x81A4, be64(&node, 408)),
-                    _ => return Err(bad(format!("block {next} is not an inode"))),
+                    _ => (0x81A4, be64(&node, 408)),
                 };
                 let attrs = Posix {
                     location: next,
@@ -284,7 +291,9 @@ impl<R: Read + Seek + Send> Filesystem for OmfsFilesystem<R> {
 
     fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
         let mut last = 0;
-        self.each_used(|b| last = b + 1)?;
+        if self.each_used(|b| last = b + 1).is_err() {
+            last = 0;
+        }
         // Without a bitmap nothing says which blocks are free.
         let blocks = if last == 0 { self.blocks.count } else { last };
         Ok(blocks * self.blocks.size)
@@ -341,6 +350,15 @@ mod tests {
         broken[table + 8..table + 12].copy_from_slice(&1u32.to_be_bytes());
         let mut fs = OmfsFilesystem::open(Cursor::new(broken), 0).unwrap();
         assert!(fs.read_file(&big, usize::MAX).is_err());
+        // A damaged inode is listed by its number, and the rest of the directory still shows.
+        let mut broken = img.clone();
+        broken[hello.location as usize * 8192] ^= 1;
+        let mut fs = OmfsFilesystem::open(Cursor::new(broken), 0).unwrap();
+        let root = fs.root().unwrap();
+        let list = fs.list_directory(&root).unwrap();
+        let name = format!("block-{}", hello.location);
+        assert!(list.iter().any(|e| e.name == name && !e.is_file()));
+        assert!(list.iter().any(|e| e.name == "big.txt"));
         // An inode whose hash chain leads back to itself.
         let mut broken = img;
         let at = hello.location as usize * 8192 + 32;

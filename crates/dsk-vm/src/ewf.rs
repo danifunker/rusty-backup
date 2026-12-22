@@ -9,6 +9,9 @@
 //! A chunk is 32 KiB as a rule, either a zlib stream or plain bytes with an Adler-32 after them.
 //! Table entries are read as they are needed, so memory grows with the number of tables only.
 //!
+//! Checksums are checked where the format has them: a plain chunk's and a table's Adler-32 (a zlib
+//! stream carries its own). A damaged `table` is replaced by its `table2`.
+//!
 //! The case notes, hashes and error list are not read. EnCase 7's `.Ex01` is a different format.
 
 use std::fs::File;
@@ -24,6 +27,20 @@ const DESCRIPTOR: u64 = 76;
 const TABLE_HEADER: u64 = 24;
 const MAX_CHUNK: u64 = 32 << 20;
 const COMPRESSED: u32 = 0x8000_0000;
+
+fn adler32(seed: u32, data: &[u8]) -> u32 {
+    let (mut a, mut b) = (seed & 0xFFFF, seed >> 16);
+    // As many bytes as fit before the sums could overflow.
+    for part in data.chunks(5552) {
+        for &byte in part {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= 65_521;
+        b %= 65_521;
+    }
+    b << 16 | a
+}
 
 /// Whether a file starting with `head` is the first segment of an EWF image.
 pub fn looks_like_ewf(head: &[u8]) -> bool {
@@ -141,8 +158,16 @@ impl EwfReader {
                 .take(self.chunk_size)
                 .read_to_end(&mut self.chunk)?;
         } else {
-            file.take(stored.min(self.chunk_size))
+            file.take(stored.min(self.chunk_size + 4))
                 .read_to_end(&mut self.chunk)?;
+            // The disk's last chunk can be short, and what follows it may be padding.
+            let sound = [self.chunk_size as usize, want].into_iter().any(|len| {
+                let sum = self.chunk.get(len..len + 4);
+                sum.is_some_and(|s| *s == adler32(1, &self.chunk[..len]).to_le_bytes())
+            });
+            if !sound {
+                return Err(io_other(format!("EWF: chunk {number} fails its checksum")));
+            }
         }
         if self.chunk.len() < want {
             return Err(io_other(format!("EWF: chunk {number} is cut short")));
@@ -164,6 +189,7 @@ fn read_segment(
     let file_len = file.metadata()?.len();
     let mut at = FILE_HEADER;
     let mut sectors_end = None;
+    let mut damaged = false;
     loop {
         let mut d = [0u8; DESCRIPTOR as usize];
         file.seek(SeekFrom::Start(at))?;
@@ -173,6 +199,9 @@ fn read_segment(
         let next = word(16) | word(20) << 32;
         let kind = d[..16].split(|&b| b == 0).next().unwrap_or_default();
         let body = at + DESCRIPTOR;
+        if damaged && kind != b"table2" {
+            bail!("EWF: a chunk table is damaged and has no copy");
+        }
         match kind {
             b"done" => return Ok(true),
             b"next" => return Ok(false),
@@ -180,17 +209,24 @@ fn read_segment(
                 *volume = Some(read_volume(file, next.saturating_sub(body))?)
             }
             b"sectors" => sectors_end = Some(next),
-            b"table" => {
+            b"table" | b"table2" if kind == b"table" || damaged => {
                 let mut h = [0u8; TABLE_HEADER as usize];
                 file.read_exact(&mut h)?;
                 let count = u64::from(u32::from_le_bytes([h[0], h[1], h[2], h[3]]));
                 let mut base = [0u8; 8];
                 base.copy_from_slice(&h[8..16]);
                 let entries = body + TABLE_HEADER;
-                if next > file_len || entries + count * 4 > next {
-                    bail!("EWF: a table does not fit in its section");
+                let fits = next <= file_len && entries + count * 4 <= next;
+                let sum = u32::from_le_bytes([h[20], h[21], h[22], h[23]]);
+                // Without a `sectors` section the chunks follow the entries, which have no checksum.
+                let sound = fits
+                    && adler32(1, &h[..20]) == sum
+                    && (sectors_end.is_none() || entries_sound(file, entries, count, next)?);
+                if !sound && kind == b"table2" {
+                    bail!("EWF: a chunk table and its copy are both damaged");
                 }
-                if count > 0 {
+                damaged = !sound;
+                if count > 0 && sound {
                     tables.push(Table {
                         first: *found,
                         count,
@@ -209,6 +245,25 @@ fn read_segment(
         }
         at = next;
     }
+}
+
+/// Whether the Adler-32 after a table's entries is right, reading a page at a time.
+fn entries_sound(file: &mut File, at: u64, count: u64, end: u64) -> io::Result<bool> {
+    if at + count * 4 + 4 > end {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let (mut left, mut sum) = (count * 4, 1);
+    let mut page = [0u8; 4096];
+    while left > 0 {
+        let n = left.min(4096) as usize;
+        file.read_exact(&mut page[..n])?;
+        sum = adler32(sum, &page[..n]);
+        left -= n as u64;
+    }
+    let mut own = [0u8; 4];
+    file.read_exact(&mut own)?;
+    Ok(own == sum.to_le_bytes())
 }
 
 fn read_volume(file: &mut File, len: u64) -> Result<Volume> {
@@ -355,6 +410,37 @@ mod tests {
         std::fs::remove_file(dir.path().join("split.E03")).unwrap();
         let err = EwfReader::open(&path).err().unwrap();
         assert!(err.to_string().contains("split.E03"), "{err}");
+    }
+
+    #[test]
+    fn damaged_chunks_and_tables_are_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["encase5.E01", "ftk.E01"] {
+            let path = unpack(dir.path(), &[name]);
+            let good = std::fs::read(&path).unwrap();
+            let r = EwfReader::open(&path).unwrap();
+            let entries = r.tables[0].entries as usize;
+            // The first copy of the table has a bad entry; the second one stands in.
+            let mut img = good.clone();
+            img[entries + 8] ^= 1;
+            std::fs::write(&path, &img).unwrap();
+            check(EwfReader::open(&path).unwrap());
+            // A bit changed in a chunk that is stored as it is.
+            let (mut plain, mut at) = (None, 0);
+            while plain.is_none() && at < r.tables[0].count as usize {
+                let e = &good[entries + at * 4..][..4];
+                let e = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                plain = (e & COMPRESSED == 0).then_some(r.tables[0].base as usize + e as usize);
+                at += 1;
+            }
+            let Some(plain) = plain else { continue };
+            let mut img = good;
+            img[plain + 100] ^= 1;
+            std::fs::write(&path, &img).unwrap();
+            let mut r = EwfReader::open(&path).unwrap();
+            let err = r.read_to_end(&mut Vec::new()).unwrap_err();
+            assert!(err.to_string().contains("checksum"), "{err}");
+        }
     }
 
     #[test]

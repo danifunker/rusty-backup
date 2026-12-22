@@ -219,6 +219,12 @@ impl<R: Read + Seek> CatalogFilesystem<R> {
             left -= n;
             done += n;
         }
+        if left > 0 {
+            return Err(bad(format!(
+                "{} is {left} bytes shorter on the disk than its directory says",
+                entry.path
+            )));
+        }
         Ok(done)
     }
 }
@@ -232,7 +238,7 @@ impl<R: Read + Seek + Send> Filesystem for CatalogFilesystem<R> {
         let parent = (entry.location as usize).checked_sub(1);
         let base = entry.path.trim_end_matches('/');
         let nodes = self.catalog.nodes.iter().enumerate();
-        Ok(nodes
+        let mut out: Vec<FileEntry> = nodes
             .filter(|(_, n)| n.parent == parent)
             .map(|(i, n)| {
                 let path = format!("{base}/{}", n.name);
@@ -244,7 +250,22 @@ impl<R: Read + Seek + Send> Filesystem for CatalogFilesystem<R> {
                 fe.modified = n.modified.clone();
                 fe
             })
-            .collect())
+            .collect();
+        let fault = parent.and_then(|i| self.catalog.nodes.get(i)?.fault.as_ref());
+        if let Some(fault) = fault {
+            if out.is_empty() {
+                return Err(bad(format!("{}: {fault}", entry.path)));
+            }
+            // What was read before the damage stays, with a line that says more is missing.
+            let (name, path) = ("(damaged)", format!("{base}/(damaged)"));
+            out.push(FileEntry::new_special(
+                name.into(),
+                path,
+                u64::MAX,
+                fault.clone(),
+            ));
+        }
+        Ok(out)
     }
 
     fn read_file(

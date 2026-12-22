@@ -14,7 +14,13 @@
 //! - Compressors read here: none, zero (a hole), rtime, zlib and LZO. LZMA and the rubin pair are
 //!   refused per file with a clear error, since `mkfs.jffs2` leaves them off by default.
 //!
-//! The scan keeps node positions and lengths only; file data is read and inflated a page at a time.
+//! - A node whose data CRC is wrong (a write cut off by a power loss) is ignored, as the kernel does. If
+//!   nothing else covers the bytes it held, reading them is an error.
+//!
+//! A flash dump can hold a second JFFS2 partition. Nothing marks the border, but one directory never has
+//! two different entries of the same version, so the scan stops where that happens.
+//!
+//! The scan keeps node positions and lengths only; file data is read and inflated a stretch at a time.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -29,7 +35,10 @@ const NODE_INODE: u16 = 0xE002;
 const DIRENT_HEADER: usize = 40;
 const INODE_HEADER: usize = 68;
 const ROOT_INO: u32 = 1;
-const PAGE: u64 = 4096;
+/// How much of a file is assembled at a time.
+const STRETCH: u64 = 64 << 10;
+/// The kernel writes at most a page to a node; only holes are longer.
+const MAX_DSIZE: u32 = 1 << 20;
 /// The scan reads the image in windows this large.
 const WINDOW: usize = 1 << 20;
 
@@ -50,15 +59,25 @@ const S_IFIFO: u32 = 0o010000;
 
 /// The kernel's `crc32(0, ...)`: reflected 0xEDB88320, seed 0, no final inversion.
 fn crc32_jffs2(data: &[u8]) -> u32 {
-    let mut crc = 0u32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
-        }
-    }
-    crc
+    data.iter().fold(0u32, |crc, &b| {
+        (crc >> 8) ^ CRC_TABLE[((crc ^ u32::from(b)) & 0xFF) as usize]
+    })
 }
+
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let (mut crc, mut bit) = (i as u32, 0);
+        while bit < 8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
 
 #[derive(Debug, Clone)]
 struct Dirent {
@@ -76,6 +95,16 @@ struct DataNode {
     csize: u32,
     dsize: u32,
     compr: u8,
+    /// Whether the data's CRC was right.
+    sound: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct InodeLog {
+    meta: Meta,
+    /// Whether `meta` came from a node whose data is whole.
+    sound: bool,
+    nodes: Vec<DataNode>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -138,9 +167,9 @@ pub struct Jffs2Filesystem<R> {
     big_endian: bool,
     image_len: u64,
     /// `(parent, name)` to the newest dirent for it.
-    dirents: HashMap<(u32, String), Dirent>,
+    dirents: HashMap<(u32, Vec<u8>), Dirent>,
     /// Inode to its newest metadata and every data node.
-    inodes: HashMap<u32, (Meta, Vec<DataNode>)>,
+    inodes: HashMap<u32, InodeLog>,
     nodes: u64,
 }
 
@@ -184,6 +213,7 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
         let mut window = vec![0u8; WINDOW];
         let mut window_at = u64::MAX;
         let mut window_len = 0usize;
+        let mut versions: HashMap<(u32, u32), (u32, Vec<u8>)> = HashMap::new();
         while pos + 12 <= self.image_len {
             if pos < window_at || pos + 12 > window_at + window_len as u64 {
                 window_at = pos;
@@ -206,8 +236,12 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
             let got = self.read_at(pos, &mut node)?;
             node.truncate(got);
             match kind {
-                NODE_DIRENT => self.add_dirent(&node),
-                NODE_INODE => self.add_inode(pos, &node),
+                NODE_DIRENT => {
+                    if !self.add_dirent(&node, &mut versions) {
+                        break;
+                    }
+                }
+                NODE_INODE => self.add_inode(pos, total, &node)?,
                 _ => {}
             }
             self.nodes += 1;
@@ -216,33 +250,46 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
         Ok(())
     }
 
-    fn add_dirent(&mut self, n: &[u8]) {
+    /// Record a directory entry; false when it belongs to another filesystem.
+    fn add_dirent(&mut self, n: &[u8], versions: &mut HashMap<(u32, u32), (u32, Vec<u8>)>) -> bool {
         if n.len() < DIRENT_HEADER {
-            return;
+            return true;
         }
         let big = self.big_endian;
         let nsize = n[28] as usize;
         if crc32_jffs2(&n[..32]) != word(n, 32, big) || n.len() < DIRENT_HEADER + nsize {
-            return;
+            return true;
         }
-        let name = String::from_utf8_lossy(&n[DIRENT_HEADER..DIRENT_HEADER + nsize]).into_owned();
+        let name = n[DIRENT_HEADER..DIRENT_HEADER + nsize].to_vec();
+        if crc32_jffs2(&name) != word(n, 36, big) {
+            return true;
+        }
         let d = Dirent {
             version: word(n, 16, big),
             ino: word(n, 20, big),
             dtype: n[29],
         };
-        let key = (word(n, 12, big), name);
+        let pino = word(n, 12, big);
+        // Garbage collection can leave an exact copy behind, so only a different entry counts.
+        let first = versions
+            .entry((pino, d.version))
+            .or_insert_with(|| (d.ino, name.clone()));
+        if *first != (d.ino, name.clone()) {
+            return false;
+        }
+        let key = (pino, name);
         match self.dirents.get(&key) {
             Some(old) if old.version >= d.version => {}
             _ => {
                 self.dirents.insert(key, d);
             }
         }
+        true
     }
 
-    fn add_inode(&mut self, at: u64, n: &[u8]) {
+    fn add_inode(&mut self, at: u64, total: u32, n: &[u8]) -> Result<(), FilesystemError> {
         if n.len() < INODE_HEADER || crc32_jffs2(&n[..60]) != word(n, 64, self.big_endian) {
-            return;
+            return Ok(());
         }
         let big = self.big_endian;
         let u16_at = |o: usize| {
@@ -261,32 +308,38 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
             isize: word(n, 28, big),
             mtime: word(n, 36, big),
         };
+        let csize = word(n, 48, big);
+        let fits = u64::from(csize) + INODE_HEADER as u64 <= u64::from(total);
+        let sound = fits && self.data_crc(at + INODE_HEADER as u64, csize)? == word(n, 60, big);
         let data = DataNode {
             at: at + INODE_HEADER as u64,
             version: meta.version,
             offset: word(n, 44, big),
-            csize: word(n, 48, big),
+            csize,
             dsize: word(n, 52, big),
             compr: n[56],
+            sound: sound && (n[56] == COMPR_ZERO || word(n, 52, big) <= MAX_DSIZE),
         };
-        let entry = self
-            .inodes
-            .entry(ino)
-            .or_insert_with(|| (Meta::default(), Vec::new()));
-        if meta.version >= entry.0.version {
-            entry.0 = meta;
+        let log = self.inodes.entry(ino).or_default();
+        // Sizes and owners from a node that wasn't finished only stand in for missing ones.
+        if (data.sound, meta.version) >= (log.sound, log.meta.version) {
+            (log.meta, log.sound) = (meta, data.sound);
         }
         if data.dsize > 0 {
-            entry.1.push(data);
+            log.nodes.push(data);
         }
+        Ok(())
+    }
+
+    fn data_crc(&mut self, at: u64, len: u32) -> Result<u32, FilesystemError> {
+        let mut data = vec![0u8; len as usize];
+        let got = self.read_at(at, &mut data)?;
+        Ok(crc32_jffs2(&data[..got]))
     }
 
     /// A data node's bytes, decompressed.
     fn node_data(&mut self, d: &DataNode) -> Result<Vec<u8>, FilesystemError> {
         let dsize = d.dsize as usize;
-        if d.compr == COMPR_ZERO {
-            return Ok(vec![0u8; dsize]);
-        }
         let mut raw = vec![0u8; d.csize as usize];
         if self.read_at(d.at, &mut raw)? != raw.len() {
             return Err(FilesystemError::InvalidData(
@@ -329,38 +382,59 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
         Ok(out)
     }
 
-    /// Stream up to `limit` bytes of an inode's data, assembled one page at a time.
+    /// Stream up to `limit` bytes of an inode's data, newer nodes over older ones.
     fn copy_data(
         &mut self,
         ino: u32,
         limit: u64,
         out: &mut dyn Write,
     ) -> Result<u64, FilesystemError> {
-        let Some((meta, nodes)) = self.inodes.get(&ino).cloned() else {
+        let Some(InodeLog { meta, nodes, .. }) = self.inodes.get(&ino).cloned() else {
             return Ok(0);
         };
-        let mut nodes = nodes;
-        nodes.sort_by_key(|d| d.version);
+        let mut waiting = nodes;
+        waiting.sort_by_key(|d| std::cmp::Reverse(d.offset));
+        let mut active: Vec<DataNode> = Vec::new();
+        let end_of = |d: &DataNode| u64::from(d.offset) + u64::from(d.dsize);
         let size = u64::from(meta.isize).min(limit);
         let mut done = 0u64;
         while done < size {
-            let len = (size - done).min(PAGE);
-            let mut page = vec![0u8; len as usize];
-            for d in nodes.iter().filter(|d| {
-                let (s, e) = (
-                    u64::from(d.offset),
-                    u64::from(d.offset) + u64::from(d.dsize),
-                );
-                s < done + len && e > done
-            }) {
-                let data = self.node_data(d)?;
-                let start = u64::from(d.offset);
-                let from = done.max(start);
-                let to = (done + len).min(start + u64::from(d.dsize));
-                page[(from - done) as usize..(to - done) as usize]
-                    .copy_from_slice(&data[(from - start) as usize..(to - start) as usize]);
+            let len = (size - done).min(STRETCH);
+            active.retain(|d| end_of(d) > done);
+            while waiting
+                .last()
+                .is_some_and(|d| u64::from(d.offset) < done + len)
+            {
+                active.extend(waiting.pop().filter(|d| end_of(d) > done));
             }
-            out.write_all(&page)?;
+            active.sort_by_key(|d| d.version);
+            let mut part = vec![0u8; len as usize];
+            // Bytes only a damaged node held; a good node, older or newer, clears its own.
+            let mut lost = vec![false; len as usize];
+            for sound in [false, true] {
+                for d in active.iter().filter(|d| d.sound == sound) {
+                    let start = u64::from(d.offset);
+                    let (from, to) = (done.max(start), (done + len).min(end_of(d)));
+                    let here = (from - done) as usize..(to - done) as usize;
+                    lost[here.clone()].fill(!sound);
+                    if !sound {
+                        continue;
+                    }
+                    if d.compr == COMPR_ZERO {
+                        part[here].fill(0);
+                    } else {
+                        let data = self.node_data(d)?;
+                        let there = (from - start) as usize..(to - start) as usize;
+                        part[here].copy_from_slice(&data[there]);
+                    }
+                }
+            }
+            if lost.contains(&true) {
+                return Err(FilesystemError::InvalidData(
+                    "JFFS2: part of this file is damaged on the flash".into(),
+                ));
+            }
+            out.write_all(&part)?;
             done += len;
         }
         Ok(done)
@@ -373,7 +447,7 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
         ino: u32,
         dtype: u8,
     ) -> Result<FileEntry, FilesystemError> {
-        let meta = self.inodes.get(&ino).map(|m| m.0).unwrap_or_default();
+        let meta = self.inodes.get(&ino).map(|m| m.meta).unwrap_or_default();
         let kind = if meta.mode != 0 {
             meta.mode & S_IFMT
         } else {
@@ -385,9 +459,13 @@ impl<R: Read + Seek> Jffs2Filesystem<R> {
             S_IFREG => FileEntry::new_file(name, path, u64::from(meta.isize), loc),
             S_IFLNK => {
                 let mut target = Vec::new();
-                self.copy_data(ino, 4096, &mut target)?;
-                let target = String::from_utf8_lossy(&target).into_owned();
-                FileEntry::new_symlink(name, path, u64::from(meta.isize), loc, target)
+                match self.copy_data(ino, 4096, &mut target) {
+                    Ok(_) => {
+                        let target = String::from_utf8_lossy(&target).into_owned();
+                        FileEntry::new_symlink(name, path, u64::from(meta.isize), loc, target)
+                    }
+                    Err(_) => FileEntry::new_special(name, path, loc, "unreadable symlink".into()),
+                }
             }
             k => {
                 let what = match k {
@@ -458,7 +536,7 @@ impl<R: Read + Seek + Send> Filesystem for Jffs2Filesystem<R> {
             .dirents
             .iter()
             .filter(|((p, _), d)| *p == pino && d.ino != 0)
-            .map(|((_, n), d)| (n.clone(), d.ino, d.dtype))
+            .map(|((_, n), d)| (String::from_utf8_lossy(n).into_owned(), d.ino, d.dtype))
             .collect();
         kids.sort();
         let base = entry.path.trim_end_matches('/').to_string();
@@ -588,7 +666,7 @@ mod tests {
     #[test]
     fn a_newer_dirent_with_ino_0_deletes_the_name() {
         let mut fs = Jffs2Filesystem::open(Cursor::new(fixture("le")), 0).unwrap();
-        let key = (ROOT_INO, "hello.txt".to_string());
+        let key = (ROOT_INO, b"hello.txt".to_vec());
         let v = fs.dirents[&key].version;
         fs.dirents.insert(
             key,
@@ -604,6 +682,65 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| e.name == "hello.txt"));
+    }
+
+    /// Where the inode's nodes are, as (header position, length, version).
+    fn nodes_of(img: &[u8], ino: u32) -> Vec<(usize, usize, u32)> {
+        let (mut out, mut at) = (Vec::new(), 0);
+        while at + 12 <= img.len() {
+            let Some((big, kind, total)) = node_header(&img[at..at + 12]) else {
+                at += 4;
+                continue;
+            };
+            if kind == NODE_INODE && word(img, at + 12, big) == ino {
+                out.push((at, total as usize, word(img, at + 16, big)));
+            }
+            at += (total as usize).div_ceil(4) * 4;
+        }
+        out
+    }
+
+    #[test]
+    fn a_damaged_node_is_reported_unless_a_good_one_covers_it() {
+        let good = fixture("le");
+        let mut fs = Jffs2Filesystem::open(Cursor::new(good.clone()), 0).unwrap();
+        let ino = find(&mut fs, "rand.bin").location as u32;
+        let (at, len, _) = nodes_of(&good, ino)[1];
+        let mut img = good.clone();
+        img[at + INODE_HEADER + 9] ^= 1;
+        let mut fs = Jffs2Filesystem::open(Cursor::new(img.clone()), 0).unwrap();
+        let e = find(&mut fs, "rand.bin");
+        assert_eq!(e.size, 9000);
+        assert!(fs.read_file(&e, usize::MAX).is_err());
+        // The same write done again after the failed one.
+        img.extend_from_slice(&good[at..at + len]);
+        let mut fs = Jffs2Filesystem::open(Cursor::new(img), 0).unwrap();
+        let data = fs.read_file(&e, usize::MAX).unwrap();
+        assert_eq!((data.len(), crc(&data)), (9000, 0x9a77_f73a));
+    }
+
+    #[test]
+    fn a_second_filesystem_after_the_first_is_left_alone() {
+        let first = fixture("le");
+        // Another tree made by the same tool, so its version numbers start over.
+        let mut dirent = vec![0u8; 48];
+        dirent[..4].copy_from_slice(&[0x85, 0x19, 0x01, 0xE0]);
+        dirent[4..8].copy_from_slice(&48u32.to_le_bytes());
+        let fs = Jffs2Filesystem::open(Cursor::new(first.clone()), 0).unwrap();
+        let version = fs.dirents[&(ROOT_INO, b"hello.txt".to_vec())].version;
+        dirent[12..16].copy_from_slice(&ROOT_INO.to_le_bytes());
+        dirent[16..20].copy_from_slice(&version.to_le_bytes());
+        dirent[20..24].copy_from_slice(&77u32.to_le_bytes());
+        (dirent[28], dirent[29]) = (8, 8);
+        dirent[40..48].copy_from_slice(b"intruder");
+        for (from, to, at) in [(0, 8, 8), (0, 32, 32), (40, 48, 36)] {
+            let sum = crc32_jffs2(&dirent[from..to]);
+            dirent[at..at + 4].copy_from_slice(&sum.to_le_bytes());
+        }
+        let mut fs = Jffs2Filesystem::open(Cursor::new([first, dirent].concat()), 0).unwrap();
+        let root = fs.root().unwrap();
+        let list = fs.list_directory(&root).unwrap();
+        assert!(!list.iter().any(|e| e.name == "intruder"));
     }
 
     #[test]

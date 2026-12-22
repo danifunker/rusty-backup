@@ -2,7 +2,7 @@
 //!
 //! 80 tracks, 2 sides, 10 sectors of 512 bytes. A track number has bit 7 set for side 1. Images come
 //! in two orders: sides alternating (`.mgt`) or side after side (`.img`, `.sad`); the sector chains
-//! tell which. From the SAM Coupe Technical Manual and the MasterDOS notes:
+//! tell which, and when both can be followed, the file headers that repeat what the entry says do. From the SAM Coupe Technical Manual and the MasterDOS notes:
 //!
 //! - The directory is tracks 0-3 of side 0, two 256-byte entries a sector. MasterDOS can add tracks
 //!   (count at 255 of entry 0), skipping the boot sector at track 4 sector 1.
@@ -86,6 +86,19 @@ fn body(e: &[u8], mut runs: Vec<Run>) -> (Vec<Run>, u64) {
     (runs, size)
 }
 
+/// Whether a file's first sector opens with the header its entry promises.
+fn header_agrees<R: Read + Seek>(d: &mut Disk<'_, R>, e: &[u8], runs: &[Run]) -> bool {
+    let Some(at) = runs.first().and_then(|r| r.at) else {
+        return false;
+    };
+    let kind = e[0] & 31;
+    d.read(at, 3).is_ok_and(|head| match kind {
+        1..=4 => head[1..3] == e[212..214],
+        16..=20 => head[0] == kind,
+        _ => false,
+    })
+}
+
 fn valid(e: &[u8]) -> bool {
     let kind = e[0] & 31;
     let known = (1..=11).contains(&kind) || (16..=22).contains(&kind);
@@ -128,7 +141,7 @@ fn directory<R: Read + Seek>(
 fn parse_order<R: Read + Seek>(
     d: &mut Disk<'_, R>,
     order: Order,
-) -> Result<(Catalog, usize), FilesystemError> {
+) -> Result<(Catalog, (usize, usize)), FilesystemError> {
     let entries = directory(d, order)?;
     let label = entries
         .first()
@@ -143,7 +156,7 @@ fn parse_order<R: Read + Seek>(
         return Err(bad("no SAM Coupe directory"));
     }
     let is_dir = |e: &[u8]| e[0] & 31 == DIR;
-    let (mut nodes, mut used, mut whole) = (Vec::new(), 40u64, 0);
+    let (mut nodes, mut used, mut whole) = (Vec::new(), 40u64, (0, 0));
     for e in &live {
         let name = dotted(&e[1..11], b"");
         let mut node = if is_dir(e) {
@@ -155,7 +168,10 @@ fn parse_order<R: Read + Seek>(
         } else {
             used += u64::from(u16::from_be_bytes([e[11], e[12]]));
             let runs = chain(d, order, e);
-            whole += usize::from(runs.is_ok());
+            if let Ok(runs) = &runs {
+                whole.0 += 1;
+                whole.1 += usize::from(header_agrees(d, e, runs));
+            }
             Node::file(name, runs.map(|r| body(e, r)))
         };
         // Only MasterDOS writes directory codes; without a match the file is in the root.
@@ -202,7 +218,7 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         (Ok(a), _) => a,
         (Err(_), b) => b?,
     };
-    if whole == 0 {
+    if whole.0 == 0 {
         return Err(bad("no file's sector chain can be followed"));
     }
     Ok(catalog)
@@ -250,6 +266,26 @@ mod tests {
         }
         check(mgt);
         check(img);
+    }
+
+    #[test]
+    fn a_header_settles_the_side_order_when_every_chain_fits() {
+        let mut img = vec![0u8; DISK as usize];
+        img[0] = 19;
+        img[1..11].copy_from_slice(b"one       ");
+        img[12] = 1;
+        img[13..15].copy_from_slice(&[4, 2]);
+        img[15] = 1;
+        img[240..242].copy_from_slice(&100u16.to_le_bytes());
+        let want = text("one", 100);
+        for order in [Order::SideAfterSide, Order::Alternating] {
+            let mut img = img.clone();
+            let at = offset(order, 4, 2).unwrap() as usize;
+            img[at] = 19;
+            img[at + 9..at + 109].copy_from_slice(&want);
+            let mut fs = open(Cursor::new(img), 0).unwrap();
+            expect(&mut fs, &[("/one", want.clone())]);
+        }
     }
 
     #[test]

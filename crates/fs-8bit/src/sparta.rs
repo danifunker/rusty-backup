@@ -155,7 +155,9 @@ fn sparta_dir<R: Read + Seek>(
         nodes.push(node);
         if e[0] & 0x20 != 0 {
             let me = nodes.len() - 1;
-            sparta_dir(d, s, map, Some(me), nodes, seen, depth + 1)?;
+            // A damaged folder must not hide the rest of the disk.
+            let done = sparta_dir(d, s, map, Some(me), nodes, seen, depth + 1);
+            nodes[me].fault = done.err().map(|e| e.to_string());
         }
     }
     Ok(le16(&head, 1))
@@ -263,7 +265,8 @@ fn mydos_dir<R: Read + Seek>(
                 ..Node::default()
             });
             let me = out.nodes.len() - 1;
-            mydos_dir(d, s, le16(&e, 3), Some(me), out, depth + 1)?;
+            let done = mydos_dir(d, s, le16(&e, 3), Some(me), out, depth + 1);
+            out.nodes[me].fault = done.err().map(|e| e.to_string());
         } else {
             let mut node = Node::file(name, linked(d, s, &e, slot));
             node.parent = parent;
@@ -397,6 +400,30 @@ mod tests {
                 assert!(looks_like_mydos(&mut Cursor::new(&img), 0), "{name}");
                 expect(&mut open_mydos(Cursor::new(img.clone()), 0).unwrap(), want);
             }
+        }
+    }
+
+    #[test]
+    fn a_damaged_folder_does_not_hide_the_disk() {
+        for (name, folder) in [("sparta-dd", "SUB"), ("mydos-dd", "FOLDER")] {
+            let img = body(name);
+            let open = |img: Vec<u8>| match name {
+                "sparta-dd" => open_sparta(Cursor::new(img), 0),
+                _ => open_mydos(Cursor::new(img), 0),
+            };
+            // The folder's own entry points past the end of the disk.
+            let mut padded = [b' '; 11];
+            padded[..folder.len()].copy_from_slice(folder.as_bytes());
+            let at = img.windows(11).position(|w| w == padded).unwrap();
+            let mut broken = img;
+            let map = if name == "sparta-dd" { at - 5 } else { at - 2 };
+            broken[map..map + 2].copy_from_slice(&[0xF0, 0xFF]);
+            let mut fs = open(broken).unwrap();
+            let root = fs.root().unwrap();
+            let list = fs.list_directory(&root).unwrap();
+            assert!(list.len() > 1, "{name}");
+            let folder = list.iter().find(|e| e.name == folder).unwrap();
+            assert!(fs.list_directory(folder).is_err(), "{name}");
         }
     }
 

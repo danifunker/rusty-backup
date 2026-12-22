@@ -16,6 +16,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 
+use crate::unix_common::block_reader::{copy_exact, unreadable};
+
 pub const ROMFS_MAGIC: &[u8; 8] = b"-rom1fs-";
 const HEADER: u64 = 16;
 /// Location of the root, whose entries start right after the volume header.
@@ -167,12 +169,16 @@ impl<R: Read + Seek> RomfsFilesystem<R> {
         ))
     }
 
-    fn children(&mut self, first: u64) -> Result<Vec<Header>, FilesystemError> {
+    /// A directory's entries, and where its chain breaks if it does.
+    fn children(&mut self, first: u64) -> Result<(Vec<Header>, Option<u64>), FilesystemError> {
         let mut out = Vec::new();
         let mut at = first;
         let mut seen = 0usize;
         while at != 0 {
-            let h = self.header(at)?;
+            let h = match self.header(at) {
+                Err(_) if at != first => return Ok((out, Some(at))),
+                found => found?,
+            };
             at = h.next;
             seen += 1;
             if seen > 1_000_000 {
@@ -185,7 +191,7 @@ impl<R: Read + Seek> RomfsFilesystem<R> {
             }
             out.push(h);
         }
-        Ok(out)
+        Ok((out, None))
     }
 
     fn copy_data(
@@ -203,8 +209,7 @@ impl<R: Read + Seek> RomfsFilesystem<R> {
         }
         self.reader
             .seek(SeekFrom::Start(self.partition_offset + h.data))?;
-        let copied = std::io::copy(&mut (&mut self.reader).take(len), out)?;
-        Ok(copied)
+        copy_exact(&mut self.reader, len, out)
     }
 
     fn entry_for(&mut self, link: Header, base: &str) -> Result<FileEntry, FilesystemError> {
@@ -260,8 +265,14 @@ impl<R: Read + Seek + Send> Filesystem for RomfsFilesystem<R> {
         };
         let base = entry.path.trim_end_matches('/').to_string();
         let mut out = Vec::new();
-        for h in self.children(first)? {
-            out.push(self.entry_for(h, &base)?);
+        let (children, broken) = self.children(first)?;
+        for h in children {
+            let (name, at) = (h.name.clone(), h.at);
+            let found = self.entry_for(h, &base);
+            out.push(found.unwrap_or_else(|_| unreadable(name, &base, at)));
+        }
+        if let Some(at) = broken {
+            out.push(unreadable(format!("entry-at-{at}"), &base, at));
         }
         Ok(out)
     }
@@ -384,6 +395,35 @@ mod tests {
         assert!(!names.iter().any(|n| n == "." || n == ".."), "{names:?}");
         let empty = find(&mut fs, "emptydir");
         assert!(fs.list_directory(&empty).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_cut_off_or_damaged_image_says_so() {
+        let img = fixture();
+        let mut fs = RomfsFilesystem::open(Cursor::new(img.clone()), 0).unwrap();
+        let rand = find(&mut fs, "rand.bin");
+        let data = fs.header(rand.location).unwrap().data as usize;
+        let mut cut = RomfsFilesystem::open(Cursor::new(img[..data + 1000].to_vec()), 0).unwrap();
+        assert!(cut.read_file(&rand, usize::MAX).is_err());
+        // A hard link to nowhere is listed, and so is everything else.
+        let root = fs.root().unwrap();
+        let first = fs.first_entry;
+        let (links, _) = fs.children(first).unwrap();
+        let link = links
+            .iter()
+            .find(|h| h.kind == T_HARDLINK && h.name.contains("link"));
+        let count = fs.list_directory(&root).unwrap().len();
+        let mut broken = img;
+        let at = link.unwrap().at as usize;
+        broken[at + 4..at + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+        // Keep the first 512 bytes' sum at zero.
+        broken[12..16].fill(0);
+        let sum = broken[..512].chunks(4).fold(0u32, |s, w| {
+            s.wrapping_add(u32::from_be_bytes(w.try_into().unwrap()))
+        });
+        broken[12..16].copy_from_slice(&sum.wrapping_neg().to_be_bytes());
+        let mut fs = RomfsFilesystem::open(Cursor::new(broken), 0).unwrap();
+        assert_eq!(fs.list_directory(&root).unwrap().len(), count);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! CP/M Disk Parameter Block (DPB) presets keyed by MiSTer core.
+//! CP/M Disk Parameter Block (DPB) presets: MiSTer cores first, then other machines.
 //!
 //! Every CP/M filesystem implementation needs a DPB describing the
 //! disk's geometry — without one, the directory location and allocation-
@@ -7,7 +7,12 @@
 //! own registry (the cpmtools project does the same thing, calling it
 //! `diskdefs`).
 //!
-//! Each preset below is the DPB that the matching MiSTer-core's BIOS
+//! The presets for other machines (Kaypro, Osborne, CP/M-86 and so on)
+//! take their numbers from cpmtools' definitions and were checked against
+//! disks cpmtools wrote, not against the real machines. Those whose layout
+//! other sources dispute are read-only ([`Dpb::read_only_reason`]).
+//!
+//! Each MiSTer preset below is the DPB that the matching core's BIOS
 //! uses, with provenance noted inline. The plan
 //! ([`docs/mister_filesystem_implementation_plan.md`] §3.4 / §2.3)
 //! mandates seeding these per-machine; if a new core surfaces, add a
@@ -63,6 +68,13 @@ impl Dpb {
     /// Total addressable allocation blocks.
     pub const fn total_blocks(&self) -> u32 {
         self.dsm as u32 + 1
+    }
+
+    /// Why this preset is only read: no disk from a real machine has confirmed how its two sides are ordered.
+    pub fn read_only_reason(&self) -> Option<&'static str> {
+        matches!(self.name, "cpm86_320k" | "cpm86_720k" | "cpm86_1440k").then_some(
+            "double-sided CP/M-86 disks are read-only: their track order is not confirmed",
+        )
     }
 
     /// Maximum number of directory entries.

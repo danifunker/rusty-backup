@@ -300,6 +300,8 @@ pub struct InferredBpb {
     pub source: &'static str,
     /// A 512-byte boot sector with a standard BPB at 0x0B, for `FatFilesystem` to parse.
     pub boot_sector: [u8; 512],
+    /// Another layout fits as well, so writing could land in the wrong place.
+    pub ambiguous: bool,
 }
 
 /// Fields of a DOS 2.0 BPB, enough to lay out a FAT12 volume.
@@ -445,14 +447,17 @@ fn infer_inner<R: Read + Seek>(reader: &mut R, base: u64) -> Option<InferredBpb>
         return Some(inferred("Apricot", &apricot));
     }
 
-    let g = dos1_geometry(reader, base, image_len)?;
-    Some(inferred(g.name, &Bpb::from_geometry(g)))
+    let (g, sure) = dos1_geometry(reader, base, image_len)?;
+    let mut found = inferred(g.name, &Bpb::from_geometry(g));
+    found.ambiguous = !sure;
+    Some(found)
 }
 
 fn inferred(source: &'static str, bpb: &Bpb) -> InferredBpb {
     InferredBpb {
         source,
         boot_sector: bpb.boot_sector(),
+        ambiguous: false,
     }
 }
 
@@ -511,11 +516,12 @@ fn victor_9000<R: Read + Seek>(reader: &mut R, base: u64, image_len: u64) -> Opt
 }
 
 /// The DOS 1.x rounds over [`KNOWN_FLOPPY_GEOMETRIES`]; see the module header.
+/// Also whether the disk itself settled it.
 fn dos1_geometry<R: Read + Seek>(
     reader: &mut R,
     base: u64,
     image_len: u64,
-) -> Option<&'static FloppyFatGeometry> {
+) -> Option<(&'static FloppyFatGeometry, bool)> {
     // Round 1: exact image size, and both FATs open with the geometry's media byte and FF FF.
     let mut candidates: Vec<&'static FloppyFatGeometry> = Vec::new();
     for g in KNOWN_FLOPPY_GEOMETRIES {
@@ -536,7 +542,7 @@ fn dos1_geometry<R: Read + Seek>(
     }
     match candidates.len() {
         0 => return None,
-        1 => return Some(candidates[0]),
+        1 => return Some((candidates[0], true)),
         _ => {}
     }
 
@@ -552,7 +558,7 @@ fn dos1_geometry<R: Read + Seek>(
         })
         .collect();
     if identical.len() == 1 {
-        return Some(identical[0]);
+        return Some((identical[0], true));
     }
     let mut working = if identical.is_empty() {
         candidates
@@ -574,13 +580,31 @@ fn dos1_geometry<R: Read + Seek>(
         }
         if let Some(region) = read_at(reader, base + start, (end - start) as usize) {
             if region_is_unused_dir_entries(&region) {
-                return Some(g);
+                // To the smaller root this is clusters 2 and up: in use, it would not look blank.
+                let fat = read_at(reader, base + g.fat_start() + 3, 2)?;
+                return Some((g, fat[0] != 0 || fat[1] & 0x0F != 0));
+            }
+            // A root with every entry before these taken may go on into them.
+            let len = usize::from(smallest) * 32;
+            let first = read_at(reader, base + g.root_start(), len)?;
+            if first.chunks(32).all(|e| e[0] != 0) && region.chunks(32).all(looks_like_entry) {
+                return Some((g, false));
             }
         }
     }
 
     // The stable sort kept table order among equal roots.
-    Some(working[0])
+    let one_root = working[working.len() - 1].root_entries == smallest;
+    Some((working[0], !one_root))
+}
+
+/// A directory entry that is unused, or has a printable name and defined attributes.
+fn looks_like_entry(e: &[u8]) -> bool {
+    e[11] & 0xC0 == 0
+        && (matches!(e[0], 0x00 | 0xE5)
+            || e[..11]
+                .iter()
+                .all(|&b| b >= 0x20 && !b.is_ascii_lowercase()))
 }
 
 /// Every 32-byte entry is never-used (0x00) or deleted (0xE5), with no undefined attribute bits.
@@ -685,6 +709,37 @@ mod tests {
         img[at..at + 11].copy_from_slice(b"FILE    TXT");
         let got = infer_bpb(&mut Cursor::new(img), 0).unwrap();
         assert_eq!(got.source, "1232 KiB 8\" (86-DOS)");
+    }
+
+    #[test]
+    fn a_1232k_disk_that_fits_both_twins_is_not_edited() {
+        use crate::fat::FatFilesystem;
+        let g = KNOWN_FLOPPY_GEOMETRIES
+            .iter()
+            .find(|g| g.name == "1232 KiB (PC-98)")
+            .unwrap();
+        // Blank: either root size fits.
+        let mut img = blank_image(g, &DOS1_BOOT);
+        let got = infer_bpb(&mut Cursor::new(&img), 0).unwrap();
+        assert!(got.ambiguous);
+        assert!(FatFilesystem::open(Cursor::new(&mut img), 0).is_ok());
+        assert!(FatFilesystem::open_editable(Cursor::new(&mut img), 0).is_err());
+        // Cluster 2 in use, and blank where 86-DOS would keep it.
+        for i in 0..2 {
+            let at = (g.fat_start() + i * g.fat_bytes()) as usize;
+            img[at + 3..at + 5].copy_from_slice(&[0xFF, 0x0F]);
+        }
+        let got = infer_bpb(&mut Cursor::new(&img), 0).unwrap();
+        assert_eq!((got.source, got.ambiguous), (g.name, false));
+        assert!(FatFilesystem::open_editable(Cursor::new(&mut img), 0).is_ok());
+        // More than 128 files: the rest of the root is not 86-DOS file data.
+        let root = g.root_start() as usize;
+        for i in 0..150 {
+            let name = format!("FILE{i:04}TXT");
+            img[root + i * 32..][..11].copy_from_slice(name.as_bytes());
+        }
+        let got = infer_bpb(&mut Cursor::new(&img), 0).unwrap();
+        assert_eq!((got.source, got.ambiguous), (g.name, true));
     }
 
     #[test]

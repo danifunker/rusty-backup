@@ -103,6 +103,13 @@ fn parse_side<R: Read + Seek>(
     Ok((label, nodes, used * PER_BLOCK * side.sector))
 }
 
+/// Whether a side's directory track is one repeated byte, as formatting or a missing side leaves it.
+fn is_blank<R: Read + Seek>(d: &mut Disk<'_, R>, side: &Side) -> bool {
+    let at = side.base + DIR_TRACK * PER_TRACK * side.sector;
+    d.read(at, (PER_TRACK * side.sector) as usize)
+        .is_ok_and(|raw| raw.iter().all(|&b| b == raw[0]))
+}
+
 fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError> {
     // (sector size, tracks, sides); 327680 bytes is either of two disks.
     let shapes: &[(u64, u64, u64)] = match d.len {
@@ -112,7 +119,7 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         655_360 => &[(256, 80, 2)],
         _ => return Err(bad("not a Thomson disk size")),
     };
-    let mut best: Option<Catalog> = None;
+    let mut best: Option<(usize, Catalog)> = None;
     for &(sector, tracks, sides) in shapes {
         let side = |n: u64| Side {
             base: n * tracks * PER_TRACK * sector,
@@ -131,8 +138,10 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
             nodes: Vec::new(),
             ..Catalog::default()
         };
-        let second = (sides == 2).then(|| parse_side(d, &side(1)).ok()).flatten();
-        if let Some((_, back, used)) = second {
+        let mut faults = nodes.iter().filter(|n| n.fault.is_some()).count();
+        let second = (sides == 2).then(|| parse_side(d, &side(1)));
+        if let Some(Ok((_, back, used))) = second {
+            faults += back.iter().filter(|n| n.fault.is_some()).count();
             // Two volumes in one image: the back one gets a folder.
             let folder = nodes.len();
             nodes.push(Node {
@@ -145,13 +154,17 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
                 ..n
             }));
             catalog.used += used;
+        } else if let Some(Err(why)) = second {
+            if !is_blank(d, &side(1)) {
+                nodes.push(Node::file("SIDE 1".into(), Err(why)));
+            }
         }
         catalog.nodes = nodes;
-        let faults = |c: &Catalog| c.nodes.iter().filter(|n| n.fault.is_some()).count();
-        if best.as_ref().map_or(true, |b| faults(&catalog) < faults(b)) {
-            best = Some(catalog);
+        if best.as_ref().map_or(true, |(b, _)| faults < *b) {
+            best = Some((faults, catalog));
         }
     }
+    let best = best.map(|b| b.1);
     best.ok_or_else(|| bad("no Thomson volume"))
 }
 
@@ -169,7 +182,7 @@ pub fn open<R: Read + Seek>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::testing::{expect, fixture, text};
+    use crate::catalog::testing::{expect, files, fixture, text};
     use disk_core::filesystem::Filesystem;
     use std::io::Cursor;
 
@@ -196,5 +209,19 @@ mod tests {
             ("/ONE.BIN", text("one", 1)),
         ];
         expect(&mut fs, &want);
+    }
+
+    #[test]
+    fn a_damaged_second_side_is_shown_and_a_blank_one_is_not() {
+        let mut img = fixture("thomson/dd.fd.zst");
+        let half = img.len() / 2;
+        let table = half + (20 * 16 + 1) * 256;
+        img[table] = 0x55;
+        let mut fs = open(Cursor::new(img.clone()), 0).unwrap();
+        let got = files(&mut fs);
+        assert!(got.iter().any(|(p, data)| p == "/SIDE 1" && data.is_err()));
+        assert_eq!(got.len(), 3);
+        img[half..].fill(0xE5);
+        assert_eq!(files(&mut open(Cursor::new(img), 0).unwrap()).len(), 2);
     }
 }

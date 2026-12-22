@@ -55,6 +55,7 @@ pub use alignment::{detect_alignment, AlignmentType, PartitionAlignment};
 pub use free::{
     free_regions, free_regions_from_ranges, largest_free_region, parse_size, FreeRegion,
 };
+pub(crate) use rows::is_lvm_type;
 use rows::{
     apollo_partitions, bsd_partitions, hpux_lvm_partitions, lvm_rows, mbr_partitions,
     pc98_partitions, solaris_slice_partitions, ts_map_partitions, xbox_partitions,
@@ -379,6 +380,23 @@ pub fn is_known_layout(expected: &str) -> bool {
                 .any(|(a, _)| normalise_layout(a) == want))
 }
 
+/// Whether sector 0 starts an MBR or GPT whose partitions all lie on the disk.
+fn has_sound_table(sector0: &[u8; 512], reader: &mut (impl Read + Seek), size: u64) -> bool {
+    let Ok(mbr) = Mbr::parse(sector0) else {
+        return false;
+    };
+    if mbr.is_protective_gpt() {
+        return Gpt::parse(reader).is_ok();
+    }
+    let entries = mbr.active_entries();
+    !entries.is_empty()
+        && (0..4).all(|i| sector0[446 + i * 16] & 0x7F == 0)
+        && entries.iter().all(|e| {
+            let end = u64::from(e.start_lba) + u64::from(e.total_sectors);
+            e.start_lba > 0 && e.total_sectors > 0 && end <= size / 512
+        })
+}
+
 impl PartitionTable {
     /// Detect and parse the partition table from a readable+seekable source.
     pub fn detect(reader: &mut (impl Read + Seek)) -> Result<Self, RustyBackupError> {
@@ -591,7 +609,9 @@ impl PartitionTable {
         let size_bytes = reader
             .seek(SeekFrom::End(0))
             .map_err(RustyBackupError::Io)?;
-        if lvm::linux::detect(reader, 0, size_bytes).is_some() {
+        // A sound table wins: the label before its first partition is left from an earlier use.
+        let has_table = has_sound_table(&mbr_data, reader, size_bytes);
+        if !has_table && lvm::linux::detect(reader, 0, size_bytes).is_some() {
             return Ok(PartitionTable::None {
                 size_bytes,
                 fs_hint: "Linux LVM".to_string(),
@@ -602,7 +622,9 @@ impl PartitionTable {
             .map_err(RustyBackupError::Io)?;
 
         // A whole-disk RAID member whose superblock comes first: its volume lists after it.
-        if part_tables::md::detect(reader, 0, size_bytes).is_some_and(|m| m.data_offset > 0) {
+        if !has_table
+            && part_tables::md::detect(reader, 0, size_bytes).is_some_and(|m| m.data_offset > 0)
+        {
             return Ok(PartitionTable::None {
                 size_bytes,
                 fs_hint: "Linux RAID".to_string(),

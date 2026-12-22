@@ -465,8 +465,8 @@ pub struct FloppyArgs {
     /// CP/M disk-parameter-block preset (required with `cpm`). One of:
     /// amstrad_data, amstrad_sys, amstrad_pcw, einstein, svi328_cpm,
     /// altair_8in, ibm_3740, altair_cf, multicomp, zxplus3, kaypro_ii, kaypro_4, osborne_1,
-    /// osborne_1_sd, osborne_4, epson_qx10, dec_rx50, cpm86_160k, cpm86_320k, cpm86_720k,
-    /// cpm86_1440k, pcw_720k, microbee_40, dreamdisk_80, northstar_ssdd, northstar_dsdd,
+    /// osborne_1_sd, osborne_4, epson_qx10, dec_rx50, cpm86_160k,
+    /// pcw_720k, microbee_40, dreamdisk_80, northstar_ssdd, northstar_dsdd,
     /// z100_ssdd, z100_dsdd, robotron_1715, bondwell_12, bondwell_14, ampro_400k,
     /// ampro_800k, morrow_md3, visual_1050, memotech_03, memotech_07, rml_380z, svi_707,
     /// nc200, p112, timex_fdd3000, intel_mds_dd, vector_06c.

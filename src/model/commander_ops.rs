@@ -1548,6 +1548,10 @@ impl rb_fsexporter::Host for CopyHost<'_> {
         self.asker.skipped(entry.path.as_str(), err);
     }
 
+    fn special(&mut self, entry: &FileEntry) {
+        self.asker.special(entry);
+    }
+
     fn exists(&mut self, path: &Path) {
         note_skipped(self.status, path, "already exists");
     }

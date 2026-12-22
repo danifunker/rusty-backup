@@ -151,7 +151,8 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   are GNU tar's), so a tape written by SIMH itself is still wanted.
 
 - **CP/M disks of 34 more machines** (Kaypro, Osborne, Epson, DEC, North Star, Zenith, Morrow, Ampro,
-  Microbee, CP/M-86 and others) were shipped on 2026-12-22 (`fs-cpm` 0.2.3) with full editing. All but
+  Microbee, CP/M-86 and others) were shipped on 2026-12-22 (`fs-cpm` 0.2.3) with full editing, except the double-sided CP/M-86
+  formats, which are read-only until a real disk settles their layout. All but
   the Vector-06C were checked both ways against `cpmtools`: we read its disks and it read ours. For 1.44 MB
   CP/M-86 that took dropping a line from its definitions (`tests/fixtures/cpm/README.md`). None was checked
   on a disk from the real machine.

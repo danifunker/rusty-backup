@@ -6,7 +6,9 @@
 //! head. Offsets come from the Xbox development wiki and the free60 project; Aaru lists the same.
 //!
 //! - **Original Xbox**: X, Y and Z game caches, C (system) and E (data) at fixed offsets, plus F from
-//!   the end of E to the end of the disk when a FATX header is there (larger, modded drives).
+//!   the end of E when a FATX header is there (larger, modded drives). F stops at the end of 28-bit
+//!   addressing (137 GB) and G follows; some BIOSes give F the whole rest instead, which shows only in
+//!   where F's root folder is, since a FATX header has no size.
 //! - **Xbox 360 retail drive**: system cache, game cache, Xbox 1 compatibility and the data volume.
 //!   The later "system extended" regions sit inside the game cache and are not listed separately.
 //! - **Xbox 360 memory unit**: a system cache, then the data volume from 0x7FF000.
@@ -50,6 +52,9 @@ const OG_E: u64 = 0xABE8_0000;
 const OG_E_LEN: u64 = 0x1_312D_6000;
 const OG_F: u64 = OG_E + OG_E_LEN;
 
+/// Where 28-bit addressing ends: modded BIOSes end F here and start G.
+const OG_G: u64 = 0x0FFF_FFFF * 512;
+
 const X360_SYSTEM_CACHE: u64 = 0x8_0000;
 const X360_SYSTEM_CACHE_LEN: u64 = 0x8000_0000;
 const X360_GAME_CACHE: u64 = 0x8008_0000;
@@ -64,6 +69,24 @@ fn magic_at<R: Read + Seek>(reader: &mut R, at: u64) -> Option<[u8; 4]> {
     reader.seek(SeekFrom::Start(at)).ok()?;
     reader.read_exact(&mut m).ok()?;
     Some(m)
+}
+
+/// Whether a FATX volume of `size` bytes at `at` would have a sensible first root entry.
+fn root_fits<R: Read + Seek>(reader: &mut R, at: u64, size: u64) -> bool {
+    let Some(spc) = magic_at(reader, at + 8).map(u32::from_le_bytes) else {
+        return false;
+    };
+    if !spc.is_power_of_two() || spc > 1024 {
+        return false;
+    }
+    let clusters = size / (u64::from(spc) * 512);
+    let entry = if clusters > 65_525 { 4 } else { 2 };
+    let fat = ((clusters + 1) * entry).div_ceil(4096) * 4096;
+    // Name length (0xFF past the last entry), attributes, then the name.
+    magic_at(reader, at + 4096 + fat).is_some_and(|e| {
+        e[0] == 0xFF
+            || matches!(e[0], 1..=42 | 0xE5) && e[1] & 0xC8 == 0 && (0x20..0x7F).contains(&e[2])
+    })
 }
 
 impl XboxDiskLayout {
@@ -87,7 +110,17 @@ impl XboxDiskLayout {
                 ("E (data)", OG_E, OG_E_LEN),
             ];
             if disk_size > OG_F && is(OG_F, b"FATX") {
-                parts.push(("F (extended)", OG_F, disk_size - OG_F));
+                let rest = disk_size - OG_F;
+                let has_g = is(OG_G, b"FATX");
+                let short = rest.min(OG_G - OG_F);
+                let whole = !has_g
+                    && short < rest
+                    && !root_fits(reader, OG_F, short)
+                    && root_fits(reader, OG_F, rest);
+                parts.push(("F (extended)", OG_F, if whole { rest } else { short }));
+                if !whole && disk_size > OG_G {
+                    parts.push(("G (extended)", OG_G, disk_size - OG_G));
+                }
             }
             return Some(Self::build(
                 reader,
@@ -234,6 +267,27 @@ mod tests {
         let l = XboxDiskLayout::detect(&mut d).unwrap();
         assert_eq!(l.partitions.last().unwrap().name, "F (extended)");
         assert_eq!(l.partitions.last().unwrap().size, len - OG_F);
+    }
+
+    #[test]
+    fn past_137_gb_f_ends_and_g_begins() {
+        let len = 250_000_000_000;
+        let base: [(u64, &[u8; 4]); 3] = [(OG_C, b"FATX"), (OG_E, b"FATX"), (OG_F, b"FATX")];
+        let fg = |more: &[(u64, &[u8; 4])]| {
+            let mut d = Sparse::new(len, &[&base[..], more].concat());
+            let l = XboxDiskLayout::detect(&mut d).unwrap();
+            let sizes = l.partitions[5..].iter().map(|p| (p.size, p.formatted));
+            sizes.collect::<Vec<_>>()
+        };
+        let split = OG_G - OG_F;
+        assert_eq!(fg(&[(OG_G, b"FATX")]), [(split, true), (len - OG_G, true)]);
+        assert_eq!(fg(&[]), [(split, true), (len - OG_G, false)]);
+        // 64 KiB clusters, and a root folder where only a volume to the disk's end has it.
+        let spc = 128u32.to_le_bytes();
+        let fat = (((len - OG_F) / 65_536 + 1) * 4).div_ceil(4096) * 4096;
+        let root = OG_F + 4096 + fat;
+        let whole = fg(&[(OG_F + 8, &spc), (root, b"\x05\x10GA")]);
+        assert_eq!(whole, [(len - OG_F, true)]);
     }
 
     #[test]

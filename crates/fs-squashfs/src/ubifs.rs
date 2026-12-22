@@ -512,7 +512,14 @@ fn decode_block(node: &[u8]) -> Result<Vec<u8>, FilesystemError> {
 
 enum Content {
     Ubifs(Volume),
-    Raw { map: LebMap, size: u64 },
+    Raw {
+        map: LebMap,
+        size: u64,
+        /// Why a UBIFS volume is only offered as its raw bytes.
+        fault: Option<String>,
+    },
+    /// Named in the volume table, with nothing in the image: never written, or lost.
+    Empty,
 }
 
 pub struct UbifsFilesystem<R> {
@@ -531,19 +538,29 @@ impl<R: Read + Seek> UbifsFilesystem<R> {
         }
         let dev = ubi::attach(&mut reader, partition_offset)?;
         let mut volumes = Vec::new();
+        let alone = dev.volumes.len() == 1;
         for v in dev.volumes {
             let mut head = [0u8; 24];
-            v.map.read(&mut reader, 0, 0, &mut head)?;
-            let content = if le32(&head, 0) == NODE_MAGIC {
-                Content::Ubifs(Volume::mount(&mut reader, v.map)?)
-            } else {
-                Content::Raw {
+            let mut fault = v.map.read(&mut reader, 0, 0, &mut head).err();
+            let mut mounted = None;
+            if fault.is_none() && le32(&head, 0) == NODE_MAGIC {
+                match Volume::mount(&mut reader, v.map.clone()) {
+                    Ok(vol) => mounted = Some(vol),
+                    Err(e) if alone => return Err(e),
+                    Err(e) => fault = Some(e),
+                }
+            }
+            let content = match mounted {
+                Some(vol) => Content::Ubifs(vol),
+                None => Content::Raw {
                     map: v.map,
                     size: v.size,
-                }
+                    fault: fault.map(|e| e.to_string()),
+                },
             };
             volumes.push((v.name, content));
         }
+        volumes.extend(dev.empty.into_iter().map(|name| (name, Content::Empty)));
         let single = matches!(volumes[..], [(_, Content::Ubifs(_))]);
         Ok(Self {
             reader,
@@ -569,6 +586,7 @@ impl<R: Read + Seek> UbifsFilesystem<R> {
         let map = LebMap {
             leb_size,
             lebs: (0..count).map(|n| Some(offset + n * leb_size)).collect(),
+            is_static: false,
         };
         let vol = Volume::mount(&mut reader, map)?;
         Ok(Self {
@@ -597,8 +615,9 @@ impl<R: Read + Seek> UbifsFilesystem<R> {
     ) -> Result<u64, FilesystemError> {
         let (index, ino) = self.split(entry)?;
         match &self.volumes[index].1 {
+            Content::Empty => Err(bad(format!("{} has no data in the image", entry.path))),
             Content::Ubifs(vol) => vol.copy_data(&mut self.reader, ino, limit, out),
-            Content::Raw { map, size } => {
+            Content::Raw { map, size, .. } => {
                 let len = (*size).min(limit);
                 let mut buf = vec![0u8; map.leb_size.min(1 << 16) as usize];
                 let mut done = 0u64;
@@ -670,9 +689,16 @@ impl<R: Read + Seek + Send> Filesystem for UbifsFilesystem<R> {
                         Content::Ubifs(_) => {
                             FileEntry::new_directory(name.clone(), path, at | u64::from(ROOT_INO))
                         }
-                        Content::Raw { size, .. } => {
-                            FileEntry::new_file(name.clone(), path, *size, at)
-                        }
+                        Content::Empty => FileEntry::new_special(
+                            name.clone(),
+                            path,
+                            at,
+                            "volume with no data".into(),
+                        ),
+                        Content::Raw { size, fault, .. } => FileEntry {
+                            native_attrs: fault.clone(),
+                            ..FileEntry::new_file(name.clone(), path, *size, at)
+                        },
                     }
                 })
                 .collect());
@@ -690,7 +716,10 @@ impl<R: Read + Seek + Send> Filesystem for UbifsFilesystem<R> {
             let name = String::from_utf8_lossy(&raw).into_owned();
             let path = format!("{base}/{name}");
             let at = (index as u64) << VOLUME_SHIFT | u64::from(ino);
-            out.push(entry_for(name, path, at, vol.inode(r, ino)?));
+            out.push(match vol.inode(r, ino) {
+                Ok(inode) => entry_for(name, path, at, inode),
+                Err(_) => FileEntry::new_special(name, path, at, "unreadable inode".into()),
+            });
         }
         Ok(out)
     }
@@ -824,6 +853,69 @@ mod tests {
         let mut fs = open(fixture("one-volume.ubi"));
         assert_eq!((fs.fs_type(), fs.volume_label()), ("ubifs", Some("rootfs")));
         check_tree(&mut fs, "");
+    }
+
+    /// The eraseblock size of a UBI image, and where a volume's eraseblock `lnum` keeps its data.
+    fn peb_of(img: &[u8], volume: &str, lnum: usize) -> (usize, usize) {
+        let dev = ubi::attach(&mut Cursor::new(img), 0).unwrap();
+        let found = dev.volumes.iter().find(|v| v.name == volume).unwrap();
+        (
+            dev.peb_size as usize,
+            found.map.lebs[lnum].unwrap() as usize,
+        )
+    }
+
+    #[test]
+    fn a_bad_block_or_a_second_partition_does_not_confuse_the_scan() {
+        let good = fixture("one-volume.ubi");
+        let peb = peb_of(&good, "rootfs", 0).0;
+        // A skipped bad block right after the first one.
+        let mut img = good[..peb].to_vec();
+        img.resize(2 * peb, 0xFF);
+        img.extend_from_slice(&good[peb..]);
+        check_tree(&mut open(img), "");
+        // Another image, whose volume 0 has newer sequence numbers.
+        let mut other = good.clone();
+        for block in other.chunks_mut(peb) {
+            if !block.starts_with(b"UBI#") {
+                continue;
+            }
+            let vid = u32::from_be_bytes(block[16..20].try_into().unwrap()) as usize;
+            let data = u32::from_be_bytes(block[20..24].try_into().unwrap()) as usize;
+            block[24] ^= 0x55;
+            block[data..].fill(0);
+            block[vid + 40] = 1;
+            for at in [0, vid] {
+                let crc = crc32_raw(&block[at..at + 60]);
+                block[at + 60..at + 64].copy_from_slice(&crc.to_be_bytes());
+            }
+        }
+        check_tree(&mut open([good, other].concat()), "");
+    }
+
+    #[test]
+    fn a_damaged_volume_leaves_the_others_readable() {
+        let good = fixture("two-volumes.ubi");
+        // Both master nodes gone: the volume is offered as raw bytes, with the reason.
+        let mut img = good.clone();
+        for lnum in 1..=2 {
+            let (peb, data) = peb_of(&good, "rootfs", lnum);
+            img[data..data.next_multiple_of(peb)].fill(0xFF);
+        }
+        let mut fs = open(img);
+        let rootfs = find(&mut fs, "rootfs");
+        assert!(rootfs.native_attrs.unwrap().contains("master"));
+        assert!(!read(&mut fs, "config").is_empty());
+        // A static volume that lost an eraseblock must not read as if it were whole.
+        let (peb, data) = peb_of(&good, "config", 0);
+        let mut img = good;
+        img[data / peb * peb..data].fill(0xFF);
+        let mut fs = open(img);
+        let root = fs.root().unwrap();
+        let list = fs.list_directory(&root).unwrap();
+        let config = list.iter().find(|e| e.name == "config").unwrap();
+        assert!(fs.read_file(config, usize::MAX).is_err());
+        check_tree(&mut fs, "rootfs/");
     }
 
     /// Raw NAND copied while the kernel still had it mounted, so its last changes are journal-only.

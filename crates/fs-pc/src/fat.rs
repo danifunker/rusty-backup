@@ -58,6 +58,8 @@ pub struct FatFilesystem<R> {
     sfn_cache: HashMap<String, HashSet<[u8; 11]>>,
     /// The format and in-memory boot sector used when the disk has no usable BPB.
     inferred_bpb: Option<(&'static str, Box<[u8; 512]>)>,
+    /// The inferred geometry is one of two that fit.
+    ambiguous: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,9 +176,11 @@ impl<R: Read + Seek> FatFilesystem<R> {
 
         // DOS 1.x and a few non-PC floppies keep no BPB at 0x0B; see `fat_nobpb`.
         let mut inferred_bpb = None;
+        let mut ambiguous = false;
         if !standard_bpb_usable(&bpb) {
             if let Some(found) = crate::fat_nobpb::infer_bpb(&mut reader, partition_offset) {
                 bpb = found.boot_sector;
+                ambiguous = found.ambiguous;
                 inferred_bpb = Some((found.source, Box::new(found.boot_sector)));
             }
         }
@@ -291,6 +295,7 @@ impl<R: Read + Seek> FatFilesystem<R> {
             next_free_hint: 2,
             sfn_cache: HashMap::new(),
             inferred_bpb,
+            ambiguous,
         };
         // Cache the used-cluster count so used_size() / the browse free-space
         // line are accurate (one FAT scan at open, the same way exFAT computes
@@ -298,6 +303,19 @@ impl<R: Read + Seek> FatFilesystem<R> {
         // used_size() falls back to a rough estimate.
         if let Ok(used) = fs.scan_used_clusters() {
             fs.used_clusters = Some(used);
+        }
+        Ok(fs)
+    }
+
+    /// [`open`](Self::open) for writing: refuses a BPB-less disk that fits two layouts.
+    pub fn open_editable(reader: R, partition_offset: u64) -> Result<Self, FilesystemError> {
+        let fs = Self::open(reader, partition_offset)?;
+        if fs.ambiguous {
+            return Err(FilesystemError::Unsupported(
+                "this disk does not say how big its root folder is, and two layouts fit it; \
+                 changing it could overwrite files"
+                    .into(),
+            ));
         }
         Ok(fs)
     }

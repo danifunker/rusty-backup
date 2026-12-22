@@ -1847,6 +1847,9 @@ pub fn detect_image_format_with_path(file: File, path: Option<&Path>) -> Result<
             }
             if let (Some(kind), Some(p)) = (dsk_vm::mapped::MappedKind::detect(&head), path) {
                 // The signature settles it, so a refusal (a snapshot, a dirty log) is the answer.
+                if kind == dsk_vm::mapped::MappedKind::Parallels {
+                    dsk_vm::mapped::check_parallels_bundle(p)?;
+                }
                 let reader = dsk_vm::mapped::MappedReader::open(File::open(p)?)?;
                 return Ok(ImageFormat::VmMapped {
                     path: p.to_path_buf(),

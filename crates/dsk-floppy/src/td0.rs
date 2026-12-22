@@ -97,6 +97,7 @@ pub fn decode_td0_bytes(bytes: &[u8]) -> Result<SectorDump> {
 
     let mut sectors = Vec::new();
     let (mut deleted, mut skipped, mut no_id) = (0, 0usize, 0usize);
+    let mut no_size = 0usize;
     // Some writers stop without the end mark.
     while let Some(&count) = data.first().filter(|&&n| n != 0xFF) {
         let track = take(&mut data, 4)?;
@@ -110,8 +111,14 @@ pub fn decode_td0_bytes(bytes: &[u8]) -> Result<SectorDump> {
         for _ in 0..count {
             let s = take(&mut data, 6)?;
             let (number, code, flags) = (s[2], s[3], s[4]);
+            // A protected disk can carry an ID with an impossible size; the rest is still good.
             if code > 6 {
-                bail!("TD0: sector {cyl}/{side}/{number} has size code {code}");
+                if flags & (SKIPPED | NO_DATA) == 0 {
+                    let len = take(&mut data, 2)?;
+                    take(&mut data, u16::from_le_bytes([len[0], len[1]]).into())?;
+                }
+                no_size += 1;
+                continue;
             }
             let size = 128usize << code;
             let mut sector = RawSector {
@@ -129,8 +136,10 @@ pub fn decode_td0_bytes(bytes: &[u8]) -> Result<SectorDump> {
             } else if flags & NO_DATA == 0 {
                 let len = take(&mut data, 2)?;
                 let block = take(&mut data, u16::from_le_bytes([len[0], len[1]]).into())?;
-                sector.data = expand(block, size)?;
-                let damaged = flags & CRC_ERROR != 0 || crc16(&sector.data, 0) as u8 != s[5];
+                let expanded = expand(block, size);
+                let mut damaged = flags & CRC_ERROR != 0 || expanded.is_err();
+                sector.data = expanded.unwrap_or_else(|_| vec![0; size]);
+                damaged |= crc16(&sector.data, 0) as u8 != s[5];
                 let mark = if flags & DELETED != 0 { 2 } else { 0 };
                 sector.kind = if damaged { 5 } else { 1 } + mark;
                 if mark != 0 && flags & DUPLICATED == 0 {
@@ -154,6 +163,11 @@ pub fn decode_td0_bytes(bytes: &[u8]) -> Result<SectorDump> {
     if no_id > 0 {
         disk.notes
             .push(format!("{no_id} sectors with no readable ID were left out"));
+    }
+    if no_size > 0 {
+        disk.notes.push(format!(
+            "{no_size} sectors with an impossible size were left out"
+        ));
     }
     Ok(disk)
 }
@@ -455,6 +469,22 @@ pub(crate) mod tests {
         );
         assert!(d.image[512] == 2 && d.image[1024] == 0 && d.image[2048] == 5);
         assert_eq!(d.notes.len(), 3, "{:?}", d.notes);
+    }
+
+    #[test]
+    fn one_odd_sector_does_not_refuse_the_disk() {
+        let mut f = small(&[(1, 0, &[1; 512]), (2, 0, &[2; 512]), (3, 0, &[3; 512])]);
+        // The second sector's size code, then the third's packing method.
+        let second = 12 + 4 + 6 + 2 + 513;
+        f[second + 3] = 9;
+        let d = decode_td0_bytes(&f).unwrap();
+        assert!(d.image[0] == 1 && d.image[1024] == 3);
+        assert_eq!(d.notes.len(), 1, "{:?}", d.notes);
+        let third = second + 6 + 2 + 513;
+        f[third + 8] = 7;
+        let d = decode_td0_bytes(&f).unwrap();
+        let bad = (0, 0, 3, SectorDumpFault::DataError);
+        assert!(d.image[0] == 1 && d.faults.contains(&bad), "{:?}", d.faults);
     }
 
     #[test]

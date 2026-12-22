@@ -111,6 +111,12 @@ impl BlockPtr {
         self.words[6] >> shift & ((1 << bits) - 1)
     }
 
+    #[cfg(test)]
+    pub fn copies(&self) -> Vec<u64> {
+        let all = self.words[..6].chunks(2).filter(|c| c[1] != 0);
+        all.map(|c| DATA_START + c[1] * 512).collect()
+    }
+
     fn is_embedded(&self) -> bool {
         self.prop(39, 1) != 0
     }
@@ -235,7 +241,7 @@ impl<R: Read + Seek> Pool<R> {
             reader,
             base,
             name: label.name,
-            size: tree.asize + DATA_START + BACK_LABELS,
+            size: tree.asize.saturating_add(DATA_START + BACK_LABELS),
             root: newest,
             cache: HashMap::new(),
         };
@@ -286,42 +292,47 @@ impl<R: Read + Seek> Pool<R> {
         if let Some(hit) = self.cache.get(&key).filter(|b| b.data.len() == size) {
             return Ok(hit.clone());
         }
+        let data = Arc::new(self.any_copy(ptr, method, 0)?);
+        let block = Block { data, little };
+        // Object type 19 is file contents; everything else is metadata.
+        if size <= CACHE_LIMIT && (ptr.level() > 0 || ptr.prop(48, 8) != 19) {
+            if self.cache.len() >= CACHED {
+                self.cache.clear();
+            }
+            self.cache.insert(key, block.clone());
+        }
+        Ok(block)
+    }
+
+    /// The first of a pointer's up to three copies that is sound.
+    fn any_copy(
+        &mut self,
+        ptr: &BlockPtr,
+        method: u8,
+        depth: u32,
+    ) -> Result<Vec<u8>, FilesystemError> {
         let mut error = None;
         for copy in 0..3 {
-            let (a, b) = (ptr.words[copy * 2], ptr.words[copy * 2 + 1]);
-            if a == 0 && b == 0 {
+            let at = (ptr.words[copy * 2], ptr.words[copy * 2 + 1]);
+            if at == (0, 0) {
                 continue;
             }
-            match self.read_copy(ptr, a, b, method, size, little, 0) {
-                Ok(data) => {
-                    let data = Arc::new(data);
-                    let block = Block { data, little };
-                    // Object type 19 is file contents; everything else is metadata.
-                    if size <= CACHE_LIMIT && (ptr.level() > 0 || ptr.prop(48, 8) != 19) {
-                        if self.cache.len() >= CACHED {
-                            self.cache.clear();
-                        }
-                        self.cache.insert(key, block.clone());
-                    }
-                    return Ok(block);
-                }
+            match self.read_copy(ptr, at, method, depth) {
+                Ok(data) => return Ok(data),
                 Err(e) => error = Some(e),
             }
         }
         Err(error.unwrap_or_else(|| bad("a block pointer has no address")))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn read_copy(
         &mut self,
         ptr: &BlockPtr,
-        a: u64,
-        b: u64,
+        (a, b): (u64, u64),
         method: u8,
-        size: usize,
-        little: bool,
         depth: u32,
     ) -> Result<Vec<u8>, FilesystemError> {
+        let (size, little) = (ptr.size(), ptr.prop(63, 1) != 0);
         let stored = (ptr.prop(16, 16) as usize + 1) * 512;
         let raw = self.gather(a, b, stored, depth)?;
         // Half of an encrypted block's checksum is a MAC, so there is nothing to compare.
@@ -354,7 +365,8 @@ impl<R: Read + Seek> Pool<R> {
             ));
         }
         let at = (b & (u64::MAX >> 1)).checked_mul(512);
-        let at = at.filter(|at| at + DATA_START + len as u64 <= self.size);
+        let end = |at: u64| at.checked_add(DATA_START + len as u64);
+        let at = at.filter(|&at| end(at).is_some_and(|end| end <= self.size));
         let at = at.ok_or_else(|| bad("a block address is past the end of the device"))?;
         self.reader
             .seek(SeekFrom::Start(self.base + DATA_START + at))?;
@@ -387,9 +399,7 @@ impl<R: Read + Seek> Pool<R> {
             if ptr.is_embedded() || raw.len() + ptr.size() > len {
                 return Err(bad("the pieces of a gang block don't add up"));
             }
-            let (a, b, size) = (ptr.words[0], ptr.words[1], ptr.size());
-            let order = ptr.prop(63, 1) != 0;
-            raw.extend(self.read_copy(&ptr, a, b, 0, size, order, depth + 1)?);
+            raw.extend(self.any_copy(&ptr, 0, depth + 1)?);
         }
         if raw.len() != len {
             return Err(bad("the pieces of a gang block don't add up"));

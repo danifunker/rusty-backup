@@ -12,7 +12,8 @@
 //!   of `FE nn` continues in entry `nn`. Entry `nn` is row `nn / 32` of directory sector `nn % 32 + 2`.
 //!
 //! Nothing states the geometry on every version, so each layout is tried until the entry for the
-//! directory itself points back at the directory and all name hashes match the HIT.
+//! directory itself points back at the directory and all name hashes match the HIT. Where several fit,
+//! the one with the fewest unreadable files wins, then the one whose files fill their granules best.
 //! Model III TRSDOS 1.3 has 48-byte entries and is a different format; it is not read.
 
 use std::io::{Read, Seek};
@@ -132,6 +133,7 @@ fn file_data(
     dir: &Directory,
     dec: usize,
     disk_len: u64,
+    spare: &mut u64,
 ) -> Result<(Vec<Run>, u64), FilesystemError> {
     let mut e = dir.entry(dec).ok_or_else(|| bad("no such entry"))?;
     let sectors = u64::from(u16::from_le_bytes([e[20], e[21]]));
@@ -150,9 +152,12 @@ fn file_data(
                     next = Some(usize::from(pair[1]));
                     break;
                 }
-                _ if have >= size => {}
+                _ if have >= size => *spare += dir.extent(pair).1,
                 _ => {
                     let (at, n) = dir.extent(pair);
+                    if u64::from(pair[1] >> 5) * dir.layout.granule >= dir.layout.cylinder {
+                        return Err(bad("an extent starts past the end of its cylinder"));
+                    }
                     if (at + n) * SEC > disk_len.next_multiple_of(dir.layout.granule * SEC) {
                         return Err(bad("an extent runs past the end of the disk"));
                     }
@@ -172,6 +177,7 @@ fn file_data(
     if have < size {
         return Err(bad("the extents are shorter than the file"));
     }
+    *spare += (have - size) / SEC;
     Ok((runs, size))
 }
 
@@ -189,33 +195,43 @@ fn modified(gat: &[u8], e: &[u8]) -> Option<String> {
     date(1980 + u32::from(e[2] & 7), month, day, 0, 0, 0)
 }
 
+/// The files, with how many are unreadable and how many sectors they hold but don't use.
+fn list(dir: &Directory, disk_len: u64) -> (Vec<Node>, (usize, u64)) {
+    let (mut nodes, mut spare) = (Vec::new(), 0);
+    for dec in 0..256 {
+        let Some(e) = dir.entry(dec).filter(|e| e[0] & 0x90 == 0x10) else {
+            continue;
+        };
+        let data = file_data(dir, dec, disk_len, &mut spare);
+        let mut node = Node::file(dotted(&e[5..13], &e[13..16]), data);
+        node.modified = modified(&dir.gat, e);
+        nodes.push(node);
+    }
+    let faults = nodes.iter().filter(|n| n.fault.is_some()).count();
+    (nodes, (faults, spare))
+}
+
 fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError> {
     if !(40 * SEC..=MAX_DISK).contains(&d.len) || d.len % SEC != 0 {
         return Err(bad("not a TRS-80 disk"));
     }
     let boot = d.read(0, 3)?;
     let at = if boot[0] == 0xFE { boot[1] } else { boot[2] };
-    let mut found = None;
-    'search: for cylinder in [at, at & 0x7F] {
+    let mut best = None;
+    for cylinder in [at, at & 0x7F] {
         for layout in layouts() {
-            if cylinder != 0 {
-                if let Ok(dir) = try_layout(d, u64::from(cylinder), layout) {
-                    found = Some(dir);
-                    break 'search;
+            if cylinder == 0 {
+                continue;
+            }
+            if let Ok(dir) = try_layout(d, u64::from(cylinder), layout) {
+                let (nodes, score) = list(&dir, d.len);
+                if best.as_ref().map_or(true, |(_, _, s)| score < *s) {
+                    best = Some((dir, nodes, score));
                 }
             }
         }
     }
-    let dir = found.ok_or_else(|| bad("no TRS-80 directory"))?;
-    let mut nodes = Vec::new();
-    for dec in 0..256 {
-        let Some(e) = dir.entry(dec).filter(|e| e[0] & 0x90 == 0x10) else {
-            continue;
-        };
-        let mut node = Node::file(dotted(&e[5..13], &e[13..16]), file_data(&dir, dec, d.len));
-        node.modified = modified(&dir.gat, e);
-        nodes.push(node);
-    }
+    let (dir, nodes, _) = best.ok_or_else(|| bad("no TRS-80 directory"))?;
     let l = dir.layout;
     let cylinders = ((d.len / SEC).saturating_sub(l.skip) / l.cylinder).min(0xC0);
     let per = l.cylinder / l.granule;
@@ -292,6 +308,30 @@ mod tests {
         let mut img = fixture("trs80/ldos-sd.jv1.zst");
         img[20 * 10 * 256 + 256 + 2] ^= 1;
         assert!(!looks_like_trsdos(&mut Cursor::new(&img), 0));
+    }
+
+    #[test]
+    fn five_sector_granules_on_a_30_sector_cylinder() {
+        let mut img = vec![0u8; 300 * 256];
+        img[2] = 2;
+        let mut put = |dec: usize, name: &[u8; 11], sectors: u8, extent: [u8; 2]| {
+            let at = (62 + dec) * 256;
+            img[at] = 0x50;
+            img[at + 5..at + 16].copy_from_slice(name);
+            img[at + 20] = sectors;
+            img[at + 22..at + 32].fill(0xFF);
+            img[at + 22..at + 24].copy_from_slice(&extent);
+            img[61 * 256 + dec] = name_hash(name);
+        };
+        put(0, b"BOOT    SYS", 5, [0, 0]);
+        put(1, b"DIR     SYS", 10, [2, 1]);
+        put(2, b"HELLO   TXT", 5, [3, 2 << 5]);
+        let want = text("hello", 5 * 256);
+        img[100 * 256..105 * 256].copy_from_slice(&want);
+        let mut fs = open(Cursor::new(img), 0).unwrap();
+        let got = files(&mut fs);
+        let hello = got.iter().find(|(p, _)| p == "/HELLO.TXT").unwrap();
+        assert!(hello.1.as_ref().unwrap() == &want);
     }
 
     #[test]

@@ -16,6 +16,8 @@ use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 use disk_core::unix_common::inode::format_unix_timestamp;
 
+use crate::unix_common::block_reader::{copy_exact, unreadable};
+
 const MAGIC: u32 = 0x1BAD_FACE;
 const BLOCK: u64 = 512;
 const INODE: u64 = 64;
@@ -141,7 +143,7 @@ impl<R: Read + Seek> UwbfsFilesystem<R> {
         let at = self.partition_offset + node.first;
         self.reader.seek(SeekFrom::Start(at))?;
         let len = node.size.min(limit);
-        Ok(std::io::copy(&mut (&mut self.reader).take(len), out)?)
+        copy_exact(&mut self.reader, len, out)
     }
 }
 
@@ -168,7 +170,10 @@ impl<R: Read + Seek + Send> Filesystem for UwbfsFilesystem<R> {
             if ino == 0 || name.is_empty() || name == "." || name == ".." {
                 continue;
             }
-            let node = self.used_inode(ino)?;
+            let Ok(node) = self.used_inode(ino) else {
+                out.push(unreadable(name, "/", ino));
+                continue;
+            };
             let path = format!("/{name}");
             let mut fe = FileEntry::new_file(name, path, node.size, ino);
             fe.mode = Some(node.mode);
@@ -219,8 +224,11 @@ impl<R: Read + Seek + Send> Filesystem for UwbfsFilesystem<R> {
     fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
         let mut last = self.data_start;
         for ino in ROOT..ROOT + self.inode_count() {
-            if let Some(node) = self.inode(ino)? {
-                last = last.max(node.first + node.size);
+            match self.inode(ino) {
+                Ok(Some(node)) => last = last.max(node.first + node.size),
+                Ok(None) => {}
+                // Nothing says how far a damaged file reaches.
+                Err(_) => return Ok(self.size),
             }
         }
         Ok(last.div_ceil(BLOCK) * BLOCK)
@@ -276,6 +284,23 @@ mod tests {
                 _ => assert!(data.is_empty()),
             }
         }
+    }
+
+    #[test]
+    fn a_cut_off_image_or_a_damaged_file_says_so() {
+        let img = fixture();
+        let mut fs = UwbfsFilesystem::open(Cursor::new(img.clone()), 0).unwrap();
+        let root = fs.root().unwrap();
+        let list = fs.list_directory(&root).unwrap();
+        let unix = list.iter().find(|e| e.name == "unix").unwrap();
+        let end = (fs.used_inode(unix.location).unwrap().first + 1000) as usize;
+        let mut cut = UwbfsFilesystem::open(Cursor::new(img[..end].to_vec()), 0).unwrap();
+        assert!(cut.read_file(unix, usize::MAX).is_err());
+        let mut broken = img;
+        let at = (BLOCK + (unix.location - ROOT) * INODE) as usize;
+        broken[at + 12..at + 16].copy_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
+        let mut fs = UwbfsFilesystem::open(Cursor::new(broken), 0).unwrap();
+        assert_eq!(fs.list_directory(&root).unwrap().len(), list.len());
     }
 
     #[test]

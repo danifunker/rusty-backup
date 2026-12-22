@@ -10,6 +10,7 @@
 //! A later segment replaces an earlier one of the same name. Encrypted pages, bzip2 pages, the split
 //! `.afd` / `.afm` forms and AFF4 are refused or not recognised.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -39,7 +40,7 @@ struct Page {
 
 pub struct AffReader {
     file: File,
-    pages: Vec<Option<Page>>,
+    pages: BTreeMap<u64, Page>,
     size: u64,
     page_size: u64,
     pos: u64,
@@ -52,7 +53,7 @@ fn be32(b: &[u8], o: usize) -> u32 {
     u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
 }
 
-fn page_number(name: &str) -> Option<usize> {
+fn page_number(name: &str) -> Option<u64> {
     let digits = name
         .strip_prefix("page")
         .or_else(|| name.strip_prefix("seg"))?;
@@ -69,7 +70,7 @@ impl AffReader {
         if !looks_like_aff(&head) {
             bail!("AFF: no header");
         }
-        let (mut pages, mut size, mut page_size) = (Vec::new(), None, None);
+        let (mut pages, mut size, mut page_size) = (BTreeMap::new(), None, None);
         let mut at = 8;
         while at < len {
             let mut h = [0u8; HEADER as usize];
@@ -92,18 +93,12 @@ impl AffReader {
             } else if name.starts_with("page") && name.contains("/aes") {
                 bail!("AFF: the image is encrypted");
             } else if let Some(n) = page_number(&name) {
-                // An index past what the file could describe is damage, not a big disk.
-                if n as u64 > (1 << 32) / 512 {
-                    bail!("AFF: page {n} is out of range");
-                }
-                if pages.len() <= n {
-                    pages.resize(n + 1, None);
-                }
-                pages[n] = Some(Page {
+                let page = Page {
                     at: data,
                     len: data_len,
                     arg: be32(&h, 12),
-                });
+                };
+                pages.insert(n, page);
             }
             let mut tail = [0u8; TRAILER as usize];
             r.seek(SeekFrom::Start(data + u64::from(data_len)))?;
@@ -117,6 +112,11 @@ impl AffReader {
         let page_size = page_size
             .filter(|n| (512..=MAX_PAGE).contains(n))
             .context("AFF: the page size is missing or absurd")?;
+        if let Some((&n, _)) = pages.iter().next_back() {
+            if n >= size.div_ceil(page_size) {
+                bail!("AFF: page {n} is past the end of the disk");
+            }
+        }
         Ok(Self {
             file: r.into_inner(),
             pages,
@@ -143,7 +143,7 @@ impl AffReader {
         self.cached = None;
         let want = (self.size - number * self.page_size).min(self.page_size) as usize;
         self.page.clear();
-        let page = self.pages.get(number as usize).copied().flatten();
+        let page = self.pages.get(&number).copied();
         if let Some(p) = page.filter(|p| !is_zero(p.arg)) {
             self.file.seek(SeekFrom::Start(p.at))?;
             let raw = (&mut self.file).take(u64::from(p.len));

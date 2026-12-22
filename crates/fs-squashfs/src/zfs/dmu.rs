@@ -77,7 +77,7 @@ impl Dnode {
     }
 
     pub fn blocks(&self) -> u64 {
-        self.last_block + 1
+        self.last_block.saturating_add(1)
     }
 
     /// The pointer to data block `number`, or `None` when the block was never written.
@@ -157,6 +157,13 @@ impl ObjectSet {
             nodes: Dnode::parse(block.part(0, DNODE))?,
             kind: block.u64(704),
         })
+    }
+
+    /// Where in the image each copy of an object's own block is, for tests that damage it.
+    #[cfg(test)]
+    pub fn copies<R: Read + Seek>(&self, pool: &mut Pool<R>, number: u64) -> Vec<u64> {
+        let block = number / (self.nodes.block_size / DNODE as u64);
+        self.nodes.pointer(pool, block).unwrap().unwrap().copies()
     }
 
     pub fn object<R: Read + Seek>(

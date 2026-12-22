@@ -1,5 +1,6 @@
 //! ZAP objects, the name/value tables ZFS uses for directories, properties and registries.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek};
 
 use disk_core::filesystem::FilesystemError;
@@ -19,6 +20,8 @@ const ENTRY_CHUNK: u8 = 252;
 const ARRAY_CHUNK: u8 = 251;
 const ARRAY_BYTES: usize = 21;
 const NO_CHUNK: u16 = 0xFFFF;
+/// ZFS itself stops at 8 KiB for a value and 1 KiB for a name.
+const MAX_ARRAY: usize = 8192;
 
 /// One name and its value: big-endian integers of `width` bytes, back to back.
 pub(super) struct Entry {
@@ -104,20 +107,19 @@ fn fat<R: Read + Seek>(
     if blocks > table.blocks() {
         return Err(bad("a name table's pointer table is too long"));
     }
-    let mut last = 0;
+    // A leaf with a short prefix has several pointers.
+    let mut seen = HashSet::new();
     for i in 0..blocks {
         let (block, from) = if embedded {
             (head.clone(), size / 2)
         } else {
-            (table.block(pool, start + i)?, 0)
+            (table.block(pool, start.saturating_add(i))?, 0)
         };
         for slot in 0..per_block {
             let at = block.u64(from + slot * 8);
-            // A leaf with a short prefix has several pointers, always side by side.
-            if at != last && at != 0 {
+            if at != 0 && seen.insert(at) {
                 leaf(&table.block(pool, at)?, each)?;
             }
-            last = at;
         }
     }
     Ok(())
@@ -135,6 +137,9 @@ fn leaf(
     let chunks = &block.data[48 + size / 16..];
     let chunk = |n: u16| chunks.get(usize::from(n) * CHUNK..(usize::from(n) + 1) * CHUNK);
     let array = |first: u16, len: usize| -> Result<Vec<u8>, FilesystemError> {
+        if len > MAX_ARRAY {
+            return Err(bad("a name table entry is impossibly long"));
+        }
         let (mut out, mut next) = (Vec::new(), first);
         while out.len() < len {
             let c = chunk(next).filter(|c| c[0] == ARRAY_CHUNK);

@@ -1007,18 +1007,23 @@ fn cpm_dpb(opts: &FormatOptions) -> Result<fs_cpm::cpm_diskdefs::Dpb> {
         .cpm_preset
         .as_deref()
         .ok_or_else(|| anyhow!("CP/M needs a disk-parameter preset (e.g. amstrad_data)"))?;
-    fs_cpm::cpm_diskdefs::preset_by_name(name)
+    let preset = fs_cpm::cpm_diskdefs::preset_by_name(name)
         .copied()
         .ok_or_else(|| {
             let valid: Vec<&str> = fs_cpm::cpm_diskdefs::ALL_PRESETS
                 .iter()
+                .filter(|d| d.read_only_reason().is_none())
                 .map(|d| d.name)
                 .collect();
             anyhow!(
                 "unknown CP/M preset '{name}'; valid presets: {}",
                 valid.join(", ")
             )
-        })
+        })?;
+    match preset.read_only_reason() {
+        Some(why) => bail!("{name}: {why}"),
+        None => Ok(preset),
+    }
 }
 
 /// 512-byte block count for the Amiga builders, refusing what their `u32` cannot hold.

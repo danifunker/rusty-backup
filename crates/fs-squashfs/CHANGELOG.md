@@ -6,6 +6,9 @@ All notable changes to this crate are documented here. This project follows
 ## 0.3.1
 
 ### Added
+- Damage and unsupported parts stay local in every reader above: a file, dataset or volume that can't be read is
+  listed as a special entry with the reason, and its neighbours still open. Data checksums are verified where the
+  format has them, a file cut short is an error, and tables an image describes are bounded before use.
 - `cramfs`: a read-only cramfs reader for initrds and firmware.
   - Reads both byte orders (`mkfs.cramfs -N big`).
   - Works at any page size from 4 to 64 KiB, found per image (`-b`).

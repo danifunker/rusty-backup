@@ -20,18 +20,23 @@ use std::sync::Arc;
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
 
-use crate::unix_common::block_reader::{copy_chunks, wrong_kind, Blocks, Posix};
+use crate::unix_common::block_reader::{copy_chunks, unreadable, wrong_kind, Blocks, Posix};
 
 const MAGIC: u32 = 0xF2F5_2010;
 const FEATURE_FLEXIBLE_INLINE_XATTR: u32 = 0x40;
 const CP_UMOUNT: u32 = 0x1;
 const CP_COMPACT_SUM: u32 = 0x4;
+const CP_FASTBOOT: u32 = 0x20;
 const CP_LARGE_NAT_BITMAP: u32 = 0x400;
 const INLINE_XATTR: u8 = 0x01;
 const INLINE_DATA: u8 = 0x02;
 const INLINE_DENTRY: u8 = 0x04;
 const EXTRA_ATTR: u8 = 0x20;
 const ADVISE_ENCRYPT: u8 = 0x04;
+/// `i_flags`: the file was marked for compression, whether or not any of it is compressed.
+const COMPR_FL: u32 = 0x4;
+/// Where the extra attributes keep the log2 of a compression cluster, in blocks.
+const LOG_CLUSTER: usize = ADDRS + 33;
 const COMPRESS_ADDR: u32 = u32::MAX - 1;
 const NEW_ADDR: u32 = u32::MAX;
 const ADDRS: usize = 360;
@@ -58,8 +63,8 @@ fn bad(what: impl std::fmt::Display) -> FilesystemError {
 }
 
 /// F2FS seeds CRC-32 with its own magic and leaves out the final inversion.
-fn crc32_f2fs(data: &[u8]) -> u32 {
-    let mut crc = MAGIC;
+fn crc32_f2fs(seed: u32, data: &[u8]) -> u32 {
+    let mut crc = seed;
     for &b in data {
         crc ^= u32::from(b);
         for _ in 0..8 {
@@ -133,6 +138,9 @@ struct Inode {
     node: Arc<Vec<u8>>,
     first_addr: usize,
     addrs: usize,
+    /// Block pointers used in the inode and in each direct node.
+    mapped: u64,
+    per_node: u64,
 }
 
 impl Inode {
@@ -189,7 +197,11 @@ impl<R: Read + Seek> F2fsFilesystem<R> {
         let (at, skip) = if flags & CP_COMPACT_SUM != 0 {
             (start + u64::from(le32(&cp, 140)), 0)
         } else {
-            let summaries = if flags & CP_UMOUNT != 0 { 7 } else { 4 };
+            let summaries = if flags & (CP_UMOUNT | CP_FASTBOOT) != 0 {
+                7
+            } else {
+                4
+            };
             let end = start + u64::from(le32(&cp, 136));
             (end.saturating_sub(summaries), sb.block as usize / 8 * 7)
         };
@@ -219,9 +231,13 @@ impl<R: Read + Seek> F2fsFilesystem<R> {
         let mut good = |at: u64| {
             let cp = blocks.meta(at).ok()?;
             let sum_at = le32(&cp, 164) as usize;
-            let ok = (192..=cp.len() - 4).contains(&sum_at)
-                && crc32_f2fs(&cp[..sum_at]) == le32(&cp, sum_at);
-            ok.then_some(cp)
+            if !(192..=cp.len() - 4).contains(&sum_at) {
+                return None;
+            }
+            // When the sum isn't the block's last word, what follows it is covered too.
+            let sum = crc32_f2fs(MAGIC, &cp[..sum_at]);
+            let sum = crc32_f2fs(sum, &cp[sum_at + 4..]);
+            (sum == le32(&cp, sum_at)).then_some(cp)
         };
         let head = good(at)?;
         let tail = good(at + u64::from(le32(&head, 136)).checked_sub(1)?)?;
@@ -280,10 +296,21 @@ impl<R: Read + Seek> F2fsFilesystem<R> {
         if extra + xattr + 1 >= total {
             return Err(bad(format!("inode {ino} has no room for its data")));
         }
+        let addrs = total - extra - xattr;
+        let (mut mapped, mut per_node) = (addrs as u64, (self.sb.block - FOOTER as u64) / 4);
+        // Clusters never straddle nodes, so such a file leaves the last pointers of each unused.
+        let compressed = le32(&node, 80) & COMPR_FL != 0 && le16(&node, 0) & 0xF000 == 0x8000;
+        if compressed && ADDRS + extra * 4 > LOG_CLUSTER && node[LOG_CLUSTER] <= 8 {
+            let cluster = 1u64 << node[LOG_CLUSTER];
+            mapped -= mapped % cluster;
+            per_node -= per_node % cluster;
+        }
         Ok(Inode {
             node,
             first_addr: ADDRS + extra * 4,
-            addrs: total - extra - xattr,
+            addrs,
+            mapped,
+            per_node,
         })
     }
 
@@ -301,25 +328,25 @@ impl<R: Read + Seek> F2fsFilesystem<R> {
 
     /// The block holding a file's `index`th block; 0 is a hole.
     fn block_at(&mut self, inode: &Inode, index: u64) -> Result<u32, FilesystemError> {
-        if index < inode.addrs as u64 {
+        if index < inode.mapped {
             return Ok(le32(&inode.node, inode.first_addr + index as usize * 4));
         }
-        let per_node = (self.sb.block - FOOTER as u64) / 4;
+        let children = (self.sb.block - FOOTER as u64) / 4;
         let nids = inode.node.len() - FOOTER - NIDS * 4;
-        let mut rest = index - inode.addrs as u64;
+        let mut rest = index - inode.mapped;
         // Two direct nodes, two indirect ones, one double-indirect.
         for (slot, depth) in [(0, 1u32), (1, 1), (2, 2), (3, 2), (4, 3)] {
-            let mut span = per_node.pow(depth);
+            let mut span = inode.per_node * children.pow(depth - 1);
             if rest >= span {
                 rest -= span;
                 continue;
             }
             let mut next = le32(&inode.node, nids + slot * 4);
-            for _ in 0..depth {
+            for level in (0..depth).rev() {
                 if next == 0 {
                     return Ok(0);
                 }
-                span /= per_node;
+                span /= if level == 0 { inode.per_node } else { children };
                 let node = self.node(next)?;
                 next = le32(&node, (rest / span) as usize * 4);
                 rest %= span;
@@ -416,13 +443,17 @@ impl<R: Read + Seek + Send> Filesystem for F2fsFilesystem<R> {
         }
         let mut out = Vec::new();
         for (name, ino) in names {
-            let inode = self.inode(ino)?;
+            let Ok(inode) = self.inode(ino) else {
+                out.push(unreadable(name, &entry.path, ino.into()));
+                continue;
+            };
             let attrs = self.posix(ino, &inode);
             let mut target = None;
             if attrs.is_symlink() && inode.node[2] & ADVISE_ENCRYPT == 0 {
                 let mut text = Vec::new();
-                self.copy_data(&inode, self.sb.block, &mut text)?;
-                target = Some(text);
+                if self.copy_data(&inode, self.sb.block, &mut text).is_ok() {
+                    target = Some(text);
+                }
             }
             out.push(attrs.entry(name, &entry.path, target));
         }
@@ -507,11 +538,72 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_first_superblock_or_checkpoint_falls_back() {
+    fn a_damaged_superblock_falls_back_and_a_damaged_checkpoint_is_refused() {
         let mut img = fixture("f2fs/f2fs.img.zst");
         img[1024..2048].fill(0);
         check_vm_tree(&mut open(img.clone()));
         img[5120..6144].fill(0);
         assert!(!looks_like_f2fs(&mut Cursor::new(&img), 0));
+
+        let img = fixture("f2fs/f2fs.img.zst");
+        let (packs, current) = checkpoints(&img);
+        let mut older = img.clone();
+        let other = packs[usize::from(current == packs[0])];
+        older[other] ^= 1;
+        check_vm_tree(&mut open(older));
+        let mut both = img;
+        for at in packs {
+            both[at + 8] ^= 1;
+        }
+        assert!(F2fsFilesystem::open(Cursor::new(both), 0).is_err());
+    }
+
+    /// Byte offsets of the two checkpoint packs, and of the current one.
+    fn checkpoints(img: &[u8]) -> ([usize; 2], usize) {
+        let sb = Super::parse(&img[1024..4096]).unwrap();
+        let packs = [sb.cp, sb.cp + sb.seg_blocks].map(|b| (b * sb.block) as usize);
+        let current = packs.iter().copied().max_by_key(|&at| {
+            let mut blocks = Blocks::new(Cursor::new(img), 0, sb.block, sb.blocks);
+            let cp = F2fsFilesystem::checkpoint(&mut blocks, at as u64 / sb.block);
+            cp.map_or(0, |cp| le64(&cp, 0))
+        });
+        (packs, current.unwrap())
+    }
+
+    /// The layout `mkfs.f2fs -i` gives: the sum right after the header, then the NAT bitmap.
+    #[test]
+    fn a_checkpoint_with_a_large_nat_bitmap_reads() {
+        let mut img = fixture("f2fs/f2fs.img.zst");
+        let (packs, current) = checkpoints(&img);
+        let old = img[current..current + 4096].to_vec();
+        let (sit, nat) = (le32(&old, 156) as usize, le32(&old, 160) as usize);
+        let mut cp = old[..192].to_vec();
+        let flags = le32(&old, 132) | CP_LARGE_NAT_BITMAP;
+        cp[132..136].copy_from_slice(&flags.to_le_bytes());
+        cp[164..168].copy_from_slice(&192u32.to_le_bytes());
+        cp.extend_from_slice(&[0; 4]);
+        cp.extend_from_slice(&old[192 + sit..192 + sit + nat]);
+        cp.extend_from_slice(&old[192..192 + sit]);
+        cp.resize(4096, 0);
+        let sum = crc32_f2fs(crc32_f2fs(MAGIC, &cp[..192]), &cp[196..]);
+        cp[192..196].copy_from_slice(&sum.to_le_bytes());
+        let last = current + (le32(&old, 136) as usize - 1) * 4096;
+        for at in [current, last] {
+            img[at..at + 4096].copy_from_slice(&cp);
+        }
+        img[packs[usize::from(current == packs[0])]] ^= 1;
+        check_vm_tree(&mut open(img));
+    }
+
+    #[test]
+    fn a_file_marked_for_compression_rounds_its_pointers_down() {
+        let img = fixture("f2fs/f2fs.img.zst");
+        let mut fs = open(img);
+        let ino = find(&mut fs, "sparse.bin").location as u32;
+        let mut inode = fs.inode(ino).unwrap();
+        // With 2 fewer pointers in the inode, block 1500 is named by the slot of 1498.
+        inode.mapped -= 2;
+        assert_ne!(fs.block_at(&inode, 1498).unwrap(), 0);
+        assert_eq!(fs.block_at(&inode, 1500).unwrap(), 0);
     }
 }
