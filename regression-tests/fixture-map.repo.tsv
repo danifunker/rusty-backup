@@ -49,3 +49,5 @@ part.lvm2.two-run.hd	repo:tests/fixtures/test_lvm2.img.zst	3527	b2bb99f142809c04
 fs.cramfs.le.image	repo:tests/fixtures/cramfs/le.cramfs.zst	20855	8464d9efb2482fef97ac87636775a6b4c260d04b5008e8533834d673c63da089		committed-in-repo	yes	synthetic-minimal	util-linux mkfs.cramfs -z (holes)
 fs.cramfs.be.image	repo:tests/fixtures/cramfs/be.cramfs.zst	20871	2b939f6216574844d579b43949ea058c741904df89381898c04266207d1ae684		committed-in-repo	yes	synthetic-minimal	util-linux mkfs.cramfs -N big
 fs.romfs.genromfs.image	repo:tests/fixtures/romfs/fs.romfs.zst	12701	df33bd1f206754b410662ce1d0fa59d63fcad20850554d4656cc97fe4ca91347		committed-in-repo	yes	synthetic-minimal	genromfs -V RBROMFS, hard link + symlink
+fs.jffs2.le.image	repo:tests/fixtures/jffs2/le.jffs2.zst	10241	31df46af6054bd29f6185ce25d88686353cdcb70c465b4bae438e644885f7ba0		committed-in-repo	yes	synthetic-minimal	mtd-utils mkfs.jffs2 -e 0x4000 -p
+fs.jffs2.be.image	repo:tests/fixtures/jffs2/be.jffs2.zst	10240	fe0cb4c96710ad984b4ea68cc11285b1cb292939a7e2c794ce9b30bfb9a0f92e		committed-in-repo	yes	synthetic-minimal	mtd-utils mkfs.jffs2 -e 0x4000 -p -b

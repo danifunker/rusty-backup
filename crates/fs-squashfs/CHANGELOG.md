@@ -12,6 +12,11 @@ All notable changes to this crate are documented here. This project follows
   - Reads holes (`-z`) as zeros.
   - Finds the superblock behind a 512-byte boot pad (`-p`).
   - Refuses images with extended (XIP) block pointers.
+- `jffs2`: a read-only JFFS2 reader for router and embedded flash dumps.
+  - Reads both byte orders.
+  - Reads zlib, rtime, uncompressed and zero (hole) nodes. Newest versions win, and deleted names are
+    hidden.
+  - Refuses LZO, LZMA and rubin data per file.
 
 ## 0.3.0
 

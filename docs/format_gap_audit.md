@@ -71,6 +71,9 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 - **romfs** was shipped on 2026-12-21 (`fs-unix` 0.3.7). It is in neither tool's list. It is a
   Linux boot-ROM filesystem, checked against `genromfs`.
 
+- **JFFS2** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1). It is in neither tool's list. Checked
+  against `mkfs.jffs2` images in both byte orders and with each compressor.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,

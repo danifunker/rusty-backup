@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // JFFS2 flash dump: a node with magic 0x1985 and a good header CRC at byte 0.
+    if fs_squashfs::jffs2::looks_like_jffs2(reader, 0) {
+        return Some("jffs2".to_string());
+    }
     // Linux romfs: "-rom1fs-" at byte 0 (boot ROMs, tiny initrds).
     if fs_unix::romfs::looks_like_romfs(reader, 0) {
         return Some("romfs".to_string());
