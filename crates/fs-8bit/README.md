@@ -6,15 +6,18 @@ Read and edit the disk filesystems of 8-bit home computers. Each filesystem is a
 |---|---|---|
 | `acorn` | Acorn DFS | BBC Micro, Acorn Electron |
 | `andos` | ANDOS | Elektronika BK0011M |
-| `atari-dos` | Atari DOS 2.0S / 2.5 | Atari 400/800/XL/XE |
+| `atari-dos` | Atari DOS 2.0S / 2.5; SpartaDOS, MyDOS and double-density DOS 2 (read) | Atari 400/800/XL/XE |
 | `cbm` | Commodore DOS | 1541 / 1571 / 1581 drives, PET 8050 / 8250 |
 | `coco` | RS-DOS (Disk BASIC), DragonDOS | TRS-80 Color Computer, Dragon 32/64 |
 | `lif` | HP LIF volumes (read, edit), keeping types, implementation words and the IPL pointer | HP 9000, HP-UX / PA-RISC boot areas |
-| `oric` | Oric Jasmin | Oric-1 / Atmos / Telestrat |
+| `n88` | N88-BASIC (read) | NEC PC-8801 / PC-9801 |
+| `oric` | Oric Jasmin; Sedoric (read) | Oric-1 / Atmos / Telestrat |
 | `os9` | OS-9 / NitrOS-9 RBF (enables `coco`) | CoCo, Dragon and other 6809 OS-9 systems |
 | `qdos` | QDOS QXL.WIN hard-disk volumes (read, edit); Microdrive `.mdv` detection | Sinclair QL (QXL, QL-SD, MiSTer) |
 | `ti99` | TI-99/4A disk | TI-99/4A |
+| `sam` | SAMDOS / MasterDOS and +D disks (read) | SAM Coupe, ZX Spectrum with a +D or DISCiPLE |
 | `trdos` | TR-DOS | ZX Spectrum (Beta Disk) |
+| `trsdos` | TRSDOS 2 / 6, LDOS, LS-DOS, NEWDOS/80 (read) | TRS-80 Model I / III / 4 |
 
 Read support, write support and fsck vary by filesystem; see each module's documentation.
 

@@ -214,7 +214,7 @@ crates/fs-pc/src/layout_preserving*	case:fat,ntfs,exfat,roundtrip
 crates/fs-pc/src/patch*	case:fat,ntfs,roundtrip,resize
 crates/fs-pc/Cargo.toml	case:fat,exfat,ntfs,human68k
 crates/fs-pc/src/lib.rs	case:fat,exfat,ntfs,human68k
-crates/fs-8bit/*	case:cbm,dfs,atari-dos,os9,qdos,lif,dragon,rsdos,trdos,ti99,oric,floppy. test:fs_e2e_suite
+crates/fs-8bit/*	case:eightbit,cbm,dfs,atari-dos,os9,qdos,lif,dragon,rsdos,trdos,ti99,oric,floppy. test:fs_e2e_suite
 crates/fs-amiga/*	case:affs,pfs3,sfs,adf,rdb
 crates/fs-apfs/*	case:apfs
 crates/fs-apple2/*	case:prodos,apple-dos,ucsd,woz test:fs_e2e_suite
@@ -237,7 +237,7 @@ crates/dsk-clonezilla/*	case:clonezilla
 crates/dsk-dmg/*	case:dmg,ndif,sparseimage
 crates/dsk-floppy/src/td0*	case:td0
 crates/dsk-floppy/src/cqm*	case:cqm
-crates/dsk-floppy/*	case:floppy.,fmt.,ima,d88,g64,imd,td0,cqm
+crates/dsk-floppy/*	case:eightbit,floppy.,fmt.,ima,d88,g64,imd,td0,cqm
 crates/dsk-flux/*	case:flux,kryoflux,qnx2.icon
 crates/dsk-ghost/*	case:gho
 crates/dsk-imz/*	case:imz

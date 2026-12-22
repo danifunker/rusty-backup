@@ -104,6 +104,12 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "cqm",
     "nib",
     "nb2",
+    // TRS-80 and SAM Coupe floppies.
+    "jv1",
+    "jv3",
+    "dmk",
+    "mgt",
+    "sad",
     "emu",
     "d80",
     "d82",
@@ -431,6 +437,7 @@ mod tests {
             // Flux captures and ImageDisk sector dumps (ICON / QNX 2 diskettes among them).
             ("flux / imd", &["scp", "hfe", "a2r", "imd"]),
             ("floppy archive", &["td0", "cqm", "nib", "nb2"]),
+            ("trs-80 / sam floppy", &["jv1", "jv3", "dmk", "mgt", "sad"]),
             // Commodore CBM DOS floppy images (C64/C128/C16/VIC-20/PET cores).
             (
                 "cbm disk",

@@ -418,7 +418,8 @@ Gaps to reconcile back into the plan when it gets picked up:
   byte-exact against an independent clean-room reader/writer. Remaining:
   double-sided `.dsd` (track-interleaved) and ADFS-on-floppy.
 - **AcornAtom** (Atom DOS) — niche, omitted from §1 + §5 of the plan.
-- **SAM-Coupe** (SAM DOS / MasterDOS) — omitted.
+- **SAM-Coupe**, **TRS-80**, **PC88**, Oric **Sedoric** — reading shipped 2026-12-22, never tried on a real
+  disk; writing is open.
 - **ZX-Spectrum native FS** (TR-DOS / G+DOS) — only FAT + +3DOS are
   covered. The native floppy FS isn't in scope yet.
 - **PET2001 D80/D82** — DONE (2026-06-11). `fs::cbm` reads + writes the

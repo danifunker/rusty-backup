@@ -1,0 +1,112 @@
+# Tier 2 - 8-bit floppies: TRS-80, SAM Coupe, Oric Sedoric, N88-BASIC, SpartaDOS and MyDOS.
+#
+# Synthetic disks built by tests/fixtures/mk8bit.py; mk8bit.md there says what was cross-checked.
+
+[meta]
+tier = 2
+group = "fs.eightbit"
+description = "Open, name and extract from each 8-bit floppy format through its container."
+
+[[case]]
+id = "read.eightbit.trsdos"
+description = "TRSDOS is recognised and a file extracts exactly"
+fixture = "fs.eightbit.trsdos"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["TRSDOS"]
+[[case.step]]
+args = ["get", "{fixture}", "/FRAG.DAT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "33a4a7200b723931bc9994996c661e1fb9c800b69bd518da1b9162faa0d774d4" }]
+
+[[case]]
+id = "read.eightbit.trsdos.jv3"
+description = "TRSDOS is recognised and a file extracts exactly"
+fixture = "fs.eightbit.trsdos.jv3"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["TRSDOS"]
+[[case.step]]
+args = ["get", "{fixture}", "/FRAG.DAT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "33a4a7200b723931bc9994996c661e1fb9c800b69bd518da1b9162faa0d774d4" }]
+
+[[case]]
+id = "read.eightbit.trsdos.dmk"
+description = "TRSDOS is recognised and a file extracts exactly"
+fixture = "fs.eightbit.trsdos.dmk"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["TRSDOS"]
+[[case.step]]
+args = ["get", "{fixture}", "/FRAG.DAT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "33a4a7200b723931bc9994996c661e1fb9c800b69bd518da1b9162faa0d774d4" }]
+
+[[case]]
+id = "read.eightbit.samdos"
+description = "SAMDOS is recognised and a file extracts exactly"
+fixture = "fs.eightbit.samdos"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["SAMDOS"]
+[[case.step]]
+args = ["get", "{fixture}", "/games/inside", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "5933dc47bc7168c30414c7ba2c8fc5e941dc89fd85c506c0d7de116383f46517" }]
+
+[[case]]
+id = "read.eightbit.sedoric"
+description = "Sedoric is recognised and a file extracts exactly"
+fixture = "fs.eightbit.sedoric"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["Sedoric"]
+[[case.step]]
+args = ["get", "{fixture}", "/LONG.TXT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "1e4ca2789d4131144883bd2ba68cabb5c37bafc833790a3e1f48970ac4cd3064" }]
+
+[[case]]
+id = "read.eightbit.n88"
+description = "N88-BASIC is recognised and a file extracts exactly"
+fixture = "fs.eightbit.n88"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["N88-BASIC"]
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.dat", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5a76b0432a0c4aa844e1c4b769e11b3aaa3a9d0817a98f09868228b15b3a945" }]
+
+[[case]]
+id = "read.eightbit.spartados"
+description = "SpartaDOS is recognised and a file extracts exactly"
+fixture = "fs.eightbit.spartados"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["SpartaDOS"]
+[[case.step]]
+args = ["get", "{fixture}", "/SUB/INNER.TXT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "769e023de171e881096a527e4614049b1cf7d0220115fb8c5419c66041f7f5bb" }]
+
+[[case]]
+id = "read.eightbit.mydos"
+description = "MyDOS is recognised and a file extracts exactly"
+fixture = "fs.eightbit.mydos"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["MyDOS"]
+[[case.step]]
+args = ["get", "{fixture}", "/FOLDER/INNER.TXT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "353c3dbe5e8e752451af3b2aa3653a4cc01261f97ff43d176ec9092cb5da7a87" }]

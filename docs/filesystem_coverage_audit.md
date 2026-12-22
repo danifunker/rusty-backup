@@ -101,6 +101,11 @@ filesystem-*aware* value-adds (browse, edit, shrink, fsck) on top of that.
 |---|---|---|---|---|---|---|---|
 | CBM DOS (1541 / 1571 / 1581 / 8050 / 8250) | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Commodore C64 / 128 / VIC-20 / C16 / PET. fsck = VALIDATE (BAM reconciliation), rewrite byte-verified vs `c1541 validate` |
 | Atari DOS 2 (2.0S / 2.5) | Auto | Yes | Yes | Yes (`--fs atari`, SD) | — (fixed geometry) | check+repair | Atari 8-bit (400/800/XL/XE) |
+| SpartaDOS, MyDOS, double-density DOS 2 | Auto | Yes | No (read-only) | No | No | No | Atari 8-bit |
+| TRSDOS 2 / 6, LDOS, LS-DOS, NEWDOS/80 | Auto | Yes | No (read-only) | No | No | No | TRS-80 Model I / III / 4 |
+| Oric Sedoric | Auto | Yes | No (read-only) | No | No | No | Oric Atmos / Telestrat |
+| SAMDOS / MasterDOS, +D | Auto | Yes | No (read-only) | No | No | No | SAM Coupe, ZX Spectrum |
+| N88-BASIC | Auto | Yes | No (read-only) | No | No | No | NEC PC-8801 / PC-9801 |
 | RS-DOS / Disk BASIC | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Tandy CoCo 1 / 2 / 3. fsck = granule-table reconciliation vs the directory file chains (VALIDATE model): reclaims leaked granules, surfaces cross-links / broken chains |
 | OS-9 / NitrOS-9 RBF | Auto | Yes | Yes | Yes (`--fs os9`) | — (fixed geometry) | check+repair | Tandy CoCo, Dragon, 6809 systems |
 | DragonDOS | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Dragon 32 / 64. fsck = bitmap reconciliation vs the directory extent chains (VALIDATE model), rewrites both dir-track copies |
@@ -227,6 +232,9 @@ Gap: UDF 2.50+ metadata-partition discs (Blu-ray) are **detected only**.
 |---|:---:|:---:|---|
 | MSA | Yes | Yes | Atari ST |
 | D88 | Yes | Yes | X68000, PC-88/98, MSX, FM-7 |
+| JV1 / JV3 / DMK | Yes | No | TRS-80 |
+| Oric `MFM_DISK` | Yes | No | Oric |
+| SAM Coupe SAD | Yes | No | SAM Coupe |
 | XDF / HDM / DIM | Yes | Yes | X68000 / PC-98 / DiskExplorer |
 | ATR | Yes | Yes | Atari 8-bit |
 | G64 / G71 | Yes | Yes (from d64) | Commodore GCR |
@@ -301,11 +309,8 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 | **HPFS** | OS/2 | The defining OS/2 filesystem; PC-preservation gap | TotalImage (C#, portable) |
 | **Minix FS** | Minix, early Linux | Small, well-documented; the FS Linux booted on in 1991 | Linux kernel `fs/minix` |
 | ~~**TR-DOS**~~ (done) | ZX Spectrum (Beta Disk) | MiSTer **ZX-Spectrum** core; native Spectrum disk FS | full quartet shipped — see §1 |
-| **TRSDOS / LDOS / NEWDOS** | TRS-80 | MiSTer **TRS-80** core | — |
 | ~~**TI-99 FS (VIB / FDIR)**~~ (done) | TI-99/4A | MiSTer **TI-99_4A** core | full quartet shipped — see §1 |
-| **Sedoric / Oric DOS** | Oric | MiSTer **Oric** core | — |
-| **N88-BASIC** | NEC PC-8801 | MiSTer **PC88** core | — |
-| **SpartaDOS / MyDOS / DOS 3** | Atari 8-bit | Alternative Atari DOSes beyond the supported DOS 2 | — |
+| **Atari DOS 3** | Atari 8-bit | SpartaDOS and MyDOS shipped; DOS 3 is another format | — |
 | **APFS** (read) | Modern macOS | Rising relevance for later Mac SSD images | Apple spec public |
 | **ZFS** (read) | Solaris, FreeBSD, Linux | Workstation & NAS preservation | OpenZFS |
 
@@ -318,7 +323,7 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
   edit, which is rebuild-only by construction — read the scoping note below
   before planning it, the caveats are not the usual ones
 - **ADFS write completion + double-sided `.dsd`** (upgrade the existing Partial)
-- **SAM DOS / MasterDOS** (SAM Coupé), **Sharp MZ FD**, **Coleco EOS**,
+- **Sharp MZ FD**, **Coleco EOS**,
   **Atom DOS** — each a MiSTer core in the floppy long-tail
 - **AIX JFS1** — the pre-JFS2 format; currently detected then rejected
 - **Veritas VxFS**, **Tru64 AdvFS**, **Solaris QFS/ZFS** — commercial-Unix

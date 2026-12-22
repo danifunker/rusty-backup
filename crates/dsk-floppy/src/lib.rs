@@ -17,4 +17,5 @@ pub mod hdm;
 pub mod imd;
 pub mod msa;
 pub mod td0;
+pub mod track_bytes;
 pub mod xdf;

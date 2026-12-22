@@ -125,6 +125,10 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 - **UnixWare BFS** (not on the original list) was shipped on 2026-12-22 (`fs-unix` 0.3.7), read-only,
   checked against a volume the Linux driver wrote.
 
+- **TRS-80 DOSes, Oric Sedoric, SAMDOS / MasterDOS, N88-BASIC, SpartaDOS and MyDOS** were shipped on
+  2026-12-22 (`fs-8bit` 0.2.3), read-only, with the JV3, DMK, `MFM_DISK` and SAD containers
+  (`dsk-floppy` 0.2.2). The disks used to check them are synthetic, so real ones are still wanted.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,

@@ -71,7 +71,8 @@ pub fn kind_of_extension(path: &Path) -> Option<ImageKind> {
         "iso" | "cue" | "toast" | "nrg" | "gdi" | "ccd" | "mds" | "cso" => ImageKind::Disc,
         "adf" | "adz" | "st" | "msa" | "d64" | "d71" | "d81" | "g64" | "woz" | "moof" | "dc42"
         | "xdf" | "hdm" | "dim" | "d88" | "atr" | "dsd" | "ima" | "do" | "po" | "trd" | "ssd"
-        | "dsk" | "imd" | "td0" | "cqm" | "nib" | "nb2" | "fdi" | "a2r" => ImageKind::Floppy,
+        | "dsk" | "imd" | "td0" | "cqm" | "nib" | "nb2" | "jv1" | "jv3" | "dmk" | "mgt" | "sad"
+        | "fdi" | "a2r" => ImageKind::Floppy,
         "vhd" | "vmdk" | "vdi" | "vhdx" | "hdd" | "qed" | "qcow2" | "qcow" | "hdf" | "hdz"
         | "hfv" | "hda" | "hds" | "hdi" | "nhd" | "e01" | "gho" | "dmg" => ImageKind::HardDisk,
         _ => return None,

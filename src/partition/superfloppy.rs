@@ -180,6 +180,30 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // TRS-80 DOSes: a directory whose names all match its hash table.
+    if fs_8bit::trsdos::looks_like_trsdos(reader, 0) {
+        return Some("TRSDOS".to_string());
+    }
+    // SAM Coupe / +D: an 800 KiB disk whose files' sector chains can be followed.
+    if fs_8bit::samdos::looks_like_samdos(reader, 0) {
+        return Some("SAMDOS".to_string());
+    }
+    // Oric Sedoric: a bitmap on track 20 that matches the image size.
+    if fs_8bit::sedoric::looks_like_sedoric(reader, 0) {
+        return Some("Sedoric".to_string());
+    }
+    // NEC N88-BASIC: three equal allocation tables on the directory track.
+    if fs_8bit::n88::looks_like_n88(reader, 0) {
+        return Some("N88-BASIC".to_string());
+    }
+    // Atari SpartaDOS: a boot sector that leads to a root directory.
+    if fs_8bit::sparta::looks_like_sparta(reader, 0) {
+        return Some("SpartaDOS".to_string());
+    }
+    // MyDOS and double-density DOS 2: a VTOC, and file chains that hold together.
+    if fs_8bit::sparta::looks_like_mydos(reader, 0) {
+        return Some("MyDOS".to_string());
+    }
     // UnixWare / SCO boot filesystem: magic 1BADFACEh at byte 0.
     if fs_unix::uwbfs::looks_like_uwbfs(reader, 0) {
         return Some("uwbfs".to_string());

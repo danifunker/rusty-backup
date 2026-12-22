@@ -430,6 +430,12 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "TRSDOS" => "TRSDOS",
+        "SAMDOS" => "SAMDOS",
+        "Sedoric" => "Sedoric",
+        "N88-BASIC" => "N88-BASIC",
+        "SpartaDOS" => "SpartaDOS",
+        "MyDOS" => "MyDOS",
         "uwbfs" => "UnixWare BFS",
         "dump" => "dump(8) tape",
         "f2fs" => "F2FS",
@@ -508,6 +514,30 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // TRS-80 DOSes: a directory whose names all match its hash table.
+    if fs_8bit::trsdos::looks_like_trsdos(reader, partition_offset) {
+        return "TRSDOS";
+    }
+    // SAM Coupe / +D: an 800 KiB disk whose files' sector chains can be followed.
+    if fs_8bit::samdos::looks_like_samdos(reader, partition_offset) {
+        return "SAMDOS";
+    }
+    // Oric Sedoric: a bitmap on track 20 that matches the image size.
+    if fs_8bit::sedoric::looks_like_sedoric(reader, partition_offset) {
+        return "Sedoric";
+    }
+    // NEC N88-BASIC: three equal allocation tables on the directory track.
+    if fs_8bit::n88::looks_like_n88(reader, partition_offset) {
+        return "N88-BASIC";
+    }
+    // Atari SpartaDOS: a boot sector that leads to a root directory.
+    if fs_8bit::sparta::looks_like_sparta(reader, partition_offset) {
+        return "SpartaDOS";
+    }
+    // MyDOS and double-density DOS 2: a VTOC, and file chains that hold together.
+    if fs_8bit::sparta::looks_like_mydos(reader, partition_offset) {
+        return "MyDOS";
     }
     // UnixWare / SCO boot filesystem: magic 1BADFACEh at byte 0.
     if fs_unix::uwbfs::looks_like_uwbfs(reader, partition_offset) {
@@ -2168,6 +2198,18 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "TRSDOS" => Ok(Box::new(fs_8bit::trsdos::open(reader, partition_offset)?)),
+                "SAMDOS" => Ok(Box::new(fs_8bit::samdos::open(reader, partition_offset)?)),
+                "Sedoric" => Ok(Box::new(fs_8bit::sedoric::open(reader, partition_offset)?)),
+                "N88-BASIC" => Ok(Box::new(fs_8bit::n88::open(reader, partition_offset)?)),
+                "SpartaDOS" => Ok(Box::new(fs_8bit::sparta::open_sparta(
+                    reader,
+                    partition_offset,
+                )?)),
+                "MyDOS" => Ok(Box::new(fs_8bit::sparta::open_mydos(
                     reader,
                     partition_offset,
                 )?)),
@@ -3884,6 +3926,12 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "TRSDOS"
+            | "SAMDOS"
+            | "Sedoric"
+            | "N88-BASIC"
+            | "SpartaDOS"
+            | "MyDOS"
             | "uwbfs"
             | "dump"
             | "f2fs"
@@ -4790,6 +4838,12 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "TRSDOS",
+            "SAMDOS",
+            "Sedoric",
+            "N88-BASIC",
+            "SpartaDOS",
+            "MyDOS",
             "uwbfs",
             "dump",
             "f2fs",

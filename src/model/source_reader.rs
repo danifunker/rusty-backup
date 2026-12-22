@@ -275,6 +275,51 @@ pub fn is_cqm_path(path: &Path) -> bool {
     crate::compat::read_head(path, 133).is_ok_and(|h| dsk_floppy::cqm::looks_like_cqm(&h))
 }
 
+/// Floppies hold a few megabytes at most, so a bigger file is no track dump.
+const MAX_TRACK_DUMP: u64 = 8 << 20;
+
+/// True for a TRS-80 JV3 / DMK, Oric `MFM_DISK` or SAM Coupe SAD image.
+pub fn is_track_dump_path(path: &Path) -> bool {
+    use dsk_floppy::track_bytes as t;
+    let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else {
+        return false;
+    };
+    let Ok(head) = crate::compat::read_head(path, 32) else {
+        return false;
+    };
+    if len > MAX_TRACK_DUMP {
+        return false;
+    }
+    if t::looks_like_mfm_disk(&head) || t::looks_like_sad(&head) {
+        return true;
+    }
+    // JV3 and DMK have no magic, so the name has to allow them too.
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let named = ["jv3", "dmk", "dsk"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e));
+    named
+        && (t::looks_like_dmk(&head, len)
+            || std::fs::read(path).is_ok_and(|bytes| t::looks_like_jv3(&bytes)))
+}
+
+/// Decode a file [`is_track_dump_path`] accepts, recording its suspect sectors.
+fn decode_track_dump_path(path: &Path) -> Result<Vec<u8>> {
+    use dsk_floppy::track_bytes as t;
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let (what, disk) = if t::looks_like_sad(&bytes) {
+        return Ok(t::sad_payload(&bytes)?.to_vec());
+    } else if t::looks_like_mfm_disk(&bytes) {
+        ("MFM_DISK", t::decode_mfm_disk_bytes(&bytes))
+    } else if t::looks_like_dmk(&bytes, bytes.len() as u64) {
+        ("DMK", t::decode_dmk_bytes(&bytes))
+    } else {
+        ("JV3", t::decode_jv3_bytes(&bytes))
+    };
+    let disk = disk.with_context(|| format!("decode {what} {}", path.display()))?;
+    Ok(record_sector_dump(path, what, disk))
+}
+
 /// True for an Apple II nibble dump (`.nib` / `.nb2`) of the right size.
 pub fn is_nib_path(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str());
@@ -1154,6 +1199,10 @@ fn open_read_dispatch(
         ))
     } else if is_td0_path(path) {
         Ok(Box::new(std::io::Cursor::new(decode_td0_path(path)?)))
+    } else if is_track_dump_path(path) {
+        Ok(Box::new(std::io::Cursor::new(decode_track_dump_path(
+            path,
+        )?)))
     } else if is_cqm_path(path) {
         let bytes = std::fs::read(path).with_context(|| format!("read CQM {}", path.display()))?;
         let disk = dsk_floppy::cqm::decode_cqm_bytes(&bytes)
@@ -1609,6 +1658,7 @@ pub fn is_flat_floppy_container_path(path: &Path) -> bool {
         || is_imd_path(path)
         || is_td0_path(path)
         || is_cqm_path(path)
+        || is_track_dump_path(path)
         || is_nib_path(path)
         || is_g64_path(path)
         || is_atr_path(path)

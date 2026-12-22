@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-flux"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "disk-core",
 ]
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "fs-8bit"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "byteorder",

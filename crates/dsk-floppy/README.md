@@ -16,7 +16,8 @@ Wrappers that emulators and archives put around vintage floppy and hard-disk ima
 | `imd` | ImageDisk (IMD) | Any FM / MFM floppy (PC, CP/M, Unisys ICON) |
 | `td0` | TeleDisk (TD0), plain and advanced compression | PC and CP/M floppies |
 | `cqm` | CopyQM (CQM) | PC floppies |
+| `track_bytes` | TRS-80 JV3 and DMK, Oric `MFM_DISK`, SAM Coupe SAD | TRS-80, Oric, SAM Coupe |
 
-EDSK, HDF, IMD, TD0 and CQM are read-only; IMD and TD0 also report which sectors were recorded as unavailable or with a data error; the others can be written as well. Builds on Rust 1.73 and later. Part of [rusty-backup](https://github.com/danifunker/rusty-backup).
+EDSK, HDF, IMD, TD0, CQM and the `track_bytes` formats are read-only; IMD, TD0, JV3, DMK and `MFM_DISK` also report which sectors were recorded as unavailable or with a data error; the others can be written as well. Builds on Rust 1.73 and later. Part of [rusty-backup](https://github.com/danifunker/rusty-backup).
 
 MIT licensed.

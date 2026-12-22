@@ -1,18 +1,18 @@
 [package]
 name = "fs-8bit"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Read and edit 8-bit home-computer disk filesystems: Commodore, Atari, Acorn DFS, TR-DOS, CoCo/Dragon, OS-9, TI-99, Oric, ANDOS, Sinclair QL, HP LIF"
+description = "Read and edit 8-bit home-computer disk filesystems: Commodore, Atari, Acorn DFS, TR-DOS, CoCo/Dragon, OS-9, TI-99, Oric, ANDOS, Sinclair QL, HP LIF; read TRS-80, SAM Coupe, N88-BASIC, SpartaDOS"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["filesystem", "retro", "commodore", "emulator", "disk-image"]
 categories = ["filesystem", "emulators"]
 
 [features]
-default = ["acorn", "andos", "atari-dos", "cbm", "coco", "lif", "oric", "os9", "qdos", "ti99", "trdos"]
+default = ["acorn", "andos", "atari-dos", "cbm", "coco", "lif", "n88", "oric", "os9", "qdos", "sam", "ti99", "trdos", "trsdos"]
 # One feature per filesystem (or family) so users only build what they need.
 acorn = []
 andos = []
@@ -20,11 +20,14 @@ atari-dos = []
 cbm = []
 coco = []
 lif = ["dep:byteorder"]
+n88 = []
 oric = []
 os9 = ["coco"]
 qdos = ["dep:anyhow", "dep:byteorder"]
+sam = []
 ti99 = []
 trdos = []
+trsdos = []
 # Only for a Rust 1.73 toolchain; see disk-core.
 rust173-polyfill = ["disk-core/rust173-polyfill"]
 
