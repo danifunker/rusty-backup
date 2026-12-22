@@ -475,8 +475,10 @@ fn block_spans(dpb: &Dpb, b: u16, len: usize) -> Vec<(u64, std::ops::Range<usize
         let sector = u64::from(skew[(in_track / per) as usize] - 1);
         let at = reserved + (rec / spt * spt + sector * per + in_track % per) * 128;
         let range = i * 128..len.min((i + 1) * 128);
+        // No guard on a `&mut` binding: mrustc (Solaris 9, PowerPC) can't compile one that is then written.
+        let joins = spans.last().is_some_and(|(s, r)| *s + r.len() as u64 == at);
         match spans.last_mut() {
-            Some((start, r)) if *start + r.len() as u64 == at => r.end = range.end,
+            Some((_, last)) if joins => last.end = range.end,
             _ => spans.push((at, range)),
         }
     }
