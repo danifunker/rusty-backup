@@ -520,6 +520,14 @@ the same `run` functions the TUI wizard calls.
 
 ## 7. User-side verification (not coding)
 
+### 7.0 Editing a physical disk (2026-12-22)
+
+Edit and Repair on a device now go through `os::device_rw::DeviceRw` (the first authorization is
+reused, volumes are unmounted, writes are whole sectors, the system disk is refused). Tested only
+against a simulated sector-only disk. Still to try on real hardware: Inspect a USB stick on macOS,
+Edit Mode, add and delete a file, Apply, and read it back on another computer; the same on Windows
+and Linux.
+
 ### 7.NH — Need help (user research blocking, surfaced 2026-06-05 MiSTer session)
 
 Two MiSTer Wave-2 manual-verify attempts each hit a wall that **isn't a

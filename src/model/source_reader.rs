@@ -1747,6 +1747,16 @@ pub enum ContainerRw {
 /// Classify `path` for a read-write open with the read side's detector (R-043);
 /// callers dispatch CHD and the floppy containers before this runs.
 pub fn open_container_rw(path: &Path) -> Result<ContainerRw> {
+    // A disk needs its volumes unmounted, the user's authorization and whole-sector writes.
+    if crate::os::device_rw::handles(path) {
+        let dev = crate::os::device_rw::DeviceRw::open(path)?;
+        return Ok(ContainerRw::Handle(
+            match crate::rbformats::icon_hd::layout_for_path(path) {
+                Some(layout) => Box::new(crate::rbformats::icon_hd::IconHd::new(dev, layout)),
+                None => Box::new(dev),
+            },
+        ));
+    }
     let probe = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let format = detect_image_format_with_path(probe, Some(path))?;
     // A ProDOS-ordered Apple II disk is re-interleaved on read, so a write

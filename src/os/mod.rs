@@ -40,6 +40,8 @@ pub mod win_install;
 
 pub mod windows_gui;
 
+pub mod device_rw;
+
 pub mod wakelock;
 
 #[cfg(feature = "rust173-polyfill")]
