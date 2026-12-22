@@ -72,8 +72,8 @@ pub fn kind_of_extension(path: &Path) -> Option<ImageKind> {
         "adf" | "adz" | "st" | "msa" | "d64" | "d71" | "d81" | "g64" | "woz" | "moof" | "dc42"
         | "xdf" | "hdm" | "dim" | "d88" | "atr" | "dsd" | "ima" | "do" | "po" | "trd" | "ssd"
         | "dsk" | "imd" | "a2r" => ImageKind::Floppy,
-        "vhd" | "vmdk" | "qcow2" | "qcow" | "hdf" | "hdz" | "hfv" | "hda" | "hds" | "gho"
-        | "dmg" => ImageKind::HardDisk,
+        "vhd" | "vmdk" | "vdi" | "vhdx" | "hdd" | "qed" | "qcow2" | "qcow" | "hdf" | "hdz"
+        | "hfv" | "hda" | "hds" | "gho" | "dmg" => ImageKind::HardDisk,
         _ => return None,
     })
 }
@@ -212,9 +212,12 @@ fn container_name(path: &Path) -> &'static str {
         || dsk_flux::flux::kryoflux::is_stream_path(path)
     {
         "flux capture"
+    } else if let Some(name) = mapped_vm_disk(path) {
+        // By content: Parallels disks go by `.hdd`, `.hds` and no extension at all.
+        name
     } else {
         match ext.as_str() {
-            "vhd" | "vhdx" => "VHD",
+            "vhd" => "VHD",
             "vmdk" => "VMDK",
             "qcow2" | "qcow" => "QCOW2",
             "2mg" => "2MG",
@@ -227,6 +230,11 @@ fn container_name(path: &Path) -> &'static str {
             _ => "",
         }
     }
+}
+
+fn mapped_vm_disk(path: &Path) -> Option<&'static str> {
+    let head = crate::compat::read_head(path, 512).ok()?;
+    dsk_vm::mapped::MappedKind::detect(&head).map(|k| k.name())
 }
 
 /// DiskCopy 4.2: a Pascal name of at most 63 bytes and the 0x0100 magic at 0x52.

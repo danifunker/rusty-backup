@@ -208,6 +208,7 @@ Gap: UDF 2.50+ metadata-partition discs (Blu-ray) are **detected only**.
 | VHD fixed / dynamic | Yes | Yes | + VHD export |
 | QCOW2 v2/v3 | Yes | Yes | + in-place edit; `qemu-img`-clean |
 | VMDK flat / sparse | Yes | Yes | Allocate-on-write edit |
+| VDI / VHDX / Parallels / QED | Yes | No | `dsk_vm::mapped`; no snapshots or parents |
 | MAME CHD (disk + CD-cooked) | Yes | Yes | In-process libchdman-rs; expand |
 | 2MG | Yes | Yes | Apple II |
 | DiskCopy 4.2 (+ Twiggy) | Yes | Yes | Twiggy read-only |

@@ -1845,24 +1845,27 @@ dependencies = [
 
 [[package]]
 name = "dsk-tape"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arc-mac",
  "disk-core",
+ "flate2",
  "fs-tar",
  "fs-unix",
  "log",
  "tar",
  "tempfile",
+ "zstd 0.13.6",
 ]
 
 [[package]]
 name = "dsk-vm"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "disk-core",
  "tempfile",
+ "zstd 0.13.6",
 ]
 
 [[package]]

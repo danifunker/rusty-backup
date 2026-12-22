@@ -1,0 +1,42 @@
+# Tier 2 - dump(8) tapes written by Linux dump, plain and zlib-compressed.
+
+[meta]
+tier = 2
+group = "fs.dump"
+description = "Open, list and extract dump(8) backups."
+
+[[case]]
+id = "read.dump.tree"
+env = { TZ = "UTC" }
+description = "A level 0 dump (tree) lists and extracts byte for byte"
+fixture = "dump.linux.tree"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "sparse.bin", "link-to-text -> sub/text.txt"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/holes.bin", "{scratch}/holes.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/holes.bin", sha256 = "f5f41da0f8387a3b68aa6a65b5960dfa264d43f1625f164163f1abf3243c5183" }]
+
+[[case]]
+id = "read.dump.zlib"
+env = { TZ = "UTC" }
+description = "A level 0 dump (zlib) lists and extracts byte for byte"
+fixture = "dump.linux.zlib"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "sparse.bin", "link-to-text -> sub/text.txt"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/holes.bin", "{scratch}/holes.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/holes.bin", sha256 = "f5f41da0f8387a3b68aa6a65b5960dfa264d43f1625f164163f1abf3243c5183" }]

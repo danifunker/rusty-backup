@@ -1,9 +1,10 @@
 //! Virtual-machine disk images: [`vhd`] (Microsoft VHD), [`vmdk`] / [`vmdk_sparse`] (VMware)
-//! and [`qcow2`] (QEMU). [`sparse`] is the allocate-on-demand bookkeeping the sparse writers share.
+//! and [`qcow2`] (QEMU), and [`mapped`], read-only VDI, VHDX, Parallels and QED. [`sparse`] is the allocate-on-demand bookkeeping the sparse writers share.
 
 // `is_multiple_of` & co. come from disk-core's rust173 polyfill on 1.73; the real floor check is a 1.73 build.
 #![allow(clippy::incompatible_msrv)]
 
+pub mod mapped;
 pub mod qcow2;
 pub mod sparse;
 pub mod vhd;

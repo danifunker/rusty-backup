@@ -59,6 +59,11 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "vmdk",
     "qcow2",
     "qcow",
+    // VirtualBox, Hyper-V, Parallels (`hds` is below) and QED, read-only.
+    "vdi",
+    "vhdx",
+    "hdd",
+    "qed",
     "gho",
     "ghs",
     "GHO",
@@ -430,7 +435,10 @@ mod tests {
             // VM disk containers — read, edit in place, and write as backup.
             // `.qcow` is the extensionless-era alias qemu still accepts; UTM
             // writes `.qcow2` for its classic-Mac disks.
-            ("vm container", &["qcow2", "qcow", "vmdk"]),
+            (
+                "vm container",
+                &["qcow2", "qcow", "vmdk", "vdi", "vhdx", "hdd", "hds", "qed"],
+            ),
         ];
         let exts = association_exts();
         for (family, must) in families {

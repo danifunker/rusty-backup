@@ -8,6 +8,7 @@ Virtual-machine disk images:
 | `vmdk` | VMware VMDK, flat (monolithicFlat, twoGbMaxExtentFlat, embedded) | read, write |
 | `vmdk_sparse` | VMware VMDK, monolithic sparse | read, write, edit in place |
 | `qcow2` | QEMU QCOW2 (v2 / v3) | read, write, edit in place (allocates clusters, grows L2 and refcount tables) |
+| `mapped` | VirtualBox VDI, Hyper-V VHDX, Parallels, QED; dynamic and fixed | read |
 
 Writers skip all-zero data so outputs stay sparse. When `qemu-img` is installed, the tests also check their output with `qemu-img check`. Builds on Rust 1.73 and later. Part of [rusty-backup](https://github.com/danifunker/rusty-backup).
 

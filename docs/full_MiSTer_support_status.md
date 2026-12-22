@@ -126,7 +126,7 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   AmigaDOS MFM decoded read-only, unreadable sectors zero-filled and listed;
   no GCR from flux yet) and Gesswein MFM reader `.emu` hard-disk captures
   (Intel iSBC 214 only),
-  CHD, VHD (fixed + dynamic), QCOW2, VMDK, 2MG, WOZ,
+  CHD, VHD (fixed + dynamic), QCOW2, VMDK, VDI, VHDX, Parallels, QED, 2MG, WOZ,
   DC42, HFV, IMZ (encrypted ZIP), `.zip` (a RAW disk image inside a plain
   ZIP, inflated sparsely; `--inside` picks among multiple), GHO/GHS (Ghost
   SECTOR mode), MSA (Atari ST), EDSK/DSK (Amstrad CPC / PCW / Einstein /

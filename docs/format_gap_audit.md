@@ -35,7 +35,6 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P1 | **OnTrack Disk Manager / EZ-Drive / other MBR overlays** (`MBR.DiskManager`, `MBR.BootManager`, `MBR.Aap`) | Aaru | S-M | Win 9x-era IDE drives over 528 MB. Today `mbr_gap.bin` keeps the overlay's bytes but we don't parse the shifted table, so the partitions behind it are invisible |
 | P2 | Apple II **`.nib`** | Aaru | S | Common on Apple II archives, MiSTer Apple II core. Denibblise via the existing WOZ GCR path |
 | P2 | Lisa **BLU** (Basic Lisa Utility) | Aaru | S | ProFile / Widget dumps; we already read LisaFS and Profile volumes |
-| P2 | **VirtualBox VDI**, **Hyper-V VHDX**, **Parallels `.hdd`**, QEMU **QED** | Aaru | M (S each after the first) | Emulator / VM disks people keep old installs in; slots into `dsk-vm` beside VMDK / QCOW2 |
 | P2 | PC-98: **IPL partition table** + Anex86 `.fdi`/`.hdi`, T98-Next `.nhd`, T98 `.hdd`, Virtual98 `.hdd` | both | S each + M for the table | Without the partition table, PC-98 HDDs open only as blobs |
 | P2 | PCjs `.json` | TotalImage | S | Content-detected; never associate `.json` |
 | P3 | Forensic containers **EWF `.E01`/`.Ex01`**, **AFF / AFF4** | Aaru | M | Archives (e.g. donated vintage drives) are often imaged this way; EWF is zlib chunks + a table |
@@ -49,7 +48,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P4 | Partition schemes: DEC / Ultrix, Acorn (RISC iX, Linux-on-FileCore), Apricot, Xenix `divvy`, AIX minidisk, DragonFly `disklabel64`, Plan 9, Rio Karma | Aaru | S each | Niche; add when a real disk turns up |
 | P4 | **PS2** APA partitions + Sony PFS | Aaru | L | PS2 HDD backups (OPL); large, own track |
 | P4 | Novell **NetWare** NWFS 286 / 386, NSS | Aaru | L | Vintage servers; real but rare |
-| P4 | Unix long tail: SCO DTFS / HTFS, `dump(8)`, Locus, UNICOS, JXFS | Aaru | S-M each | Very rare |
+| P4 | Unix long tail: SCO DTFS / HTFS, Locus, UNICOS, JXFS | Aaru | S-M each | Very rare |
 | P4 | Eastern-bloc / 8-bit: AODOS, MicroDOS (BK-0010), ECMA-67, MiniDisc MDFS, Solar_OS | Aaru | S each | Add on request |
 | P4 | Redumper, SVOD, Wii U `.wux` | Aaru | M | Console preservation, outside our scope so far |
 | P5 | Windows CE IMGFS + `MSFLSH50` flash table | TotalImage | L | PocketPC ROMs; candidate for OPEN-WORK §9 |
@@ -100,6 +99,14 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   read-only. Each is checked against a volume the Linux 7.0 driver wrote in a VM
   (`tests/fixtures/vm-tree.md`), including every level of block mapping. Not done: F2FS roll-forward
   of files synced after the last checkpoint, F2FS compression, and GFS2 journal replay.
+
+- **VDI, VHDX, Parallels and QED** (P2) were shipped on 2026-12-22 (`dsk-vm` 0.2.2), read-only
+  through one reader. Checked against `qemu-img` output for each. Not done: snapshots and parent
+  disks, VHDX log replay, writing, and a Parallels `.hdd` bundle (open the `.hds` inside it).
+
+- **`dump(8)`** (P4) was shipped on 2026-12-22 (`dsk-tape` 0.2.5), read-only. Checked against dumps
+  Linux `dump` wrote. The big-endian (SunOS) and UFS2 (FreeBSD) variants follow the header file but
+  no real tape has been tried. Not done: the pre-4.3BSD format, bzip2 and LZO, several volumes.
 
 ## Already covered (no action)
 

@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // dump(8) tape of a Unix filesystem: a checksummed 1 KiB header.
+    if dsk_tape::dump::looks_like_dump(reader, 0) {
+        return Some("dump".to_string());
+    }
     // F2FS: magic 0xF2F52010 at 1 KiB (Android phones, SD cards).
     if fs_unix::f2fs::looks_like_f2fs(reader, 0) {
         return Some("f2fs".to_string());

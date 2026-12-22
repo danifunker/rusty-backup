@@ -1513,6 +1513,12 @@ pub enum ImageFormat {
         logical_size: u64,
         version: u32,
     },
+    /// VDI, VHDX, Parallels or QED, read-only through [`dsk_vm::mapped::MappedReader`].
+    VmMapped {
+        path: PathBuf,
+        logical_size: u64,
+        kind: dsk_vm::mapped::MappedKind,
+    },
     /// VMDK flat (`monolithicFlat` / `twoGbMaxExtentFlat`) — ASCII descriptor
     /// referencing one or more `FLAT`/`ZERO` extents. Opened on-demand by path
     /// via [`vmdk::VmdkFlatReader`]; `logical_size` is the virtual disk size.
@@ -1593,6 +1599,11 @@ impl ImageFormat {
                 ..
             } => {
                 format!("QCOW2 v{} (disk: {} bytes)", version, logical_size)
+            }
+            ImageFormat::VmMapped {
+                logical_size, kind, ..
+            } => {
+                format!("{} (disk: {} bytes)", kind.name(), logical_size)
             }
             ImageFormat::VmdkFlat { logical_size, .. } => {
                 format!("VMDK flat (disk: {} bytes)", logical_size)
@@ -1790,6 +1801,23 @@ pub fn detect_image_format_with_path(file: File, path: Option<&Path>) -> Result<
                     path: p.to_path_buf(),
                     logical_size,
                     version,
+                });
+            }
+        }
+    }
+
+    // VDI, VHDX, Parallels and QED: fixed signatures in the first sector.
+    if file_size >= 512 {
+        file.seek(SeekFrom::Start(0))?;
+        let mut head = [0u8; 512];
+        if file.read_exact(&mut head).is_ok() {
+            if let (Some(kind), Some(p)) = (dsk_vm::mapped::MappedKind::detect(&head), path) {
+                // The signature settles it, so a refusal (a snapshot, a dirty log) is the answer.
+                let reader = dsk_vm::mapped::MappedReader::open(File::open(p)?)?;
+                return Ok(ImageFormat::VmMapped {
+                    path: p.to_path_buf(),
+                    logical_size: reader.len(),
+                    kind,
                 });
             }
         }
@@ -2115,6 +2143,13 @@ pub fn wrap_image_reader(file: File, format: ImageFormat) -> Result<(BoxReadSeek
             // VhdDynamic / Chd).
             drop(file);
             let reader = qcow2::Qcow2Reader::open(File::open(&path)?)?;
+            Ok((Box::new(reader), logical_size))
+        }
+        ImageFormat::VmMapped {
+            path, logical_size, ..
+        } => {
+            drop(file);
+            let reader = dsk_vm::mapped::MappedReader::open(BufReader::new(File::open(&path)?))?;
             Ok((Box::new(reader), logical_size))
         }
         ImageFormat::VmdkFlat { path, logical_size } => {

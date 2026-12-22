@@ -430,6 +430,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "dump" => "dump(8) tape",
         "f2fs" => "F2FS",
         "nilfs2" => "NILFS2",
         "gfs2" => "GFS2",
@@ -506,6 +507,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // dump(8) tape of a Unix filesystem: a checksummed 1 KiB header.
+    if dsk_tape::dump::looks_like_dump(reader, partition_offset) {
+        return "dump";
     }
     // F2FS: magic 0xF2F52010 at 1 KiB (Android phones, SD cards).
     if fs_unix::f2fs::looks_like_f2fs(reader, partition_offset) {
@@ -2158,6 +2163,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "dump" => Ok(Box::new(dsk_tape::dump::DumpFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3866,6 +3875,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "dump"
             | "f2fs"
             | "nilfs2"
             | "gfs2"
@@ -4770,6 +4780,7 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "dump",
             "f2fs",
             "nilfs2",
             "gfs2",

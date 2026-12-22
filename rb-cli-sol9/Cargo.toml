@@ -78,7 +78,7 @@ fs-cpm = { path = "../crates/fs-cpm" }
 fs-apple2 = { path = "../crates/fs-apple2" }
 fs-qnx = { path = "../crates/fs-qnx" }
 fs-xerox = { path = "../crates/fs-xerox" }
-dsk-tape = { path = "../crates/dsk-tape", default-features = false, features = ["sun2tape"] }
+dsk-tape = { path = "../crates/dsk-tape", default-features = false, features = ["dump", "sun2tape"] }
 dsk-imz = { path = "../crates/dsk-imz", default-features = false }
 arc-mac = { path = "../crates/arc-mac" }
 fs-tar = { path = "../crates/fs-tar", default-features = false, features = ["appledouble", "zip"] }
