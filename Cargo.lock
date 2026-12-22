@@ -2477,9 +2477,10 @@ dependencies = [
 
 [[package]]
 name = "fs-cpm"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "disk-core",
+ "zstd 0.13.6",
 ]
 
 [[package]]

@@ -168,7 +168,7 @@ JFS and Minix repair by adopting orphaned inodes into `/lost+found`),
 ## 2. CP/M disk-parameter blocks (DPBs)
 
 CP/M has no on-disk signature, so the format is declared explicitly
-(`--fs cpm:<preset>`). Nine presets ship (`src/fs/cpm_diskdefs.rs`):
+(`--fs cpm:<preset>`). 44 presets ship (`crates/fs-cpm/src/cpm_diskdefs.rs`):
 
 | Preset | Machine / format |
 |---|---|
@@ -178,12 +178,47 @@ CP/M has no on-disk signature, so the format is declared explicitly
 | `einstein` | Tatung Einstein 80T DS 10×512 |
 | `svi328_cpm` | Spectravideo SV-328 CP/M (80 KB SS, 40-track) |
 | `altair_8in` | MITS Altair 8800 8" SSSD (26×128, 77 track) |
+| `ibm_3740` | IBM 3740 8" SSSD, skew 6 |
 | `altair_cf` | Altair-Z80 CF / IDE image (8 MB chunks) |
 | `multicomp` | Grant Searle MultiComp SD (80×10×512 SS) |
 | `zxplus3` | ZX Spectrum +3 / +3DOS (Amstrad-data compatible) |
+| `kaypro_ii` | Kaypro II (and 2): 5.25" single-sided |
+| `kaypro_4` | Kaypro 4 / IV: 5.25" double-sided |
+| `osborne_1` | Osborne 1, double density |
+| `osborne_1_sd` | Osborne 1, single density |
+| `osborne_4` | Osborne 4 / Vixen |
+| `epson_qx10` | Epson QX-10, 400 KB |
+| `dec_rx50` | DEC Rainbow and Professional, RX50 |
+| `cpm86_160k` | IBM PC CP/M-86, 160 KB |
+| `cpm86_320k` | IBM PC CP/M-86, 320 KB |
+| `cpm86_720k` | CP/M-86, 720 KB |
+| `cpm86_1440k` | CP/M-86, 1.44 MB |
+| `pcw_720k` | Amstrad PCW 8512 / 9512 drive B, CF2DD |
+| `microbee_40` | Microbee and Dreamdisk, 40-track |
+| `dreamdisk_80` | Microbee Dreamdisk, 80-track |
+| `northstar_ssdd` | North Star Horizon, single-sided double density |
+| `northstar_dsdd` | North Star Horizon, double-sided double density |
+| `z100_ssdd` | Zenith Z-100, 160 KB |
+| `z100_dsdd` | Zenith Z-100, 320 KB |
+| `robotron_1715` | Robotron 1715 |
+| `bondwell_12` | Bondwell 12 |
+| `bondwell_14` | Bondwell 14 |
+| `ampro_400k` | Ampro Little Board, 48 tpi double-sided |
+| `ampro_800k` | Ampro Little Board, 96 tpi double-sided |
+| `morrow_md3` | Morrow Micro Decision MD3 |
+| `visual_1050` | Visual 1050 |
+| `memotech_03` | Memotech MTX, type 03 |
+| `memotech_07` | Memotech MTX, type 07 |
+| `rml_380z` | Research Machines 380Z, single density |
+| `svi_707` | Spectravideo SVI-707 drive |
+| `nc200` | Amstrad NC200 running cpmish |
+| `p112` | P112 single-board computer |
+| `timex_fdd3000` | Timex FDD 3000 |
+| `intel_mds_dd` | Intel MDS, 8-inch double density |
+| `vector_06c` | Vector-06C MicroDOS (parameters from its emulator community, no disk checked) |
 
 The DPB registry is the extension point for **any** other CP/M machine
-(Kaypro, Osborne, Epson, TRS-80 CP/M, …) — a new format is a table entry, not
+(TRS-80 CP/M, Televideo, Xerox 820, …) — a new format is a table entry, not
 a new driver.
 
 ---

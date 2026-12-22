@@ -457,23 +457,30 @@ fn blocks_that_fit(dpb: &Dpb, image_len: u64) -> u32 {
 }
 
 /// Where the first `len` bytes of allocation block `b` lie, as (offset within the volume,
-/// range of the block's bytes): one span, or one per 128-byte record on a skewed preset.
+/// range of the block's bytes): one span, or one per sector on a skewed preset.
 fn block_spans(dpb: &Dpb, b: u16, len: usize) -> Vec<(u64, std::ops::Range<usize>)> {
     let spt = dpb.spt as u64;
     let reserved = dpb.off as u64 * spt * 128;
     let Some(skew) = super::cpm_diskdefs::skew_table(dpb) else {
         return vec![(reserved + b as u64 * dpb.block_size() as u64, 0..len)];
     };
+    // Some blocks start inside a sector, so this goes by records and joins neighbours.
+    let per = u64::from(dpb.sector_size / 128).max(1);
     let first = b as u64 * dpb.records_per_block() as u64;
-    (0..len.div_ceil(128))
-        .map(|i| {
-            // Record `rec` of the data area: its track, then the sector the skew puts it in.
-            let rec = first + i as u64;
-            let sector = u64::from(skew[(rec % spt) as usize] - 1);
-            let at = reserved + (rec / spt * spt + sector) * 128;
-            (at, i * 128..len.min((i + 1) * 128))
-        })
-        .collect()
+    let mut spans: Vec<(u64, std::ops::Range<usize>)> = Vec::new();
+    for i in 0..len.div_ceil(128) {
+        // Record `rec` of the data area: its track, then the sector the skew puts it in.
+        let rec = first + i as u64;
+        let in_track = rec % spt;
+        let sector = u64::from(skew[(in_track / per) as usize] - 1);
+        let at = reserved + (rec / spt * spt + sector * per + in_track % per) * 128;
+        let range = i * 128..len.min((i + 1) * 128);
+        match spans.last_mut() {
+            Some((start, r)) if *start + r.len() as u64 == at => r.end = range.end,
+            _ => spans.push((at, range)),
+        }
+    }
+    spans
 }
 
 /// Read the first `buf.len()` bytes of allocation block `b`, through the preset's skew.
@@ -1216,12 +1223,9 @@ fn blank_size(dpb: &Dpb) -> u64 {
     dpb.off as u64 * dpb.spt as u64 * 128 + data_area_bytes(dpb)
 }
 
-/// Bytes the data area takes on disk: whole tracks on a skewed preset, whose last blocks'
-/// records are scattered over the full final track.
+/// Bytes the data area takes on disk: whole tracks, as drives and emulators expect, even where
+/// the last one has room left over that no block uses.
 fn data_area_bytes(dpb: &Dpb) -> u64 {
-    if super::cpm_diskdefs::skew_table(dpb).is_none() {
-        return dpb.data_bytes();
-    }
     let track = dpb.spt as u64 * 128;
     dpb.data_bytes().div_ceil(track) * track
 }
@@ -1564,6 +1568,62 @@ mod tests {
         fs.read_block(last, &mut back).unwrap();
         assert_eq!(back, [0x5A; 1024]);
         assert_eq!(fs.reader.get_ref().len(), 256_256);
+    }
+
+    /// One disk per preset, written by cpmtools 2.23; see `tests/fixtures/cpm/README.md`.
+    #[test]
+    fn disks_cpmtools_wrote_read_back_and_take_a_file() {
+        let text = |tag: &str, len: usize| {
+            let mut out: Vec<u8> = Vec::new();
+            let mut i = 0;
+            while out.len() < len {
+                out.extend(format!("{tag} line {i}\r\n").bytes());
+                i += 1;
+            }
+            out.truncate(len);
+            out
+        };
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/cpm");
+        let mut seen = 0;
+        for &dpb in crate::cpm_diskdefs::ALL_PRESETS {
+            let Ok(raw) = std::fs::read(format!("{dir}/{}.img.zst", dpb.name)) else {
+                continue;
+            };
+            seen += 1;
+            let img = zstd::decode_all(&raw[..]).unwrap();
+            let size = img.len();
+            assert_eq!(blank_size(&dpb), size as u64, "{}", dpb.name);
+            let mut fs = CpmFilesystem::open_with_dpb(Cursor::new(img), 0, dpb).unwrap();
+            let root = fs.root().unwrap();
+            let added = text("ours", 20_000);
+            fs.create_file(
+                &root,
+                "OURS.TXT",
+                &mut &added[..],
+                20_000,
+                &Default::default(),
+            )
+            .unwrap();
+            fs.sync_metadata().unwrap();
+            let img = fs.reader.into_inner();
+            assert_eq!(img.len(), size, "{}", dpb.name);
+            let mut fs = CpmFilesystem::open_with_dpb(Cursor::new(img), 0, dpb).unwrap();
+            let list = fs.list_directory(&root).unwrap();
+            for (name, want) in [
+                ("HELLO.TXT", text("hello", 1280)),
+                ("BIG.DAT", text("big", 40_960)),
+                ("TINY.COM", text("tiny", 128)),
+                ("OURS.TXT", added),
+            ] {
+                let e = list.iter().find(|e| e.name == name);
+                let e = e.unwrap_or_else(|| panic!("{}: no {name}", dpb.name));
+                let data = fs.read_file(e, usize::MAX).unwrap();
+                // CP/M counts records, not bytes.
+                assert!(data[..want.len()] == want, "{}: {name}", dpb.name);
+            }
+            assert_eq!(list.len(), 4, "{}", dpb.name);
+        }
+        assert_eq!(seen, 33);
     }
 
     /// EXM 1 (Einstein): an entry covers two logical extents, its extent byte names the last one

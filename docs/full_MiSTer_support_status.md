@@ -39,7 +39,7 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   byte-swapped images period SGI disk controllers produce, and writes back in
   whichever orientation the image is already in), CP/M (read + edit + create +
   fsck; multi-DPB: amstrad_data / amstrad_sys / amstrad_pcw / einstein /
-  svi328_cpm / altair_8in / ibm_3740 / altair_cf / multicomp / zxplus3), Human68k,
+  svi328_cpm / altair_8in / ibm_3740 / altair_cf / multicomp / zxplus3 and 34 others, from Kaypro and Osborne to CP/M-86), Human68k,
   ADFS (read + edit [new-map + old-map D] + E-format create + new-map fsck),
   QDOS (QXL.WIN read + write + resize), QDOS Microdrive (detect-only scaffold),
   CBM DOS (1541 / 1571 / 1581 + PET 8050 / 8250 IEEE-488 read + write + fsck;
@@ -210,7 +210,7 @@ Legend for the **Support** column:
 | SAM-Coupe | SAM Coupe | Floppy | SAM DOS / MasterDOS | **Partial** — `fs_8bit::samdos` reads both, with MasterDOS subdirectories, from `.mgt` / `.img` / `.sad`. No writes. Checked on synthetic disks only. |
 | ColecoAdam | Coleco Adam | Floppy, DDP tape | EOS (read-only in core) | **Partial** — `fs_8bit::adam` reads EOS from `.dsk` and `.ddp`. Checked on synthetic disks only. |
 | BK0011M | Elektronika BK | Floppy, HDD (VHD) | ANDOS / CSIDOS | **Partial** — `fs::andos` ships a detect-only scaffold (boot-block signature probe surfaces "ANDOS" through `fs_type()`). Browse / extract returns `Unsupported`; CSIDOS not started. Sparse public docs limit the work to what real-disc fixtures can validate. MicroDOS / MKDOS / NORD disks do read (`fs_8bit::bkdos`), checked on synthetic disks only. |
-| Vector-06C | Vector-06C | Floppy | MicroDOS | **No** |
+| Vector-06C | Vector-06C | Floppy | MicroDOS | **Partial** — a CP/M relative: opens with `--fs-type cpm:vector_06c`. The parameters come from emulator tools and were never checked on a disk. |
 | Specialist | Specialist | Floppy | Specialist-MX FS | **No** |
 | ZX81 | Sinclair ZX80/ZX81 | Tape | — | **N/A** |
 | Apple-I | Apple I | ROM/program | — | **N/A** |
