@@ -311,7 +311,8 @@ probe pick it, checked against `gw convert` output as the others were.
 Sun QIC tapes (SUN2TAPE `.qic`) browse and edit (see §10; hardware check in
 §7.0). Next is a general tape layer for the other vendors' tape images: DEC
 (SIMH `.tap` / AWS / HET, ANSI labels, VMS BACKUP), HP 9000, SGI and IBM, and a
-folder of tape files.
+folder of tape files. SIMH `.tap` framing and an NTBackup (MTF) reader are
+TotalImage-parity item P3 (§3.8).
 
 ---
 
@@ -339,6 +340,20 @@ reads, but adding to, renaming in or unlinking from it is refused.
 The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
 through the volume's `$UpCase`); chkdsk finds a `win11-basic` copy with `st.txt`
 and `ßa.txt` added clean.
+
+### 3.8 TotalImage parity
+
+[`totalimage_gap_audit.md`](totalimage_gap_audit.md) (2026-12-21) ranks what
+TotalImage opens and we don't:
+
+- **P0:** the raw-floppy picker extensions.
+- **P1:** BPB-less FAT detection and the floppy geometry table.
+- **P2:** Anex86 / T98-Next / PCjs containers.
+- **P3:** MTF + SIMH `.tap`.
+- **P4:** UDF VAT and the metadata partition.
+- **P5:** Windows CE IMGFS (niche).
+
+Work top-down.
 
 ## 4. Clonezilla import — remaining gaps
 

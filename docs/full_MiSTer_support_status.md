@@ -345,7 +345,9 @@ as one **M** infrastructure piece rather than re-solving it per filesystem.
 ## Prior art: TotalImage and existing Rust crates
 
 Survey done 2026-05-31 to answer "can we reuse existing code instead of
-writing every outstanding filesystem from scratch?"
+writing every outstanding filesystem from scratch?" The TotalImage part was
+refreshed on 2026-12-21; [`totalimage_gap_audit.md`](totalimage_gap_audit.md)
+has the current gaps and their priority.
 
 ### TotalImage (`../TotalImage`)
 
