@@ -429,6 +429,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "profile" => "Lisa ProFile",
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
+        "cramfs" => "cramfs",
         "mfs" => "MFS",
         "minix" => "Minix",
         "adfs" => "ADFS",
@@ -490,6 +491,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // until after the FAT heuristics risks a misclassification.
     if &sector0[0..4] == b"hsqs" {
         return "squashfs";
+    }
+    // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
+    if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
+        return "cramfs";
     }
     // OS/2 HPFS: its boot block also begins with a JMP and a plausible 512/1
     // BPB, so it would be misclassified by the FAT heuristic below. Detect it
@@ -929,6 +934,7 @@ pub fn probe_0x83_fs_type<R: Read + Seek>(
         // Appliance images (Buildroot and friends) ship a SquashFS root in a
         // plain 0x83 partition.
         "squashfs" => Some("SquashFS"),
+        "cramfs" => Some("cramfs"),
         _ => None,
     }
 }
@@ -2087,6 +2093,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "btrfs" => Ok(Box::new(btrfs::BtrfsFilesystem::open(
                     reader,
                     partition_offset,
@@ -2293,6 +2303,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "squashfs" => Ok(Box::new(squashfs::SquashfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3538,7 +3552,7 @@ pub fn is_amiga_sfs_type(s: &str) -> bool {
 pub fn gate_type_byte_for_hint(fs_hint: &str) -> u8 {
     match fs_hint {
         "HFS" | "HFS+" | "HFSX" => 0xAF,
-        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" => 0x83,
+        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" => 0x83,
         "ProDOS" => 0xA8,
         "FAT" => 0x0C,
         "NTFS" | "exFAT" | "HPFS" => 0x07,
@@ -3693,6 +3707,7 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // Appliance / live-CD SquashFS root, shipped with no partition
             // table.
             | "squashfs"
+            | "cramfs"
             | "EFS"
             // A bare EFS v1 volume names itself in full; "EFS" above is IRIX 5.3+.
             | "SGI EFS v1"
@@ -4585,6 +4600,7 @@ mod tests {
             "TI-99",
             "Oric Jasmin",
             "squashfs",
+            "cramfs",
             // R-009 / R-017: `detect_superfloppy` had no probe for these, so a
             // bare dump failed partition-table detection outright.
             "JFS",

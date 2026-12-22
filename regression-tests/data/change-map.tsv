@@ -216,7 +216,7 @@ crates/fs-apollo/*	case:apollo,domain
 crates/fs-mac-unicode/*	case:hfsplus,hfs
 crates/fs-qnx/*	case:qnx4,qnx6
 crates/qnx2fs/*	case:qnx2 emu:qnx2
-crates/fs-squashfs/*	case:squashfs
+crates/fs-squashfs/*	case:squashfs,cramfs
 crates/fs-tar/*	case:tar,archive
 crates/fs-xerox/*	case:alto,xerox
 crates/fs-xfs/*	case:xfs

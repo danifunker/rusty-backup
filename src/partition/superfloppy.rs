@@ -176,6 +176,10 @@ pub(super) fn detect_superfloppy(
         return Some("squashfs".to_string());
     }
     let _ = reader.seek(SeekFrom::Start(0));
+    // cramfs (initrds, router firmware): magic + "Compressed ROMFS" at byte 0 or 512.
+    if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
+        return Some("cramfs".to_string());
+    }
 
     // Xerox Alto disk packs are label-bearing disks held in one of two
     // whole-file containers, neither of which is a flat sector image: a PARC

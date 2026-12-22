@@ -64,6 +64,10 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   - The geometry table does **not** feed `new volume fat` presets yet. DMF and 1722K creation
     remain open.
 
+- **cramfs** (P5 list, the cheap exception) was shipped on 2026-12-21 in `fs-squashfs` 0.3.1.
+  It is read-only and handles both byte orders, page sizes from 4 to 64 KiB, holes and a boot
+  pad. It was checked against util-linux `mkfs.cramfs` images.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,

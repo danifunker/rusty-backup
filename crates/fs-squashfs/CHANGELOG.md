@@ -3,6 +3,16 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.1
+
+### Added
+- `cramfs`: a read-only cramfs reader for initrds and firmware.
+  - Reads both byte orders (`mkfs.cramfs -N big`).
+  - Works at any page size from 4 to 64 KiB, found per image (`-b`).
+  - Reads holes (`-z`) as zeros.
+  - Finds the superblock behind a 512-byte boot pad (`-p`).
+  - Refuses images with extended (XIP) block pointers.
+
 ## 0.3.0
 
 ### Changed
