@@ -82,16 +82,19 @@ pub const LVM2_INDEX_BASE: usize = 1000;
 /// Type-name prefix of a Linux LVM2 LV row, which views a PV partition and is never backed up.
 pub const LVM2_ROW: &str = "LVM2 ";
 
+/// Type-name prefix of a row for a Linux RAID member's data, also a view of a partition.
+pub const MD_ROW: &str = "Linux md ";
+
 fn is_lvm_type(ts: &str) -> bool {
-    ts.starts_with(LVM_UNAVAILABLE) || ts.starts_with(lvm::LVM_RUNS)
+    ts.starts_with(LVM_UNAVAILABLE) || ts.starts_with(lvm::LVM_RUNS) || ts.starts_with(lvm::MD_RUNS)
 }
 
-/// True for a row [`partitions_with_volumes`] added: an LV inside another row's PV.
+/// True for a row [`partitions_with_volumes`] added: an LV or RAID volume inside another row.
 pub fn is_volume_view(p: &PartitionInfo) -> bool {
-    p.type_name.starts_with(LVM2_ROW)
+    p.type_name.starts_with(LVM2_ROW) || p.type_name.starts_with(MD_ROW)
 }
 
-/// The table's rows, then one per Linux LVM2 LV found in a PV partition. Browse and the CLI
+/// The table's rows, then one per Linux LVM2 LV or RAID volume found in a partition. Browse and the CLI
 /// list these; backup, restore, resize and the editor use [`PartitionTable::partitions`].
 pub fn partitions_with_volumes<R: Read + Seek>(
     reader: &mut R,
@@ -103,7 +106,7 @@ pub fn partitions_with_volumes<R: Read + Seek>(
     rows
 }
 
-/// The LVM2 LV rows for the PVs among `rows`, numbered after them.
+/// The LVM2 LV and Linux RAID rows for what is inside `rows`, numbered after them.
 pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Vec<PartitionInfo> {
     let mut out = Vec::new();
     let mut next = rows
@@ -120,7 +123,27 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
         .map(|p| (p.byte_offset(), p.size_bytes))
         .collect();
     for (start, len) in pvs {
+        let raid = part_tables::md::detect(reader, start, len);
+        let raid_name = raid
+            .as_ref()
+            .map(|m| format!("{MD_ROW}{} ({})", m.name, m.level_name()));
+        if let (Some(m), Some(name)) = (&raid, &raid_name) {
+            if let Some(why) = m.unreadable() {
+                let ts = Some(format!("{LVM_UNAVAILABLE}{why}"));
+                out.push(lvm_row(next, name.clone(), start, len, ts));
+                next += 1;
+                continue;
+            }
+        }
+        // A whole disk whose data starts at 0 already opens as itself.
+        let moved = raid.as_ref().filter(|m| start + m.data_offset > 0);
+        let (start, len) = moved.map_or((start, len), |m| (start + m.data_offset, m.data_size));
         let Some(found) = lvm::linux::detect(reader, start, len) else {
+            if let (Some(_), Some(name)) = (moved, raid_name) {
+                let ts = lvm::encode_runs_as(lvm::MD_RUNS, &[(start, len)]);
+                out.push(lvm_row(next, name, start, len, Some(ts)));
+                next += 1;
+            }
             continue;
         };
         let vg = match found {
@@ -136,6 +159,7 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
             let v = &lv.volume;
             let type_string = match (&lv.unsupported, v.contiguous_start()) {
                 (Some(why), _) => Some(format!("{LVM_UNAVAILABLE}{why}")),
+                (None, _) if raid.is_some() => Some(lvm::encode_runs_as(lvm::MD_RUNS, &v.runs)),
                 (None, Some(_)) => None,
                 (None, None) => Some(lvm::encode_runs(&v.runs)),
             };

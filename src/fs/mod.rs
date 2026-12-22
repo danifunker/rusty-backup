@@ -1672,6 +1672,7 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
             "LIF" => "LIF",
             s if s.starts_with(crate::partition::LVM_UNAVAILABLE) => "unavailable",
             s if s.starts_with(part_tables::lvm::LVM_RUNS) => "LVM volume",
+            s if s.starts_with(part_tables::lvm::MD_RUNS) => "RAID volume",
             "Apple_HFS" => "HFS",
             "Apple_HFSX" => "HFSX",
             "Apple_HFS+" => "HFS+",
@@ -2834,6 +2835,13 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                 let lv: Box<dyn crate::rbformats::ReadWriteSeek> = Box::new(lv);
                 return open_editable_filesystem_with(lv, 0, ctx, 0x00, None);
             }
+            s if s.starts_with(part_tables::lvm::MD_RUNS) => {
+                return Err(FilesystemError::Unsupported(
+                    "this is one disk of a Linux RAID mirror; changing it alone would leave the \
+                     copies different without the array noticing"
+                        .into(),
+                ));
+            }
             s if s.starts_with(crate::partition::LVM_UNAVAILABLE) => {
                 return Err(FilesystemError::Unsupported(
                     s[crate::partition::LVM_UNAVAILABLE.len()..].to_string(),
@@ -3403,7 +3411,9 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
 ) -> Result<Box<dyn Filesystem>, FilesystemError> {
     match type_str {
         // An LV split into several runs: stitch them into one volume and detect by content.
-        s if s.starts_with(part_tables::lvm::LVM_RUNS) => {
+        s if s.starts_with(part_tables::lvm::LVM_RUNS)
+            || s.starts_with(part_tables::lvm::MD_RUNS) =>
+        {
             let runs = part_tables::lvm::decode_runs(s)
                 .ok_or_else(|| FilesystemError::Parse(format!("bad LV run list '{s}'")))?;
             let lv = part_tables::lvm::ExtentReader::new(reader, runs);
@@ -4181,7 +4191,9 @@ pub fn partition_is_browsable(ptype: u8, type_string: Option<&str>, type_name: &
     // An ICON / LEXICON disk types its QNX 2 partitions 07, 08 and 09; the table names them.
     let unavailable = type_string.is_some_and(|s| s.starts_with(crate::partition::LVM_UNAVAILABLE));
     type_name == "QNX 2"
-        || (type_name.starts_with(crate::partition::LVM2_ROW) && !unavailable)
+        || ((type_name.starts_with(crate::partition::LVM2_ROW)
+            || type_name.starts_with(crate::partition::MD_ROW))
+            && !unavailable)
         || is_browsable_type(ptype)
         || is_fat_name(type_name)
         || is_browsable_type_string(type_string)

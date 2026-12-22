@@ -14,6 +14,7 @@
 //! | `x68k` | [`x68k`] | Sharp X68000 (Human68k) partition table |
 //! | `solaris-x86` | [`solaris_x86`] | Solaris x86 VTOC inside an MBR partition |
 //! | `lvm` | [`lvm`] | AIX and HP-UX LVM volume groups |
+//! | `md` | [`md`] | Linux software RAID members |
 //! | `xbox` | [`xbox`] | Xbox / Xbox 360 fixed drive layouts and 360 memory units |
 //! | `ddo` | [`ddo`] | OnTrack Disk Manager and EZ-Drive overlay disks |
 //! | `pc98` | [`pc98`] | NEC PC-98 hard disks |
@@ -44,6 +45,8 @@ pub mod gpt;
 pub mod lvm;
 #[cfg(feature = "mbr")]
 pub mod mbr;
+#[cfg(feature = "md")]
+pub mod md;
 #[cfg(feature = "next")]
 pub mod next;
 #[cfg(feature = "pc98")]

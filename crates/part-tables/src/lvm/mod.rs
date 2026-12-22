@@ -19,16 +19,25 @@ pub mod linux;
 /// Type-string prefix for an LV made of several runs; the runs follow as `offset+len,...`.
 pub const LVM_RUNS: &str = "LVM-RUNS:";
 
+/// Type-string prefix for runs inside a RAID mirror, which open for reading only.
+pub const MD_RUNS: &str = "MD-RUNS:";
+
 /// Encode an LV's byte runs into a partition type string.
 pub fn encode_runs(runs: &[(u64, u64)]) -> String {
+    encode_runs_as(LVM_RUNS, runs)
+}
+
+/// [`encode_runs`] under either prefix.
+pub fn encode_runs_as(prefix: &str, runs: &[(u64, u64)]) -> String {
     let body: Vec<String> = runs.iter().map(|(o, l)| format!("{o}+{l}")).collect();
-    format!("{LVM_RUNS}{}", body.join(","))
+    format!("{prefix}{}", body.join(","))
 }
 
 /// Decode the runs from an [`encode_runs`] type string.
 pub fn decode_runs(type_string: &str) -> Option<Vec<(u64, u64)>> {
     type_string
-        .strip_prefix(LVM_RUNS)?
+        .strip_prefix(LVM_RUNS)
+        .or_else(|| type_string.strip_prefix(MD_RUNS))?
         .split(',')
         .map(|r| {
             let (o, l) = r.split_once('+')?;

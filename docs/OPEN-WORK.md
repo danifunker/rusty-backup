@@ -379,6 +379,10 @@ format.
 
 ### 4.2 RAID (mdadm / Linux software RAID)
 
+Disk images are done: a single member is recognised by its superblock (`part_tables::md`), a mirror
+reads from one disk and the other levels name their missing disks. What remains is putting a striped
+array together from several images, and the Clonezilla sidecars below.
+
 Clonezilla images of Linux software RAID arrays write the array members
 as separate partitions with type byte `0xFD` (Linux RAID Autodetect) and
 a metadata sidecar describing the array shape. Today we detect the

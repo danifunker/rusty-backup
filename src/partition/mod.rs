@@ -61,7 +61,7 @@ use rows::{
 };
 pub use rows::{
     is_volume_view, partitions_with_volumes, volume_rows, APOLLO_RESERVED_ROW_INDEX,
-    BSD_LIF_ROW_INDEX, LVM2_INDEX_BASE, LVM2_ROW, LVM_UNAVAILABLE, SOLARIS_MBR_INDEX_BASE,
+    BSD_LIF_ROW_INDEX, LVM2_INDEX_BASE, LVM2_ROW, LVM_UNAVAILABLE, MD_ROW, SOLARIS_MBR_INDEX_BASE,
 };
 use superfloppy::{
     detect_superfloppy, is_floppy_size, probe_apm_without_ddr, qnx2_one_based_starts,
@@ -595,6 +595,17 @@ impl PartitionTable {
             return Ok(PartitionTable::None {
                 size_bytes,
                 fs_hint: "Linux LVM".to_string(),
+            });
+        }
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(RustyBackupError::Io)?;
+
+        // A whole-disk RAID member whose superblock comes first: its volume lists after it.
+        if part_tables::md::detect(reader, 0, size_bytes).is_some_and(|m| m.data_offset > 0) {
+            return Ok(PartitionTable::None {
+                size_bytes,
+                fs_hint: "Linux RAID".to_string(),
             });
         }
         reader

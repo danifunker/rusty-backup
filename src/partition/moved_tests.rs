@@ -618,3 +618,81 @@ mod lvm_linux {
         );
     }
 }
+
+mod md_linux {
+    use crate::partition::{partitions_with_volumes, PartitionTable, LVM_UNAVAILABLE};
+    use part_tables::md;
+    use std::io::Cursor;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let packed = std::fs::read(format!("tests/fixtures/md/{name}.img.zst")).unwrap();
+        zstd::decode_all(&packed[..]).unwrap()
+    }
+
+    /// Made by mdadm: RAID-1, RAID-5, near-2 RAID-10 and RAID-0 members; see the fixture's README.
+    #[test]
+    fn one_member_reads_when_it_is_a_mirror_and_explains_itself_when_not() {
+        let mut disk = Cursor::new(fixture("parts"));
+        let table = PartitionTable::detect(&mut disk).unwrap();
+        let rows = partitions_with_volumes(&mut disk, &table);
+        let names: Vec<&str> = rows[4..].iter().map(|p| p.type_name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Linux md mirror (RAID-1)",
+                "Linux md parity (RAID-5)",
+                "Linux md ten (RAID-10)",
+                "Linux md md4 (RAID-0)"
+            ]
+        );
+        let numbers: String = (1..=60_000).map(|i| format!("{i}\n")).collect();
+        for row in &rows[4..] {
+            let ts = row.partition_type_string.clone().unwrap();
+            let mirror = row.type_name.contains("RAID-1");
+            assert_eq!(!ts.starts_with(LVM_UNAVAILABLE), mirror, "{ts}");
+            if !mirror {
+                continue;
+            }
+            let mut fs = crate::fs::open_filesystem(disk.clone(), 0, 0, Some(&ts)).unwrap();
+            let root = fs.root().unwrap();
+            let list = fs.list_directory(&root).unwrap();
+            let file = list.iter().find(|e| e.name == "numbers.txt").unwrap();
+            assert!(fs.read_file(file, usize::MAX).unwrap() == numbers.as_bytes());
+            // Writing to one side would split the mirror.
+            assert!(crate::fs::open_editable_filesystem(disk.clone(), 0, 0, Some(&ts)).is_err());
+        }
+    }
+
+    #[test]
+    fn damaged_and_big_endian_superblocks() {
+        let disk = fixture("parts");
+        let member = |n: usize| disk[(2048 + n * 16384) * 512..][..16384 * 512].to_vec();
+        let look = |m: &[u8]| md::detect(&mut Cursor::new(m), 0, m.len() as u64);
+        let mut first = member(0);
+        assert_eq!(look(&first).unwrap().version, "1.2");
+        first[4096 + 80] ^= 1;
+        assert_eq!(look(&first), None, "the checksum must hold");
+        // The old format is in the machine's byte order.
+        let mut old = member(3);
+        let want = look(&old).unwrap();
+        assert_eq!((want.version, want.level), ("0.90", 0));
+        let at = old.len() - 65_536;
+        old[at..at + 4096]
+            .chunks_exact_mut(4)
+            .for_each(<[u8]>::reverse);
+        assert_eq!(look(&old), Some(want));
+    }
+
+    #[test]
+    fn lvm_inside_a_whole_disk_member_is_read_only() {
+        let mut disk = Cursor::new(fixture("whole-lvm"));
+        let table = PartitionTable::detect(&mut disk).unwrap();
+        let rows = partitions_with_volumes(&mut disk, &table);
+        assert_eq!(rows[0].type_name, "Linux RAID");
+        assert_eq!(rows[1].type_name, "LVM2 fixvg/root");
+        let ts = rows[1].partition_type_string.clone().unwrap();
+        let fs = crate::fs::open_filesystem(disk.clone(), 0, 0, Some(&ts)).unwrap();
+        assert_eq!(fs.volume_label(), Some("fixroot"));
+        assert!(crate::fs::open_editable_filesystem(disk, 0, 0, Some(&ts)).is_err());
+    }
+}

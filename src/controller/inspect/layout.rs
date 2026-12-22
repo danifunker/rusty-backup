@@ -263,7 +263,9 @@ impl InspectController {
         let locked = self.rows_locked();
         let rows = self.listed().enumerate().map(|(pos, part)| {
             let container = part.is_extended_container;
-            let number = if crate::partition::is_volume_view(part) {
+            let number = if part.type_name.starts_with(crate::partition::MD_ROW) {
+                format!("  {} (RAID)", pos + 1)
+            } else if crate::partition::is_volume_view(part) {
                 format!("  {} (LV)", pos + 1)
             } else if part.is_logical {
                 format!("  {} (logical)", pos + 1)

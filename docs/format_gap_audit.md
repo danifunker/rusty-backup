@@ -145,6 +145,9 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
   ISIS-II** were shipped on 2026-12-22 (`fs-8bit` 0.2.3), read-only. Thomson, VZ-DOS and ISIS-II were
   checked against disks MAME's tools wrote; the rest only on synthetic disks.
 
+- **Linux software RAID** members were shipped on 2026-12-22 (`part-tables` 0.3.1). In neither tool's
+  list. Mirrors read from one disk, checked against arrays `mdadm` made; striped arrays aren't assembled.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,

@@ -326,7 +326,7 @@ pub fn inspect_source(
         .map(|mut r| crate::partition::volume_rows(&mut r, &partitions))
         .unwrap_or_default();
     if !volumes.is_empty() {
-        log(format!("Found {} LVM2 logical volume(s)", volumes.len()));
+        log(format!("Found {} LVM2 or RAID volume(s)", volumes.len()));
     }
     let listed: Vec<PartitionInfo> = partitions.iter().chain(&volumes).cloned().collect();
     let volume_labels = probe_volume_labels(&listed, &table, &probe);
