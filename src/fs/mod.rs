@@ -430,6 +430,15 @@ fn fs_display_name(detected: &str) -> &'static str {
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
         "cramfs" => "cramfs",
+        "ISIS-II" => "ISIS-II",
+        "VZ-DOS" => "VZ-DOS",
+        "Sharp MZ" => "Sharp MZ",
+        "BK MicroDOS" => "BK MicroDOS",
+        "Thomson DOS" => "Thomson DOS",
+        "Opus Discovery" => "Opus Discovery",
+        "TR-DOS SCL" => "TR-DOS SCL",
+        "ZX Microdrive" => "ZX Microdrive",
+        "Adam EOS" => "Adam EOS",
         "ZFS" => "ZFS",
         "omfs" => "OMFS",
         "ocfs2" => "OCFS2",
@@ -517,6 +526,42 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
     if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
         return "cramfs";
+    }
+    // Intel ISIS-II: a directory whose first entry is itself.
+    if fs_8bit::isis::looks_like_isis(reader, partition_offset) {
+        return "ISIS-II";
+    }
+    // VTech Laser / VZ: raw tracks with their own sector marks.
+    if fs_8bit::vzdos::looks_like_vzdos(reader, partition_offset) {
+        return "VZ-DOS";
+    }
+    // Sharp MZ Disk BASIC: volume information in block 15, inverted or not.
+    if fs_8bit::sharpmz::looks_like_sharpmz(reader, partition_offset) {
+        return "Sharp MZ";
+    }
+    // Elektronika BK MicroDOS family: the mark at byte 100h.
+    if fs_8bit::bkdos::looks_like_bkdos(reader, partition_offset) {
+        return "BK MicroDOS";
+    }
+    // Thomson TO / MO: an allocation table on track 20 that reserves its own blocks.
+    if fs_8bit::thomson::looks_like_thomson(reader, partition_offset) {
+        return "Thomson DOS";
+    }
+    // Opus Discovery: a boot sector and catalogue that agree on the disk size.
+    if fs_8bit::opus::looks_like_opus(reader, partition_offset) {
+        return "Opus Discovery";
+    }
+    // TR-DOS .scl archives: a signature and headers that add up to the size.
+    if fs_8bit::scl::looks_like_scl(reader, partition_offset) {
+        return "TR-DOS SCL";
+    }
+    // ZX Microdrive cartridges: 543-byte records with sound checksums.
+    if fs_8bit::microdrive::looks_like_microdrive(reader, partition_offset) {
+        return "ZX Microdrive";
+    }
+    // Coleco Adam: a directory that starts with its volume, BOOT and itself.
+    if fs_8bit::adam::looks_like_adam(reader, partition_offset) {
+        return "Adam EOS";
     }
     // ZFS: a pool label with a name and a device tree, 16 KiB in.
     if fs_squashfs::zfs::looks_like_zfs(reader, partition_offset) {
@@ -2219,6 +2264,18 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "ISIS-II" => Ok(Box::new(fs_8bit::isis::open(reader, partition_offset)?)),
+                "VZ-DOS" => Ok(Box::new(fs_8bit::vzdos::open(reader, partition_offset)?)),
+                "Sharp MZ" => Ok(Box::new(fs_8bit::sharpmz::open(reader, partition_offset)?)),
+                "BK MicroDOS" => Ok(Box::new(fs_8bit::bkdos::open(reader, partition_offset)?)),
+                "Thomson DOS" => Ok(Box::new(fs_8bit::thomson::open(reader, partition_offset)?)),
+                "Opus Discovery" => Ok(Box::new(fs_8bit::opus::open(reader, partition_offset)?)),
+                "TR-DOS SCL" => Ok(Box::new(fs_8bit::scl::open(reader, partition_offset)?)),
+                "ZX Microdrive" => Ok(Box::new(fs_8bit::microdrive::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "Adam EOS" => Ok(Box::new(fs_8bit::adam::open(reader, partition_offset)?)),
                 "ZFS" => Ok(Box::new(fs_squashfs::zfs::ZfsFilesystem::open(
                     reader,
                     partition_offset,
@@ -3969,6 +4026,15 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // table.
             | "squashfs"
             | "cramfs"
+            | "ISIS-II"
+            | "VZ-DOS"
+            | "Sharp MZ"
+            | "BK MicroDOS"
+            | "Thomson DOS"
+            | "Opus Discovery"
+            | "TR-DOS SCL"
+            | "ZX Microdrive"
+            | "Adam EOS"
             | "ZFS"
             | "omfs"
             | "ocfs2"
@@ -4884,6 +4950,15 @@ mod tests {
             "Oric Jasmin",
             "squashfs",
             "cramfs",
+            "ISIS-II",
+            "VZ-DOS",
+            "Sharp MZ",
+            "BK MicroDOS",
+            "Thomson DOS",
+            "Opus Discovery",
+            "TR-DOS SCL",
+            "ZX Microdrive",
+            "Adam EOS",
             "ZFS",
             "omfs",
             "ocfs2",

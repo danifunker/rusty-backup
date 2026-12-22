@@ -111,6 +111,15 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "dmk",
     "mgt",
     "sad",
+    // ZX Spectrum, Adam, Thomson, VZ and BK disks.
+    "mdr",
+    "scl",
+    "opd",
+    "opu",
+    "ddp",
+    "fd",
+    "dvz",
+    "bkd",
     "emu",
     "d80",
     "d82",
@@ -439,6 +448,8 @@ mod tests {
             ("flux / imd", &["scp", "hfe", "a2r", "imd"]),
             ("floppy archive", &["td0", "cqm", "nib", "nb2"]),
             ("trs-80 / sam floppy", &["jv1", "jv3", "dmk", "mgt", "sad"]),
+            ("spectrum media", &["mdr", "scl", "opd", "opu"]),
+            ("other 8-bit media", &["ddp", "fd", "dvz", "bkd"]),
             // Commodore CBM DOS floppy images (C64/C128/C16/VIC-20/PET cores).
             (
                 "cbm disk",

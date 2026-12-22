@@ -1,6 +1,6 @@
-"""Builds the TRS-80, SAM Coupe, Sedoric, N88-BASIC and Atari fixtures from the published layouts.
+"""Builds the synthetic 8-bit disk fixtures from the published layouts.
 
-usage: python -I mk8bit.py OUT_DIR   (writes OUT_DIR/{trs80,sam,oric,n88,atari}/ uncompressed)
+usage: python -I mk8bit.py OUT_DIR   (writes OUT_DIR/<machine>/ uncompressed)
 
 These are synthetic: no DOS wrote them. See tests/fixtures/mk8bit.md for what was cross-checked.
 """
@@ -487,3 +487,241 @@ save("atari/sparta-dd.atr", atr(sparta(), 256))
 save("atari/mydos-dd.atr", atr(dos2(720, 256, 2, 708, True), 256))
 save("atari/mydos-big.atr", atr(dos2(2880, 256, 4, 2867, True), 256))
 save("atari/dos2-dd.atr", atr(dos2(720, 256, 2, 707, False), 256))
+
+
+# ---- Coleco Adam -----------------------------------------------------------------------------------
+
+def adam():
+    blocks = 160
+    disk = bytearray(blocks * 1024)
+    ents = []
+
+    def entry(name, attr, start, alloc, used, last):
+        ents.append((name + b"\x03").ljust(12, b"\0") + struct.pack("<BIHHHBBB", attr, start, alloc, used, last, 84, 7, 4))
+
+    ents.append(b"RBADAM\x03".ljust(12, b"\0") + bytes([0x82]) + b"\x55\xaa\x00\xff" + struct.pack("<I", blocks) + bytes(5))
+    entry(b"BOOT", 0x88, 0, 1, 1, 1024)
+    entry(b"DIRECTORY", 0xC8, 1, 2, 2, 1024)
+    at = 3
+    files = [(b"FILE%dA" % i, text(b"f", 100 + i * 200)) for i in range(24)]
+    files += [(b"BIGH", text(b"big", 20480)), (b"NILA", b"")]
+    for i, (name, data) in enumerate(files):
+        used = -(-len(data) // 1024)
+        alloc = max(used, 1)
+        disk[at * 1024:at * 1024 + len(data)] = data
+        entry(name, 0x10, at, alloc, used, len(data) - (used - 1) * 1024 if used else 0)
+        at += alloc
+        if i == 5:
+            entry(b"GONEA", 0x14, at, 1, 1, 9)
+            at += 1
+    entry(b"BLOCKS LEFT", 0x01, at, blocks - at, 0, 0)
+    for i, e in enumerate(ents):
+        pos = 1024 * (1 + i // 39) + i % 39 * 26
+        disk[pos:pos + 26] = e
+    return disk
+
+
+flat = adam()
+skewed = bytearray(len(flat))
+for s in range(len(flat) // 512):
+    to = s ^ ((s & 1) << 2)
+    skewed[to * 512:to * 512 + 512] = flat[s * 512:s * 512 + 512]
+save("adam/eos.dsk", skewed)
+save("adam/eos.ddp", flat + bytes(256 * 1024 - len(flat)))
+
+
+# ---- ZX Spectrum -----------------------------------------------------------------------------------
+
+def mdr():
+    recs = []
+    for name, data in ((b"run", text(b"run", 700)), (b"long", text(b"long", 9000)), (b"notes", text(b"notes", 512))):
+        parts = [data[i:i + 512] for i in range(0, len(data), 512)]
+        for n, part in enumerate(parts):
+            recs.append((name, n, n == len(parts) - 1, part))
+    recs.append(recs[1])
+    out = bytearray()
+    for i in range(254):
+        head = bytes([1, 254 - i, 0, 0]) + b"RBCART".ljust(10)
+        # A step of 101 scatters the records over the tape.
+        k = i * 101 % 254
+        if k < len(recs):
+            name, n, last, part = recs[k]
+            rec = bytes([(2 if last else 0) | 4, n]) + struct.pack("<H", len(part)) + name.ljust(10)
+            part = part.ljust(512, b"\0")
+        else:
+            rec, part = bytes(4) + b" " * 10, bytes(512)
+        out += head + bytes([sum(head) % 255]) + rec + bytes([sum(rec) % 255]) + part + bytes([sum(part) % 255])
+    return out + b"\0"
+
+
+def scl():
+    files = [(b"boot", b"B", text(b"boot", 300), 280), (b"screen", b"C", text(b"scr", 6912), 6912), (b"empty", b"D", b"", 0)]
+    out = b"SINCLAIR" + bytes([len(files)])
+    for name, kind, data, second in files:
+        first = len(data) if kind == b"B" else 16384
+        out += name.ljust(8) + kind + struct.pack("<HHB", first, second, -(-len(data) // 256))
+    for _, _, data, _ in files:
+        out += data + bytes(-len(data) % 256)
+    return out + struct.pack("<I", sum(out))
+
+
+def opus(tracks, sides):
+    total = tracks * 18 * sides
+    disk = bytearray(total * 256)
+    disk[:5] = bytes([0x18, 5, tracks, 18, 0x40 | (0x10 if sides == 2 else 0)])
+
+    def put(block, data):
+        track, sec = divmod(block + 1, 18)
+        side, track = divmod(track, tracks)
+        at = ((track * sides + side) * 18 + sec) * 256
+        disk[at:at + 256] = data.ljust(256, b"\0")
+
+    recs = [struct.pack("<HHH", 255, 0, 6) + b"RBOPUS".ljust(10)]
+    at = 7
+    for name, data, skip in ((b"first", text(b"first", 1000), 3), (b"huge", text(b"huge", 150000), 0), (b"last", text(b"last", 256), 0)):
+        n = -(-len(data) // 256)
+        for i in range(n):
+            put(at + i, data[i * 256:i * 256 + 256])
+        recs.append(struct.pack("<HHH", (len(data) - 1) % 256, at, at + n - 1) + name.ljust(10))
+        at += n + skip
+    recs.append(struct.pack("<HHH", 0, total - 1, 0xFFFF) + bytes(10))
+    raw = b"".join(recs).ljust(7 * 256, b"\0")
+    for i in range(7):
+        put(i, raw[i * 256:i * 256 + 256])
+    return disk
+
+
+save("spectrum/cart.mdr", mdr())
+save("spectrum/files.scl", scl())
+save("spectrum/opus-ss.opd", opus(40, 1))
+save("spectrum/opus-ds.opd", opus(40, 2))
+
+
+# ---- Thomson ---------------------------------------------------------------------------------------
+
+def thomson(tracks, size, label, files):
+    disk = bytearray(b"\xe5" * (tracks * 16 * size))
+    use = 255 if size == 256 else size
+    base = 20 * 16 * size
+    disk[base:base + 16 * size] = b"\xff" * (16 * size)
+    disk[base:base + 8] = label.ljust(8)
+    blocks = min(tracks * 2, size - 1)
+    fat = bytearray(b"\xff" * size)
+    fat[0] = 0
+    fat[1 + 40] = fat[1 + 41] = 0xFE
+    # Blocks from the directory outwards, as the DOS allocates them.
+    pool = [b for k in range(1, tracks) for t in (20 - k, 20 + k) if 0 <= t < tracks for b in (t * 2, t * 2 + 1) if b < blocks]
+    for i, (name, ext, data) in enumerate(files):
+        chunk = 8 * use
+        n = max(1, -(-len(data) // chunk))
+        mine = [pool.pop(0) for _ in range(n)]
+        for j, b in enumerate(mine):
+            part = data[j * chunk:(j + 1) * chunk]
+            secs = max(1, -(-len(part) // use))
+            for s in range(secs):
+                at = (b * 8 + s) * size
+                piece = part[s * use:(s + 1) * use]
+                disk[at:at + len(piece)] = piece
+            fat[1 + b] = mine[j + 1] if j + 1 < n else 0xC0 + secs
+        tail = len(data) - (-(-len(data) // use) - 1) * use
+        ent = name.ljust(8) + ext.ljust(3) + bytes([1, 0, mine[0]]) + struct.pack(">H", tail) + b" " * 8 + bytes([4, 7, 86])
+        at = base + 2 * size + i * 32
+        disk[at:at + 32] = ent.ljust(32, b"\0")
+    disk[base + size:base + 2 * size] = fat
+    return disk
+
+
+save("thomson/dd.fd", thomson(80, 256, b"RBTHOM", [(b"AUTO", b"BAT", text(b"auto", 90)), (b"BIG", b"BIN", text(b"big", 40000))])
+     + thomson(80, 256, b"BACK", [(b"BACK", b"DAT", text(b"back", 5000))]))
+save("thomson/sd.fd", thomson(40, 128, b"SMALLSD", [(b"SMALL", b"BAS", text(b"small", 3000))]))
+
+
+# ---- Elektronika BK --------------------------------------------------------------------------------
+
+def bk():
+    disk = bytearray(1600 * 512)
+    at = [10]
+    ents = []
+
+    def put(status, parent, name, data):
+        n = -(-len(data) // 512)
+        disk[at[0] * 512:at[0] * 512 + len(data)] = data
+        ents.append(bytes([status, parent]) + name.ljust(14) + struct.pack("<HHHH", at[0], n, 0o1000, len(data) & 0xFFFF))
+        at[0] += n
+
+    folder = lambda own, parent, name: ents.append(bytes([own, parent, 0x7F]) + name.ljust(13) + bytes(8))
+    put(0, 0, b"START.BIN", text(b"start", 700))
+    folder(1, 0, "ИГРЫ".encode("koi8-r"))
+    put(0xFF, 0, b"ERASED", text(b"x", 600))
+    put(1, 0, b"LONG", text(b"long", 70000))
+    folder(2, 1, b"OLD")
+    put(0, 1, "ТЕТРИС".encode("koi8-r"), text(b"game", 1024))
+    put(0x80, 0, b"BAD", b"")
+    put(0, 2, b"DEEP", text(b"deep", 5))
+    struct.pack_into("<HH", disk, 0x18, len(ents), at[0])
+    struct.pack_into("<HH", disk, 0x100, 0xA72E, 0x530C)
+    struct.pack_into("<HH", disk, 0x136, 1600, 10)
+    raw = b"".join(ents)
+    disk[0x140:0x140 + len(raw)] = raw
+    return disk
+
+
+save("bk/mkdos.img", bk())
+
+
+# ---- Sharp MZ --------------------------------------------------------------------------------------
+
+def sharp():
+    blocks = 1280
+    disk = bytearray(blocks * 256)
+    at = [0x30]
+    ents = [b"\x80\x01".ljust(32, b"\0")]
+
+    def take(n, align=1):
+        at[0] += -at[0] % align
+        at[0] += n
+        return at[0] - n
+
+    def put(kind, name, data):
+        field = len(data)
+        if kind == 3:
+            # Every other block, so the chain has to be followed.
+            parts = [data[i:i + 254] for i in range(0, len(data), 254)]
+            first = take(len(parts) * 2)
+            for i, part in enumerate(parts):
+                b = first + i * 2
+                link = b + 2 if i + 1 < len(parts) else 0
+                disk[b * 256:b * 256 + 256] = part.ljust(254, b"\0") + struct.pack("<H", link)
+        elif kind == 4:
+            first = take(1)
+            field = len(data) // 32
+            for i in range(0, len(data), 4096):
+                b = take(16)
+                take(3)
+                part = data[i:i + 4096]
+                disk[b * 256:b * 256 + len(part)] = part
+                struct.pack_into("<H", disk, first * 256 + i // 4096 * 2, b)
+        else:
+            first = take(-(-len(data) // 256))
+            disk[first * 256:first * 256 + len(data)] = data
+        ents.append(bytes([kind]) + (name + b"\r").ljust(17, b"\0") + b"\0\0" + struct.pack("<HHH", field, 0x1200, 0x1200) + bytes(4) + struct.pack("<H", first))
+
+    put(1, b"MONITOR", text(b"mon", 5000))
+    put(5, b"GAME ONE", text(b"game", 4097))
+    ents.append(bytes(32))
+    put(3, b"NOTES", text(b"notes", 1000))
+    put(4, b"RECORDS", text(b"rec", 6400))
+    disk[:7] = b"\x03IPLPRO"
+    struct.pack_into("<BBHH", disk, 15 * 256, 1, 0x30, at[0], blocks)
+    for b in range(0x30, at[0]):
+        disk[15 * 256 + 6 + (b - 0x30) // 8] |= 1 << (b - 0x30) % 8
+    raw = b"".join(ents)
+    disk[16 * 256:16 * 256 + len(raw)] = raw
+    # The controller inverts the bus, and even tracks are on head 1.
+    out = bytearray()
+    for i in range(0, len(disk), 8192):
+        out += disk[i + 4096:i + 8192] + disk[i:i + 4096]
+    return bytes(b ^ 0xFF for b in out)
+
+
+save("sharp/mz.img", sharp())

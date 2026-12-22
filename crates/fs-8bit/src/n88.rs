@@ -141,6 +141,7 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         used: (clusters as u64 - free) * s.cluster * SEC,
         meta_end: start + s.per_track * SEC,
         nodes,
+        ..Catalog::default()
     })
 }
 

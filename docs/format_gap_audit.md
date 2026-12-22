@@ -45,7 +45,7 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 | P4 | **PS2** APA partitions + Sony PFS | Aaru | L | PS2 HDD backups (OPL); large, own track |
 | P4 | Novell **NetWare** NWFS 286 / 386, NSS | Aaru | L | Vintage servers; real but rare |
 | P4 | Unix long tail: SCO DTFS / HTFS, Locus, UNICOS, JXFS | Aaru | S-M each | Very rare |
-| P4 | Eastern-bloc / 8-bit: AODOS, MicroDOS (BK-0010), ECMA-67, MiniDisc MDFS, Solar_OS | Aaru | S each | Add on request |
+| P4 | Eastern-bloc / 8-bit: AODOS, ECMA-67, MiniDisc MDFS, Solar_OS | Aaru | S each | Add on request |
 | P4 | Redumper, SVOD, Wii U `.wux` | Aaru | M | Console preservation, outside our scope so far |
 | P5 | Windows CE IMGFS + `MSFLSH50` flash table | TotalImage | L | PocketPC ROMs; candidate for OPEN-WORK §9 |
 | P5 | Modern / out of scope: ReFS, Reiser4, HAMMER, cramfs, Fossil, VMFS, AtheOS, HPOFS, AaruFormat `.aaruf` | Aaru | - | Not vintage media. cramfs is the one cheap exception if embedded-Linux dumps come up |
@@ -139,6 +139,10 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 
 - **ZFS** (P5) was shipped on 2026-12-22 (`fs-squashfs` 0.3.1), read-only, checked against pools
   OpenZFS made: feature-flag and version 28, every compression method, gang blocks, a mirror.
+
+- **Coleco Adam EOS, ZX Microdrive, Opus Discovery, SCL, Thomson, BK MicroDOS, Sharp MZ, VZ-DOS and
+  ISIS-II** were shipped on 2026-12-22 (`fs-8bit` 0.2.3), read-only. Thomson, VZ-DOS and ISIS-II were
+  checked against disks MAME's tools wrote; the rest only on synthetic disks.
 
 ## Already covered (no action)
 

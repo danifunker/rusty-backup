@@ -231,6 +231,7 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         used: (used * l.granule * SEC).min(d.len),
         meta_end: (l.skip + (dir.cylinder + 1) * l.cylinder) * SEC,
         nodes,
+        ..Catalog::default()
     })
 }
 

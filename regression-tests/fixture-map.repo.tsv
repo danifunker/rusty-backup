@@ -81,6 +81,15 @@ fs.eightbit.sedoric	repo:tests/fixtures/oric/sedoric.dsk.zst	12987	21b5cd4b85198
 fs.eightbit.n88	repo:tests/fixtures/n88/basic-2d.d88.zst	3175	b284061e7c11bc02643ade7a36a34e740e6ce4fc515fb095d13e2633d9f6e304		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
 fs.eightbit.spartados	repo:tests/fixtures/atari/sparta-dd.atr.zst	2587	7e4193950eef8f1b7ce89cbf478bd1573a8b6fe4ab07c66c26cdc53a0ae2a490		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
 fs.eightbit.mydos	repo:tests/fixtures/atari/mydos-dd.atr.zst	821	ca295269677c826b705079439431af31aa00dd74e46a52312fcab2cfd6f88bd0		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.adam	repo:tests/fixtures/adam/eos.dsk.zst	2839	f9b277979bb55653d357a671631aeecbf352eaffd32f751c951e9255d0922ada		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.microdrive	repo:tests/fixtures/spectrum/cart.mdr.zst	2386	aeb6d763729b8f0a9da16ae17e45fbdd63c42aca27d9c37835fcc1feb384ff35		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.scl	repo:tests/fixtures/spectrum/files.scl.zst	561	80a0c4135b123839fd0fc11de583160e49eae15708953cda23f8f27e0c0451dd		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.opus	repo:tests/fixtures/spectrum/opus-ds.opd.zst	6065	ba763e13f74edee4b6ca4435f286030f29195ea779187ad28921b5bba4fbc1a9		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.thomson	repo:tests/fixtures/thomson/imgtool.fd.zst	2745	d07719f327ff93cf84268104db907c9a80805d8ba9eac230b300076f67b3c766		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.bkdos	repo:tests/fixtures/bk/mkdos.img.zst	2769	ba2809c9e7d0dd96cc35df8828592f4a50cd20329ce7c176ea7263c2baf877fc		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.sharpmz	repo:tests/fixtures/sharp/mz.img.zst	1437	9a2b35f7cac9629ee5b5bfb1c3ca1d0ae6d0f2726b1a39033b792492d2f693cc		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.vzdos	repo:tests/fixtures/vtech/imgtool.dsk.zst	6260	8490661aa27214426cf53907d367da6bebf3beabd050e77666ee0e15b24b1007		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
+fs.eightbit.isis	repo:tests/fixtures/isis/dd.img.zst	2924	e0004f15c0824bdec4106b3190d531eca06485f96333664c3a7fac385dfce8af		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/mk8bit.md
 fs.ocfs2	repo:tests/fixtures/ocfs2/ocfs2.img.zst	42024	e20d4a53417e7277c0f4870c25703109274ab0b35640e0540e100a7243efd26c		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/ocfs2/README.md
 convert.aff.zlib	repo:tests/fixtures/aff/zlib.aff.zst	213523	58ad1e5624d426f8f27e4b857154f4e6161e45a7cc4ab39c68172d4ed9820f9d		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/aff/README.md
 convert.aff.lzma	repo:tests/fixtures/aff/lzma.aff.zst	280220	ca0f76880951e8135d4e4f9fa54298bf8ebba43b6a90f1d50408a6279add0e5e		committed-in-repo	yes	synthetic-minimal	see tests/fixtures/aff/README.md

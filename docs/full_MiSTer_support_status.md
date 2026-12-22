@@ -78,7 +78,9 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   and an independent clean-room oracle, fsck = bitmap-vs-directory-walk
   reconciliation),
   TRS-80 TRSDOS / LDOS / NEWDOS/80, Oric Sedoric, SAM Coupe SAMDOS / MasterDOS,
-  NEC N88-BASIC, Atari SpartaDOS / MyDOS (all read-only, synthetic disks only),
+  NEC N88-BASIC, Atari SpartaDOS / MyDOS, Coleco Adam EOS, ZX Microdrive, SCL,
+  Opus Discovery, BK MicroDOS, Sharp MZ (all read-only, synthetic disks only),
+  Thomson, VTech VZ-DOS and Intel ISIS-II (read-only),
   Oric Jasmin (read + edit + create + fsck, flat 256-byte-sector `.dsk`
   SS 178 KB / DS 356 KB; free map + chained directory + sector-list inodes;
   modeled on MAME's `fs_oric_jasmin` and cross-validated against `floptool`),
@@ -203,11 +205,11 @@ Legend for the **Support** column:
 | Atari800 | Atari 8-bit | Floppy, ltd HDD | Atari DOS (DOS 2.x) | **Yes** — `fs::atari_dos` reads + writes + creates + fscks Atari DOS 2.0S/2.5 (VTOC@360 bit-set-free bitmap, 64-file directory @361-368, linked-sector files). Single + enhanced density `.atr` / `.xfd`; `rb-cli new floppy atari` formats a blank SD disk, and fsck reconciles the VTOC bitmap + free-count against the directory chains. Read validated byte-exact against a real DOS 2.0S system disk + an independent clean-room reader; write validated the same way; fsck validated clean on the real fixture. SpartaDOS, MyDOS and double-density DOS 2 disks read (`fs_8bit::sparta`), checked on synthetic disks only. |
 | TI-99_4A | TI-99/4A | Floppy | TI floppy FS (VIB/FDIR) | **Yes** — full quartet on the V9T9 `.dsk` (read + edit + create + fsck) |
 | Oric | Tangerine Oric | Floppy | Jasmin (read+edit+create+fsck); Sedoric (read) | **Partial** — `fs_8bit::sedoric` reads Sedoric from flat and `MFM_DISK` images. Checked on synthetic disks only. |
-| SharpMZ | Sharp MZ | Floppy, Tape | Sharp MZ FD format | **No** |
+| SharpMZ | Sharp MZ | Floppy, Tape | Sharp MZ Disk BASIC | **Partial** — `fs_8bit::sharpmz` reads MZ-80B / 700 / 800 / 2000 disks. No writes, no CP/M disks. Checked on synthetic disks only. |
 | PC88 | NEC PC-8801 mkII SR | Floppy | N88-BASIC Disk BASIC | **Partial** — `fs_8bit::n88` reads 2D / 2DD / 2HD disks from `.d88`. No writes. Checked on synthetic disks only. |
 | SAM-Coupe | SAM Coupe | Floppy | SAM DOS / MasterDOS | **Partial** — `fs_8bit::samdos` reads both, with MasterDOS subdirectories, from `.mgt` / `.img` / `.sad`. No writes. Checked on synthetic disks only. |
-| ColecoAdam | Coleco Adam | Floppy, DDP tape | EOS (read-only in core) | **No** |
-| BK0011M | Elektronika BK | Floppy, HDD (VHD) | ANDOS / CSIDOS | **Partial** — `fs::andos` ships a detect-only scaffold (boot-block signature probe surfaces "ANDOS" through `fs_type()`). Browse / extract returns `Unsupported`; CSIDOS not started. Sparse public docs limit the work to what real-disc fixtures can validate. |
+| ColecoAdam | Coleco Adam | Floppy, DDP tape | EOS (read-only in core) | **Partial** — `fs_8bit::adam` reads EOS from `.dsk` and `.ddp`. Checked on synthetic disks only. |
+| BK0011M | Elektronika BK | Floppy, HDD (VHD) | ANDOS / CSIDOS | **Partial** — `fs::andos` ships a detect-only scaffold (boot-block signature probe surfaces "ANDOS" through `fs_type()`). Browse / extract returns `Unsupported`; CSIDOS not started. Sparse public docs limit the work to what real-disc fixtures can validate. MicroDOS / MKDOS / NORD disks do read (`fs_8bit::bkdos`), checked on synthetic disks only. |
 | Vector-06C | Vector-06C | Floppy | MicroDOS | **No** |
 | Specialist | Specialist | Floppy | Specialist-MX FS | **No** |
 | ZX81 | Sinclair ZX80/ZX81 | Tape | — | **N/A** |
@@ -290,8 +292,8 @@ convert only.
 | **TRS-80 DOS** | TRS-80 | M | Reading done (`fs_8bit::trsdos`); writing open. |
 | **Sedoric** (Oric DOS) | Oric | S-M | Reading done (`fs_8bit::sedoric`); writing open. |
 | **N88-BASIC** | PC88 | M | Reading done (`fs_8bit::n88`); writing open. |
-| **Sharp MZ FD** | SharpMZ | S-M | Per-machine floppy format. |
-| **EOS** | ColecoAdam | S-M | Block-based, read-only in the core -> read/browse only. |
+| **Sharp MZ FD** | SharpMZ | S-M | Reading done (`fs_8bit::sharpmz`); writing open. |
+| **EOS** | ColecoAdam | S-M | Reading done (`fs_8bit::adam`); the core itself is read-only. |
 | **Atom DOS** | AcornAtom | S-M | Niche; mostly a tape machine. |
 | **SAM DOS / MasterDOS** | SAM-Coupe | S-M | Reading done (`fs_8bit::samdos`); writing open. |
 
@@ -418,8 +420,8 @@ or ported with attribution under our AGPL.
 | Oric Jasmin | Oric | Yes | Done (`src/fs/oric.rs`) |
 | Sedoric (Oric DOS) | Oric | Yes | Read done (`fs_8bit::sedoric`) |
 | N88-BASIC | PC88 | Yes | Read done (`fs_8bit::n88`) |
-| Sharp MZ FD | SharpMZ | No | Ground-up |
-| EOS | ColecoAdam | No | Ground-up (read-only) |
+| Sharp MZ FD | SharpMZ | Yes | Read done (`fs_8bit::sharpmz`) |
+| EOS | ColecoAdam | Yes | Read done (`fs_8bit::adam`) |
 | TI-99 FS | TI-99_4A | No | Ground-up |
 | ANDOS/CSIDOS, MicroDOS, Specialist-MX | BK0011M, Vector-06C, Specialist | No | Ground-up (niche) |
 

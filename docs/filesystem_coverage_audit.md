@@ -109,6 +109,15 @@ filesystem-*aware* value-adds (browse, edit, shrink, fsck) on top of that.
 | Oric Sedoric | Auto | Yes | No (read-only) | No | No | No | Oric Atmos / Telestrat |
 | SAMDOS / MasterDOS, +D | Auto | Yes | No (read-only) | No | No | No | SAM Coupe, ZX Spectrum |
 | N88-BASIC | Auto | Yes | No (read-only) | No | No | No | NEC PC-8801 / PC-9801 |
+| Adam EOS | Auto | Yes | No (read-only) | No | No | No | Coleco Adam |
+| ZX Microdrive (`.mdr`) | Auto | Yes | No (read-only) | No | No | No | ZX Spectrum Interface 1 |
+| Opus Discovery | Auto | Yes | No (read-only) | No | No | No | ZX Spectrum |
+| TR-DOS SCL archive | Auto | Yes | No (read-only) | No | No | No | ZX Spectrum |
+| Thomson DOS | Auto | Yes | No (read-only) | No | No | No | Thomson TO / MO |
+| MicroDOS / MKDOS / NORD | Auto | Yes | No (read-only) | No | No | No | Elektronika BK |
+| Sharp MZ Disk BASIC | Auto | Yes | No (read-only) | No | No | No | MZ-80B / 700 / 800 / 2000 |
+| VZ-DOS | Auto | Yes | No (read-only) | No | No | No | VTech Laser 200 / 310, VZ-200 / 300 |
+| ISIS-II | Auto | Yes | No (read-only) | No | No | No | Intel MDS / Intellec |
 | RS-DOS / Disk BASIC | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Tandy CoCo 1 / 2 / 3. fsck = granule-table reconciliation vs the directory file chains (VALIDATE model): reclaims leaked granules, surfaces cross-links / broken chains |
 | OS-9 / NitrOS-9 RBF | Auto | Yes | Yes | Yes (`--fs os9`) | — (fixed geometry) | check+repair | Tandy CoCo, Dragon, 6809 systems |
 | DragonDOS | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Dragon 32 / 64. fsck = bitmap reconciliation vs the directory extent chains (VALIDATE model), rewrites both dir-track copies |
@@ -326,8 +335,7 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
   edit, which is rebuild-only by construction — read the scoping note below
   before planning it, the caveats are not the usual ones
 - **ADFS write completion + double-sided `.dsd`** (upgrade the existing Partial)
-- **Sharp MZ FD**, **Coleco EOS**,
-  **Atom DOS** — each a MiSTer core in the floppy long-tail
+-   **Atom DOS** — each a MiSTer core in the floppy long-tail
 - **AIX JFS1** — the pre-JFS2 format; currently detected then rejected
 - **Veritas VxFS**, **Tru64 AdvFS**, **Solaris QFS** — commercial-Unix
   workstation filesystems (we cover SGI EFS/XFS; the rest are gaps)

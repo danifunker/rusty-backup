@@ -180,6 +180,42 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // Intel ISIS-II: a directory whose first entry is itself.
+    if fs_8bit::isis::looks_like_isis(reader, 0) {
+        return Some("ISIS-II".to_string());
+    }
+    // VTech Laser / VZ: raw tracks with their own sector marks.
+    if fs_8bit::vzdos::looks_like_vzdos(reader, 0) {
+        return Some("VZ-DOS".to_string());
+    }
+    // Sharp MZ Disk BASIC: volume information in block 15, inverted or not.
+    if fs_8bit::sharpmz::looks_like_sharpmz(reader, 0) {
+        return Some("Sharp MZ".to_string());
+    }
+    // Elektronika BK MicroDOS family: the mark at byte 100h.
+    if fs_8bit::bkdos::looks_like_bkdos(reader, 0) {
+        return Some("BK MicroDOS".to_string());
+    }
+    // Thomson TO / MO: an allocation table on track 20 that reserves its own blocks.
+    if fs_8bit::thomson::looks_like_thomson(reader, 0) {
+        return Some("Thomson DOS".to_string());
+    }
+    // Opus Discovery: a boot sector and catalogue that agree on the disk size.
+    if fs_8bit::opus::looks_like_opus(reader, 0) {
+        return Some("Opus Discovery".to_string());
+    }
+    // TR-DOS .scl archives: a signature and headers that add up to the size.
+    if fs_8bit::scl::looks_like_scl(reader, 0) {
+        return Some("TR-DOS SCL".to_string());
+    }
+    // ZX Microdrive cartridges: 543-byte records with sound checksums.
+    if fs_8bit::microdrive::looks_like_microdrive(reader, 0) {
+        return Some("ZX Microdrive".to_string());
+    }
+    // Coleco Adam: a directory that starts with its volume, BOOT and itself.
+    if fs_8bit::adam::looks_like_adam(reader, 0) {
+        return Some("Adam EOS".to_string());
+    }
     // ZFS: a pool label with a name and a device tree, 16 KiB in.
     if fs_squashfs::zfs::looks_like_zfs(reader, 0) {
         return Some("ZFS".to_string());

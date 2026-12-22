@@ -144,6 +144,7 @@ fn parse<R: Read + Seek>(d: &mut Disk<'_, R>) -> Result<Catalog, FilesystemError
         used: total.saturating_sub(free),
         meta_end: (20 * v.per_track + 17).min(21 * v.per_track) * SEC,
         nodes,
+        ..Catalog::default()
     })
 }
 

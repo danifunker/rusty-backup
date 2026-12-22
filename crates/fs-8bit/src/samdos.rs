@@ -172,6 +172,7 @@ fn parse_order<R: Read + Seek>(
         used: used * SEC,
         meta_end: 4 * 2 * 10 * SEC,
         nodes,
+        ..Catalog::default()
     };
     Ok((catalog, whole))
 }

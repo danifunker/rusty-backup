@@ -100,6 +100,45 @@ pub(crate) struct Catalog {
     /// End of the highest metadata byte; file data past it is added on its own.
     pub meta_end: u64,
     pub nodes: Vec<Node>,
+    /// File data is stored with every bit flipped.
+    pub invert: bool,
+}
+
+impl Catalog {
+    /// Put each node in its folder, given (folder number, node) pairs and each node's folder number.
+    pub fn place(&mut self, folders: &[(u8, usize)], parents: &[u8]) {
+        for (at, &parent) in parents.iter().enumerate() {
+            let found = folders.iter().find(|f| f.0 == parent && f.1 != at);
+            self.nodes[at].parent = found.filter(|_| parent != 0).map(|f| f.1);
+        }
+        // Folders inside each other would hide what they hold; show such a ring at the top instead.
+        for at in 0..self.nodes.len() {
+            let (mut up, mut steps) = (self.nodes[at].parent, 0);
+            while let Some(p) = up {
+                up = self.nodes[p].parent;
+                steps += 1;
+                if steps > self.nodes.len() {
+                    self.nodes[at].parent = None;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Flips every bit on the way through.
+struct Inverted<'a>(&'a mut dyn Write);
+
+impl Write for Inverted<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let flipped: Vec<u8> = buf.iter().map(|b| !b).collect();
+        self.0.write_all(&flipped)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Run `parse` as a probe: true when it accepts the volume, with the reader left at `offset`.
@@ -163,7 +202,12 @@ impl<R: Read + Seek> CatalogFilesystem<R> {
             let copied = match run.at {
                 Some(at) => {
                     self.reader.seek(SeekFrom::Start(self.base + at))?;
-                    std::io::copy(&mut (&mut self.reader).take(n), out)?
+                    let mut data = (&mut self.reader).take(n);
+                    if self.catalog.invert {
+                        std::io::copy(&mut data, &mut Inverted(out))?
+                    } else {
+                        std::io::copy(&mut data, out)?
+                    }
                 }
                 None => std::io::copy(&mut std::io::repeat(0).take(n), out)?,
             };
