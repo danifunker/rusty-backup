@@ -4,6 +4,7 @@ mod rows;
 mod superfloppy;
 use part_tables::apm;
 use part_tables::apollo::ApolloDiskLabel;
+use part_tables::xbox::XboxDiskLayout;
 /// `partition_type_string` of a Domain/OS logical volume.
 pub const APOLLO_LV_TYPE: &str = "apollo-lv";
 use part_tables::atari;
@@ -54,7 +55,7 @@ pub use free::{
 };
 use rows::{
     apollo_partitions, bsd_partitions, hpux_lvm_partitions, lvm_rows, mbr_partitions,
-    solaris_slice_partitions, ts_map_partitions,
+    solaris_slice_partitions, ts_map_partitions, xbox_partitions,
 };
 pub use rows::{
     is_volume_view, partitions_with_volumes, volume_rows, APOLLO_RESERVED_ROW_INDEX,
@@ -119,6 +120,9 @@ pub enum PartitionTable {
     /// Apollo Domain/OS physical-volume label listing the disk's logical volumes; read-only,
     /// see `part_tables::apollo`.
     Apollo(ApolloDiskLabel),
+    /// Xbox / Xbox 360 drive or 360 memory unit: fixed offsets, no table on disk; read-only,
+    /// see `part_tables::xbox`.
+    Xbox(XboxDiskLayout),
     /// HP-UX LVM physical volume (HP-UX 10.x / 11.x), single-disk groups only;
     /// see `src/partition/lvm/hpux.rs`.
     HpuxLvm(HpuxLvm),
@@ -427,6 +431,9 @@ impl PartitionTable {
         if let Some(label) = ApolloDiskLabel::detect(reader) {
             return Ok(PartitionTable::Apollo(label));
         }
+        if let Some(layout) = XboxDiskLayout::detect(reader) {
+            return Ok(PartitionTable::Xbox(layout));
+        }
         reader
             .seek(SeekFrom::Start(0))
             .map_err(RustyBackupError::Io)?;
@@ -695,6 +702,7 @@ impl PartitionTable {
             PartitionTable::Next(_)
             | PartitionTable::Bsd(_)
             | PartitionTable::Apollo(_)
+            | PartitionTable::Xbox(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_) => Some(raw),
             // Solaris `format(1M)` numbers slices from 0 and `index` keeps the
@@ -720,6 +728,7 @@ impl PartitionTable {
                 | PartitionTable::Next(_)
                 | PartitionTable::Bsd(_)
                 | PartitionTable::Apollo(_)
+                | PartitionTable::Xbox(_)
                 | PartitionTable::HpuxLvm(_)
                 | PartitionTable::AixLvm(_)
                 | PartitionTable::SolarisX86 { .. }
@@ -911,6 +920,7 @@ impl PartitionTable {
                 .collect(),
             PartitionTable::Bsd(label) => bsd_partitions(label),
             PartitionTable::Apollo(label) => apollo_partitions(label),
+            PartitionTable::Xbox(layout) => xbox_partitions(layout),
             PartitionTable::HpuxLvm(lvm) => hpux_lvm_partitions(lvm),
             PartitionTable::AixLvm(lvm) => {
                 lvm_rows("AIX LVM", &lvm.volumes, lvm.pp_start, Vec::new())
@@ -1230,6 +1240,7 @@ impl PartitionTable {
             PartitionTable::Next(_) => "NeXT",
             PartitionTable::Bsd(_) => "BSD",
             PartitionTable::Apollo(_) => "Apollo",
+            PartitionTable::Xbox(_) => "Xbox",
             PartitionTable::HpuxLvm(_) => "HP-UX LVM",
             PartitionTable::AixLvm(_) => "AIX LVM",
             PartitionTable::SolarisX86 { .. } => "Solaris-x86",
@@ -1264,6 +1275,7 @@ impl PartitionTable {
             | PartitionTable::Next(_)
             | PartitionTable::Bsd(_)
             | PartitionTable::Apollo(_)
+            | PartitionTable::Xbox(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::SolarisX86 { .. }
@@ -1336,6 +1348,7 @@ mod type_name_parity {
             PartitionTable::AixLvm(_) => 15,
             PartitionTable::ApmTs(_) => 16,
             PartitionTable::Apollo(_) => 17,
+            PartitionTable::Xbox(_) => 18,
         }
     }
 

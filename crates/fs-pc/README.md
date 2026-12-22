@@ -5,6 +5,7 @@ PC filesystems, one Cargo feature each:
 | Feature | Filesystem | Support |
 |---|---|---|
 | `fat` | FAT12 / FAT16 / FAT32 with VFAT long names | read, edit, create, check, resize, compact |
+| `fatx` | Xbox FATX and Xbox 360 XTAF | read |
 | `exfat` | exFAT | read, edit, create, check, resize, defragmenting clone |
 | `ntfs` | NTFS | read, edit, create, check, resize, defragmenting clone |
 | `human68k` | Sharp X68000 Human68k | read, edit, check, resize, clone |

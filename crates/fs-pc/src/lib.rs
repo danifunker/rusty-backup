@@ -3,6 +3,7 @@
 //! | Feature | Modules | Filesystem |
 //! |---|---|---|
 //! | `fat` | [`fat`], [`fat_fsck`], [`fat_nobpb`] | FAT12 / FAT16 / FAT32 with VFAT long names: read, edit, create, check, resize, compact; BPB-less floppies open read + edit |
+//! | `fatx` | [`fatx`] | Xbox / Xbox 360 FATX: read |
 //! | `exfat` | [`exfat`], [`exfat_fsck`], [`exfat_clone`] | exFAT: read, edit, create, check, resize, defragmenting clone |
 //! | `ntfs` | [`ntfs`], [`ntfs_fsck`], [`ntfs_format`], [`ntfs_clone`] | NTFS: read, edit, create, check, resize, defragmenting clone |
 //! | `human68k` | [`human68k`], [`human68k_clone`] | Sharp X68000 Human68k: read, edit, check, resize, clone |
@@ -25,6 +26,8 @@ pub mod fat;
 pub mod fat_fsck;
 #[cfg(feature = "fat")]
 pub mod fat_nobpb;
+#[cfg(feature = "fatx")]
+pub mod fatx;
 #[cfg(feature = "human68k")]
 pub mod human68k;
 #[cfg(feature = "human68k")]

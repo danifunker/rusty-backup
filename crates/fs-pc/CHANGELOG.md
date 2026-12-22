@@ -12,6 +12,8 @@ All notable changes to this crate are documented here. This project follows
   memory; the disk's own boot sector is never rewritten. `FatFilesystem::inferred_geometry`
   names the format that matched. The geometry table and detection order follow TotalImage
   (MIT).
+- `fatx`: a read-only reader for Xbox FATX and Xbox 360 XTAF volumes. It handles FAT16 / FAT32 widths
+  from the partition size (`FatxFilesystem::open_sized`) and console-specific timestamps.
 
 ### Changed
 - On such disks, `last_data_byte` and `defragmented_minimum_size` report the whole volume:

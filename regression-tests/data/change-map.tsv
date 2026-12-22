@@ -197,6 +197,7 @@ crates/fs-mac/src/fork_export*	case:mac.,fork
 crates/fs-mac/src/mac_*	case:hfs,mac.
 crates/fs-mac/Cargo.toml	case:hfs,mfs,lisa,mac.
 crates/fs-mac/src/lib.rs	case:hfs,mfs,lisa,mac.
+crates/fs-pc/src/fatx*	case:fatx
 crates/fs-pc/src/fat*	case:fat emu:fat
 crates/fs-pc/src/exfat*	case:exfat
 crates/fs-pc/src/ntfs*	case:ntfs emu:ntfs

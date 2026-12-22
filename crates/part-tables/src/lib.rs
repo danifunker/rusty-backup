@@ -14,6 +14,7 @@
 //! | `x68k` | [`x68k`] | Sharp X68000 (Human68k) partition table |
 //! | `solaris-x86` | [`solaris_x86`] | Solaris x86 VTOC inside an MBR partition |
 //! | `lvm` | [`lvm`] | AIX and HP-UX LVM volume groups |
+//! | `xbox` | [`xbox`] | Xbox / Xbox 360 fixed drive layouts and 360 memory units |
 //!
 //! [`PartitionError`], [`PartitionSizeOverride`] and the [`lif`] probe are always built.
 //! Detection across schemes, resizing, restore patching and disk builders are the host
@@ -53,6 +54,8 @@ pub mod solaris_x86;
 pub mod sun;
 #[cfg(feature = "x68k")]
 pub mod x68k;
+#[cfg(feature = "xbox")]
+pub mod xbox;
 
 pub use size_override::PartitionSizeOverride;
 

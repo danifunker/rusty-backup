@@ -4893,7 +4893,7 @@ checksum = "d4dcf6494b3c3efb17296ea83ed6b0040d857785b2806e66d61ef3f73f5e03ef"
 
 [[package]]
 name = "part-tables"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "byteorder",
  "crc32fast",

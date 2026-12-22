@@ -72,6 +72,7 @@ pub fn detect_alignment(table: &PartitionTable) -> PartitionAlignment {
         | PartitionTable::Next(_)
         | PartitionTable::Bsd(_)
         | PartitionTable::Apollo(_)
+        | PartitionTable::Xbox(_)
         | PartitionTable::HpuxLvm(_)
         | PartitionTable::AixLvm(_)
         | PartitionTable::SolarisX86 { .. }

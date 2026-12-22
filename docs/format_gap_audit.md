@@ -77,6 +77,11 @@ Mac, Amiga and 8-bit, and the MiSTer cores. Effort breaks ties.
 - **EROFS** was shipped on 2026-12-21 (`fs-squashfs` 0.3.1), uncompressed data only. It is in
   neither tool's list. LZ4 / LZMA cluster decompression is a follow-up.
 
+- **Xbox FATX + the fixed Xbox layouts** (P3) were shipped on 2026-12-21 (`fs-pc` 0.2.9, `part-tables`
+  0.3.1). They cover the original Xbox drive (X/Y/Z/C/E/F), the 360 retail drive and the 360 memory
+  unit, and are read-only. The tests are synthetic, since no FATX tool runs on the host. A real
+  console dump is still wanted.
+
 ## Already covered (no action)
 
 **Filesystems.** FAT / exFAT / NTFS, HPFS, ext2/3/4, ReiserFS 3, JFS,

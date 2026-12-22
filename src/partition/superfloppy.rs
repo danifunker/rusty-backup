@@ -180,6 +180,10 @@ pub(super) fn detect_superfloppy(
     if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
         return Some("cramfs".to_string());
     }
+    // Xbox / Xbox 360 FATX partition dump: "FATX" or "XTAF" at byte 0.
+    if fs_pc::fatx::looks_like_fatx(reader, 0) {
+        return Some("fatx".to_string());
+    }
     // EROFS (Android system images, container layers): magic 0xE0F5E1E2 at byte 1024.
     if fs_squashfs::erofs::looks_like_erofs(reader, 0) {
         return Some("erofs".to_string());

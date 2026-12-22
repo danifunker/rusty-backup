@@ -156,6 +156,33 @@ pub const APOLLO_RESERVED_ROW_INDEX: usize = 10;
 
 /// One row per Domain/OS logical volume (the type string routes it to the Domain/OS reader),
 /// then the badspot / diagnostic area so a whole-disk copy keeps it.
+/// One row per fixed Xbox partition; each opens by FATX auto-detection at its start.
+pub(super) fn xbox_partitions(layout: &XboxDiskLayout) -> Vec<PartitionInfo> {
+    layout
+        .partitions
+        .iter()
+        .map(|p| PartitionInfo {
+            index: p.index as usize,
+            type_name: if p.formatted {
+                format!("{} {}", layout.kind_name(), p.name)
+            } else {
+                format!("{} {} (unformatted)", layout.kind_name(), p.name)
+            },
+            partition_type_byte: 0,
+            start_lba: p.start / 512,
+            start_byte: Some(p.start),
+            size_bytes: p.size,
+            bootable: false,
+            is_logical: false,
+            is_extended_container: false,
+            partition_type_string: None,
+            hfs_block_size: None,
+            rdb_part_block: None,
+            drv_name: None,
+        })
+        .collect()
+}
+
 pub(super) fn apollo_partitions(label: &ApolloDiskLabel) -> Vec<PartitionInfo> {
     label
         .volumes

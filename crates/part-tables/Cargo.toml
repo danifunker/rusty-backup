@@ -1,18 +1,18 @@
 [package]
 name = "part-tables"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Parse and write disk partition tables and labels: MBR, GPT, Apple APM (and the old TS map), BSD, Sun, SGI, NeXT, Amiga RDB, Atari AHDI, X68000, Solaris x86, AIX / HP-UX LVM"
+description = "Parse and write disk partition tables and labels: MBR, GPT, Apple APM (and the old TS map), BSD, Sun, SGI, NeXT, Amiga RDB, Atari AHDI, X68000, Solaris x86, AIX / HP-UX LVM, Xbox"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["partition", "mbr", "gpt", "disk-image", "retro"]
 categories = ["filesystem", "parser-implementations"]
 
 [features]
-default = ["apm", "apollo", "atari", "bsd", "gpt", "lvm", "mbr", "next", "rdb", "sgi", "solaris-x86", "sun", "x68k"]
+default = ["apm", "apollo", "atari", "bsd", "gpt", "lvm", "mbr", "next", "rdb", "sgi", "solaris-x86", "sun", "x68k", "xbox"]
 # One feature per scheme; the error type, size overrides and the LIF probe are always built.
 apm = []
 apollo = []
@@ -27,6 +27,7 @@ sgi = []
 solaris-x86 = ["mbr", "sun"]
 sun = []
 x68k = ["mbr"]
+xbox = []
 # Only for a Rust 1.73 toolchain; see disk-core.
 rust173-polyfill = ["disk-core/rust173-polyfill"]
 

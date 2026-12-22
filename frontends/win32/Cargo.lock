@@ -2772,7 +2772,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "byteorder",
  "crc32fast",
