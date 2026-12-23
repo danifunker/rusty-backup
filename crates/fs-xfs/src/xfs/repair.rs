@@ -28,7 +28,7 @@ use super::sb::XfsSuperblock;
 use super::{read_at_aligned, XfsFilesystem};
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{
-    CreateDirectoryOptions, CreateFileOptions, EditableFilesystem, FilesystemError,
+    CreateDirectoryOptions, CreateFileOptions, EditStatus, EditableFilesystem, FilesystemError,
 };
 use disk_core::fsck::RepairReport;
 
@@ -444,6 +444,19 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for XfsFilesystem<R> {
         self.ensure_editable()?;
         // Same-parent, in-place rename (short-form / single-block parents).
         self.do_rename(parent.location, &entry.name, new_name, entry.location)
+    }
+
+    fn edit_status(&mut self) -> EditStatus {
+        // Asked first: `repair` replays the log even where edits stay refused.
+        if let Ok(super::log::LogState::Dirty { .. }) = self.log_state() {
+            return EditStatus::NeedsRepair(
+                "this XFS volume wasn't unmounted cleanly, so its log must be replayed first (run Repair)".into(),
+            );
+        }
+        match self.superblock().edit_blocker() {
+            Some(why) => EditStatus::Refused(why),
+            None => EditStatus::Ready,
+        }
     }
 
     fn repair(&mut self) -> Result<RepairReport, FilesystemError> {

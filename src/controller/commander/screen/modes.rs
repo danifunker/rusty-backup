@@ -21,6 +21,7 @@ use super::{CommanderController, Side};
 use crate::controller::browser::purpose as pane_purpose;
 use crate::controller::browser::BrowserPaneAction;
 use crate::controller::Effect;
+use crate::fs::EditStatus;
 use crate::model::archive_edit::{self, ArchiveEditContext};
 use crate::model::browse_session::BrowseSession;
 use crate::model::extract::ExtractOptions;
@@ -144,7 +145,7 @@ enum ModeJob {
     Extract(Job<Result<PathBuf, String>>),
     Compress(Job<Result<(), String>>),
     Measure(Job<Result<SizePlan, String>>),
-    Probe(Job<Result<(), String>>),
+    Probe(Job<Result<Option<String>, String>>),
 }
 
 #[derive(Default)]
@@ -595,10 +596,13 @@ impl CommanderController {
     fn probe_editable(&mut self) {
         let session = self.modes.session.clone();
         let job = self.spawn_mode("Opening for editing", move |_| {
-            session
-                .open_editable()
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            let (mut fs, _) = session.open_editable().map_err(|e| e.to_string())?;
+            match fs.edit_status() {
+                EditStatus::Ready => Ok(None),
+                // Repair needs Edit Mode, so this one goes in, with a warning.
+                EditStatus::NeedsRepair(why) => Ok(Some(why)),
+                EditStatus::Refused(why) => Err(why),
+            }
         });
         self.modes.job = job.map(ModeJob::Probe);
     }
@@ -930,7 +934,10 @@ impl CommanderController {
             Some(ModeJob::Probe(job)) => {
                 let snap = job.snapshot();
                 match job.take_result() {
-                    Some(Ok(())) => self.enter_edit_state(),
+                    Some(Ok(warning)) => {
+                        self.enter_edit_state();
+                        self.modes.notice = warning.map(|w| format!("Warning: {w}"));
+                    }
                     Some(Err(e)) => self.modes.error = Some(format!("Cannot enter edit mode: {e}")),
                     None => {
                         let why = failed(snap);

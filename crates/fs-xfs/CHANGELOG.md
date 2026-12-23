@@ -5,6 +5,10 @@ All notable changes to this crate are documented here. This project follows
 
 ## 0.2.5
 
+### Added
+- `edit_status` says when a volume uses a feature the editor refuses, or has a dirty log that
+  `repair` must replay first.
+
 ### Fixed
 - Listing a directory large enough to have hash-index blocks walked the 32 GiB gap in front of
   them, about 27 ms each time. Deleting files one by one lists the directory each time, so 1000

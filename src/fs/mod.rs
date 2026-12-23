@@ -95,7 +95,8 @@ pub use fat::{
 };
 use filesystem::FilesystemError;
 pub use filesystem::{
-    CreateDirectoryOptions, CreateFileOptions, EditableFilesystem, Filesystem, ResourceForkSource,
+    CreateDirectoryOptions, CreateFileOptions, EditStatus, EditableFilesystem, Filesystem,
+    ResourceForkSource,
 };
 pub use fsck::{FsckIssue, FsckResult, FsckStats, OrphanedEntry, RepairReport};
 pub use hfs::{

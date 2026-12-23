@@ -55,6 +55,8 @@ pub mod ext_csum;
 pub mod ext_format;
 #[cfg(feature = "ext")]
 pub mod ext_fsck;
+#[cfg(feature = "ext")]
+mod ext_journal;
 #[cfg(feature = "f2fs")]
 pub mod f2fs;
 #[cfg(feature = "gfs2")]

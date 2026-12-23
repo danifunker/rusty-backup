@@ -526,7 +526,8 @@ Edit and Repair on a device now go through `os::device_rw::DeviceRw` (the first 
 reused, volumes are unmounted, writes are whole sectors, the system disk is refused). Tested only
 against a simulated sector-only disk. Still to try on real hardware: Inspect a USB stick on macOS,
 Edit Mode, add and delete a file, Apply, and read it back on another computer; the same on Windows
-and Linux.
+and Linux. On an ext volume pulled from a running Linux machine, Repair must recover the journal
+first (tested against six images Linux left unclean, not yet on a real disk).
 
 ### 7.NH — Need help (user research blocking, surfaced 2026-06-05 MiSTer session)
 
