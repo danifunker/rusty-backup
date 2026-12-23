@@ -101,6 +101,8 @@ enum Fix {
     /// Emitted for any group we rewrite, plus any group whose stored checksums are
     /// stale.
     GroupChecksum { group: usize },
+    /// Give a deleted inode the deletion time it lacks.
+    DeletedTime { inum: u32 },
     /// (metadata_csum) Recompute the superblock `s_checksum`.
     SuperChecksum,
 }
@@ -232,8 +234,8 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
         withheld: false,
     };
     let g = geom;
-    check_descriptors(fs, &g, &groups, &mut a)?;
-    if a.withheld {
+    if let Some(why) = descriptor_damage(fs)? {
+        a.withhold("GroupDescriptorBad", why);
         return Ok(a.finish());
     }
 
@@ -264,8 +266,17 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
             }
         };
         let reserved = inum < g.first_ino;
-        // Linux keeps a deleted inode's mode (and on ext2 its block map); no links plus a dtime marks it free.
-        let deleted = ino.links_count == 0 && ino.dtime != 0;
+        // Linux keeps a deleted inode's mode (and on ext2 its block map); no links marks it free.
+        let deleted = ino.links_count == 0;
+        if deleted && !reserved && ino.mode != 0 && ino.dtime == 0 {
+            // A deletion that was cut off: nothing names it, and its space was never given back.
+            a.err(
+                "UnfinishedDelete",
+                format!("inode {inum} was deleted but not freed"),
+                true,
+            );
+            a.fixes.push(Fix::DeletedTime { inum });
+        }
         let in_use = reserved || (ino.mode != 0 && !deleted);
         if !in_use {
             continue;
@@ -465,14 +476,12 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
     Ok(a.finish())
 }
 
-/// Whether the group descriptors can be believed: every pointer inside the volume and none shared,
-/// and where a checksum is wrong, the parts a stale checksum would not explain.
-fn check_descriptors<R: Read + Seek + Send>(
+/// Why the group descriptors can't be believed, if they can't: a pointer outside the volume or
+/// shared, one that differs from the backup copy, or a bad checksum that staleness doesn't explain.
+pub(crate) fn descriptor_damage<R: Read + Seek + Send>(
     fs: &mut ExtFilesystem<R>,
-    g: &ExtGeom,
-    groups: &[ExtGroup],
-    a: &mut Analysis,
-) -> Result<(), FilesystemError> {
+) -> Result<Option<String>, FilesystemError> {
+    let (g, groups) = fs.fsck_geometry()?;
     let table_len = (g.inodes_per_group as u64 * g.inode_size as u64).div_ceil(g.block_size);
     let gdt = g.first_data_block as u64 + 1;
     let gdt_len = (g.group_count as u64 * g.desc_size as u64).div_ceil(g.block_size);
@@ -489,49 +498,51 @@ fn check_descriptors<R: Read + Seek + Send>(
             .chain(grp.inode_table.saturating_add(1)..table_end.min(g.total_blocks + 1));
         for b in blocks {
             if b >= g.total_blocks || seen.get(b) {
-                a.withhold(
-                    "GroupDescriptorBad",
-                    format!("group {gi}: its descriptor names block {b}, which can't be right"),
-                );
-                return Ok(());
+                return Ok(Some(format!(
+                    "group {gi}: its descriptor names block {b}, which can't be right"
+                )));
             }
             seen.set(b);
         }
     }
-    if !g.checksummed {
-        return Ok(());
-    }
-    // Group 1 always holds a copy, whose pointers never change after formatting.
-    let copy = g.first_data_block as u64 + g.blocks_per_group as u64 + 1;
+
+    // Group 1 holds a copy (`sparse_super2`, which may not, is refused before this). Its pointers
+    // never change after formatting, so it settles which descriptors are damaged.
+    let one = g.first_data_block as u64 + g.blocks_per_group as u64;
+    let copy = g.partition_offset + one * g.block_size;
+    let has_copy = g.group_count > 1 && fs.read_raw(copy + 0x38, 2)? == [0x53, 0xEF];
     for gi in 0..groups.len() {
         let at = gi as u64 * g.desc_size as u64;
-        let desc = fs.read_raw(
-            g.partition_offset + gdt * g.block_size + at,
-            g.desc_size as usize,
-        )?;
-        let mut expected = desc.clone();
+        let len = g.desc_size as usize;
+        let desc = fs.read_raw(g.partition_offset + gdt * g.block_size + at, len)?;
+        let mut sealed = desc.clone();
         match &g.gdt_csum {
-            Some(uuid) => crate::ext_csum::stamp_group_desc_crc16(uuid, gi as u32, &mut expected),
-            None => crate::ext_csum::stamp_group_desc(g.csum_seed, gi as u32, &mut expected),
+            Some(uuid) => crate::ext_csum::stamp_group_desc_crc16(uuid, gi as u32, &mut sealed),
+            None if g.metadata_csum => {
+                crate::ext_csum::stamp_group_desc(g.csum_seed, gi as u32, &mut sealed)
+            }
+            None => {}
         }
-        if expected == desc {
+        if g.checksummed && sealed == desc {
             continue;
         }
-        let mut believable = !fs.unused_inodes_hold_files(gi)?;
-        if g.group_count > 1 {
-            let old = fs.read_raw(g.partition_offset + copy * g.block_size + at, desc.len())?;
-            let wide = desc.len() >= 64;
-            believable &= old[..12] == desc[..12] && (!wide || old[0x20..0x2C] == desc[0x20..0x2C]);
+        let mut believable = !g.checksummed || !fs.unused_inodes_hold_files(gi)?;
+        if has_copy {
+            let old = fs.read_raw(copy + g.block_size + at, len)?;
+            believable &=
+                old[..12] == desc[..12] && (len < 64 || old[0x20..0x2C] == desc[0x20..0x2C]);
+        } else if gi == 0 {
+            // Nothing to compare with, but the root folder must be where it says.
+            let root = fs.fsck_read_inode(2)?;
+            believable &= root.mode & 0xF000 == 0x4000 && root.links_count >= 2;
         }
         if !believable {
-            a.withhold(
-                "GroupDescriptorBad",
-                format!("group {gi}: its descriptor is damaged; run e2fsck on the volume instead"),
-            );
-            return Ok(());
+            return Ok(Some(format!(
+                "group {gi}: its descriptor is damaged; run e2fsck on the volume instead"
+            )));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// For a checksummed volume: queue a checksum reseal for every group/super we
@@ -592,7 +603,10 @@ fn csum_audit<R: Read + Seek + Send>(
         )?;
         let bbm = fs.read_raw(
             g.partition_offset + grp.block_bitmap * g.block_size,
-            g.block_size as usize,
+            // One bit per block of the group, which need not fill the bitmap's block.
+            (g.blocks_per_group as usize)
+                .div_ceil(8)
+                .min(g.block_size as usize),
         )?;
         let ibm = fs.read_raw(
             g.partition_offset + grp.inode_bitmap * g.block_size,
@@ -636,6 +650,12 @@ fn stats(a: &Analysis) -> FsckStats {
 pub fn fsck_ext<R: Read + Seek + Send>(
     fs: &mut ExtFilesystem<R>,
 ) -> Result<FsckResult, FilesystemError> {
+    if let Some(why) = fs.edit_blocker() {
+        // Its layout isn't the one this check knows, so what it found would not be errors.
+        let mut b = disk_core::fsck::FsckBuilder::new(|_| false);
+        b.warn("NotChecked", format!("{why}, so it was not checked"));
+        return Ok(b.finish());
+    }
     if fs.needs_recovery() {
         // Until the journal is replayed, the structures on disk are out of date, not wrong.
         let mut b = disk_core::fsck::FsckBuilder::new(|_| true);
@@ -726,6 +746,9 @@ pub fn repair_ext<R: Read + Write + Seek + Send>(
             // already-corrected bitmaps / counts.
             Fix::GroupChecksum { group } => reseal_group_csum(fs, &g, gdt_start, *group)
                 .map(|_| format!("resealed group {group} checksums")),
+            Fix::DeletedTime { inum } => fs
+                .set_inode_dtime(*inum, disk_core::times::now_u32())
+                .map(|_| format!("finished deleting inode {inum}")),
             Fix::SuperChecksum => reseal_super_csum(fs, g.partition_offset)
                 .map(|_| "resealed superblock checksum".into()),
         };

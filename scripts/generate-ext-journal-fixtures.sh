@@ -51,5 +51,6 @@ one ext3_1k commit=300 -t ext3 -b 1024
 one ext4_4k commit=300 -t ext4 -b 4096
 one ext4_nocsum commit=300 -t ext4 -b 1024 -O ^metadata_csum,^64bit,^orphan_file,^metadata_csum_seed,uninit_bg
 one ext4_datajournal commit=300,data=journal -t ext4 -b 1024 -O ^orphan_file,^metadata_csum_seed
+one ext4_orphanfile commit=300 -t ext4 -b 1024 -O orphan_file
 
 for f in *.dirty; do zstd -q -f -19 "$f" -o "$OUT/${f%.dirty}.img.zst"; done

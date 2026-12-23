@@ -373,6 +373,11 @@ pub fn in_place_resize_support<R: Read + Seek>(
     if detected == "fat" && fat::lacks_bpb(reader, partition_offset) {
         return InPlaceResize::Unsupported("FAT without a BPB (DOS 1.x)");
     }
+    if detected == "ext" {
+        if let Some(why) = ext::resize_blocker(reader, partition_offset) {
+            return InPlaceResize::Unsupported(why);
+        }
+    }
     if IN_PLACE_RESIZABLE.contains(&detected) {
         // The pretty name if we have one, else the detector's own token.
         return InPlaceResize::Supported(fs_display_name(detected));

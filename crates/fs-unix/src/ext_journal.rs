@@ -42,7 +42,7 @@ const TAG_SAME_UUID: u32 = 2;
 const TAG_LAST: u32 = 8;
 
 const COMPAT_HAS_JOURNAL: u32 = 0x0004;
-const COMPAT_ORPHAN_FILE: u32 = 0x1000;
+pub(crate) const COMPAT_ORPHAN_FILE: u32 = 0x1000;
 const INCOMPAT_RECOVER: u32 = 0x0004;
 const RO_COMPAT_METADATA_CSUM: u32 = 0x0400;
 const RO_COMPAT_ORPHAN_PRESENT: u32 = 0x1_0000;
@@ -580,6 +580,12 @@ fn finish_orphans<R: Read + Write + Seek + Send>(
     if !recovery_pending(&sb) {
         return Ok(());
     }
+    // Freeing a file writes where its group's descriptor points.
+    if let Some(why) = crate::ext_fsck::descriptor_damage(fs)? {
+        report.unrepairable_count += 1;
+        report.fixes_failed.push(why);
+        return Ok(());
+    }
     let mut file = OrphanFile::open(fs, &sb)?;
     let checked = le32(&sb, 0x64) & RO_COMPAT_METADATA_CSUM != 0;
     let first = le32(&sb, 0x54).max(11);
@@ -630,9 +636,10 @@ fn finish_orphans<R: Read + Write + Seek + Send>(
         }
         fs.flush_writer()?;
         let deleted = fs.fsck_read_inode(i)?.links_count == 0;
-        if next.is_some() {
-            let now = disk_core::times::now() as u32;
-            fs.set_inode_dtime(i, if deleted { now } else { 0 })?;
+        if deleted {
+            fs.set_inode_dtime(i, disk_core::times::now_u32())?;
+        } else if next.is_some() {
+            fs.set_inode_dtime(i, 0)?;
         }
         if deleted && fs.inode_in_use(i)? {
             fs.free_unlinked_inode(i)?;
@@ -663,7 +670,13 @@ mod tests {
     use std::io::Cursor;
 
     /// Volumes copied while Linux had them mounted; `scripts/generate-ext-journal-fixtures.sh`.
-    const FIXTURES: [&str; 4] = ["ext3_1k", "ext4_4k", "ext4_nocsum", "ext4_datajournal"];
+    const FIXTURES: [&str; 5] = [
+        "ext3_1k",
+        "ext4_4k",
+        "ext4_nocsum",
+        "ext4_datajournal",
+        "ext4_orphanfile",
+    ];
 
     fn load(name: &str) -> Vec<u8> {
         let path = format!(
@@ -841,8 +854,15 @@ mod tests {
     #[test]
     fn a_damaged_descriptor_stops_the_repair() {
         // Outside the volume, and inside it but not where the backup copy says.
-        for to in [0x00FF_FFFF, 9000] {
-            let img = with_bad_table_pointer("ext4_nocsum", to);
+        for (name, to) in [
+            ("ext4_nocsum", 0x00FF_FFFF),
+            ("ext4_nocsum", 9000),
+            // No checksums, so only the backup copy can tell.
+            ("ext3_1k", 9000),
+            // One group, so no backup copy either.
+            ("ext4_4k", 3000),
+        ] {
+            let img = with_bad_table_pointer(name, to);
             let mut fs = open(img.clone());
             let check = fs.fsck().unwrap().unwrap();
             assert_eq!(check.errors[0].code, "GroupDescriptorBad", "{to}");
@@ -961,7 +981,7 @@ mod tests {
             }
         }
         assert_eq!(
-            moved, 3,
+            moved, 4,
             "each packed 1 KiB-block image moves the attribute block"
         );
     }
@@ -983,12 +1003,13 @@ mod tests {
     /// Stopped after any number of writes, a second repair still ends with a sound volume.
     #[test]
     fn a_repair_cut_off_anywhere_can_be_run_again() {
-        for name in ["ext4_4k", "ext4_nocsum"] {
+        for name in ["ext4_4k", "ext4_nocsum", "ext4_orphanfile"] {
             let img = load(name);
-            let total = {
+            let (total, free) = {
                 let mut fs = ExtFilesystem::open(Cut::new(img.clone(), usize::MAX), 0).unwrap();
                 fs.repair().unwrap();
-                fs.into_reader().writes
+                let free = fs.free_space().unwrap();
+                (fs.into_reader().writes, free)
             };
             // Every step of the end, where the lists change, and samples of the replay.
             for stop in (0..total).filter(|s| s % 23 == 0 || total - s < 40) {
@@ -1004,6 +1025,8 @@ mod tests {
                     "{name}: {stop}: {:?}",
                     check.errors
                 );
+                // Not a block more or less than an uninterrupted repair gives back.
+                assert_eq!(fs.free_space().unwrap(), free, "{name}: {stop} of {total}");
                 assert!(find(&mut fs, "keep/open.bin").is_none());
                 assert_eq!(text(&mut fs, "keep/last.txt"), b"last\n");
             }
@@ -1048,6 +1071,20 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// `sparse_super2` puts the superblock copies elsewhere, so nothing here knows its layout.
+    #[test]
+    fn a_layout_this_does_not_know_is_neither_judged_nor_changed() {
+        let mut img = crate::ext_format::create_blank_ext4(16 << 20, "odd").unwrap();
+        img[1024 + 0x5D] |= 0x02;
+        let mut fs = open(img.clone());
+        assert!(matches!(fs.edit_status(), EditStatus::Refused(_)));
+        let check = fs.fsck().unwrap().unwrap();
+        assert!(check.errors.is_empty() && check.warnings[0].code == "NotChecked");
+        assert!(fs.repair().is_err());
+        let blocked = crate::ext::resize_blocker(&mut Cursor::new(img), 0);
+        assert!(blocked.is_some());
     }
 
     /// Five files share one attribute block: deleting them must free it once, with the last.

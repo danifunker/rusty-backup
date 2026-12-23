@@ -400,7 +400,7 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
         }
 
         Ok(Self {
-            edit_blocker: ext_edit_blocker(feature_incompat, feature_ro_compat),
+            edit_blocker: ext_edit_blocker(feature_compat, feature_incompat, feature_ro_compat),
             gdt_csum: crate::ext_csum::gdt_csum_uuid(&sb),
             recovery_pending: crate::ext_journal::recovery_pending(&sb),
             blocks_per_group: blocks_per_group as u64,
@@ -1025,8 +1025,21 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
         }
     }
 
+    pub(crate) fn edit_blocker(&self) -> Option<&str> {
+        self.edit_blocker.as_deref()
+    }
+
     pub(crate) fn needs_recovery(&self) -> bool {
         self.recovery_pending
+    }
+
+    /// Blocks of ext4's orphan file, whether or not it lists anything.
+    fn orphan_file_blocks(&mut self) -> Result<Vec<u64>, FilesystemError> {
+        let sb = self.read_raw(self.partition_offset + SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE)?;
+        if le32(&sb, 0x5C) & crate::ext_journal::COMPAT_ORPHAN_FILE == 0 {
+            return Ok(Vec::new());
+        }
+        self.inode_block_map(le32(&sb, 0x280))
     }
 
     /// The multi-mount protection block, which no inode owns.
@@ -1583,6 +1596,13 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
 
     /// Write `bytes` at an absolute offset (superblock / GDT free-count patches).
     pub(crate) fn write_raw(&mut self, offset: u64, bytes: &[u8]) -> Result<(), FilesystemError> {
+        // Past the end lies another partition.
+        let end = self.partition_offset + self.total_blocks * self.block_size;
+        if offset < self.partition_offset || offset + bytes.len() as u64 > end {
+            return Err(FilesystemError::InvalidData(
+                "ext: refusing to write outside the volume; check it first".into(),
+            ));
+        }
         self.reader.seek(SeekFrom::Start(offset))?;
         self.reader.write_all(bytes)?;
         Ok(())
@@ -1644,7 +1664,6 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
         let offset = self.partition_offset
             + inode_table * self.block_size
             + index as u64 * self.inode_size as u64;
-        self.reader.seek(SeekFrom::Start(offset))?;
         if self.metadata_csum
             && inode_bytes.len() >= 2
             && (inode_bytes[0] != 0 || inode_bytes[1] != 0)
@@ -1656,9 +1675,9 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
                 buf[0x80..0x82].copy_from_slice(&32u16.to_le_bytes());
             }
             crate::ext_csum::stamp_inode(self.csum_seed, &mut buf, inode_num);
-            self.reader.write_all(&buf)?;
+            self.write_raw(offset, &buf)?;
         } else {
-            self.reader.write_all(inode_bytes)?;
+            self.write_raw(offset, inode_bytes)?;
         }
         Ok(())
     }
@@ -1680,8 +1699,7 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
         self.reader.read_exact(&mut buf)?;
         if buf[0] != 0 || buf[1] != 0 {
             crate::ext_csum::stamp_inode(self.csum_seed, &mut buf, inum);
-            self.reader.seek(SeekFrom::Start(offset))?;
-            self.reader.write_all(&buf)?;
+            self.write_raw(offset, &buf)?;
         }
         Ok(())
     }
@@ -2997,7 +3015,9 @@ const NEEDS_RECOVERY: &str =
 /// Features whose layouts the editor does not maintain (UNX-004): META_BG moves group
 /// descriptors, INLINE_DATA keeps file data in the inode,
 /// BIGALLOC counts clusters, and any incompat bit we do not know about.
-fn ext_edit_blocker(incompat: u32, ro_compat: u32) -> Option<String> {
+fn ext_edit_blocker(compat: u32, incompat: u32, ro_compat: u32) -> Option<String> {
+    // Superblock backups in two groups of its own choosing.
+    const SPARSE_SUPER2: u32 = 0x0200;
     const META_BG: u32 = 0x0010;
     const INLINE_DATA: u32 = 0x8000;
     const BIGALLOC: u32 = 0x0200;
@@ -3006,6 +3026,8 @@ fn ext_edit_blocker(incompat: u32, ro_compat: u32) -> Option<String> {
         0x0002 | 0x0004 | 0x0010 | 0x0040 | 0x0080 | 0x0100 | 0x0200 | 0x2000 | 0x4000 | 0x8000;
     let why = if incompat & META_BG != 0 {
         "it uses meta_bg"
+    } else if compat & SPARSE_SUPER2 != 0 {
+        "it uses sparse_super2"
     } else if incompat & INLINE_DATA != 0 {
         "it uses inline_data"
     } else if ro_compat & BIGALLOC != 0 {
@@ -5141,6 +5163,25 @@ fn le32(data: &[u8], offset: usize) -> u32 {
 // Resize
 // ---------------------------------------------------------------------------
 
+/// Why the ext volume at `partition_offset` can't be resized, if it can't.
+pub fn resize_blocker<R: Read + Seek>(
+    reader: &mut R,
+    partition_offset: u64,
+) -> Option<&'static str> {
+    let mut sb = [0u8; SUPERBLOCK_SIZE];
+    reader
+        .seek(SeekFrom::Start(partition_offset + SUPERBLOCK_OFFSET))
+        .ok()?;
+    reader.read_exact(&mut sb).ok()?;
+    if ext_edit_blocker(le32(&sb, 0x5C), le32(&sb, 0x60), le32(&sb, 0x64)).is_some() {
+        Some("ext with a feature this can't resize")
+    } else if crate::ext_journal::recovery_pending(&sb) {
+        Some("ext that was not unmounted cleanly (run Repair first)")
+    } else {
+        None
+    }
+}
+
 /// Resize an ext2/3/4 filesystem in place (grow or shrink).
 ///
 /// Updates the superblock to reflect the new partition size. For growing,
@@ -5185,7 +5226,7 @@ pub fn resize_ext_in_place(
         return Ok(());
     }
 
-    let blocker = ext_edit_blocker(feature_incompat, le32(&sb, 0x64));
+    let blocker = ext_edit_blocker(le32(&sb, 0x5C), feature_incompat, le32(&sb, 0x64));
     let pending = crate::ext_journal::recovery_pending(&sb);
     if let Some(why) = blocker.or_else(|| pending.then(|| NEEDS_RECOVERY.to_string())) {
         if new_blocks < old_blocks {
@@ -5908,8 +5949,11 @@ impl<R: Read + Seek + Send> CompactExtReader<R> {
         }
         // The superblock names the MMP block by number, so it has to stay where it is.
         let pinned = fs.mmp_block()?.is_some();
+        let orphans = fs.orphan_file_blocks()?;
         // Try to build a packed image
         let plan = build_relocation_map(&mut reader, partition_offset)?;
+        // The orphan file's checksums cover its block numbers, so it stays put too.
+        let pinned = pinned || orphans.iter().any(|b| plan.relocations.contains_key(b));
 
         if !pinned
             && plan.new_total_blocks < Self::parse_total_blocks(&mut reader, partition_offset)?
