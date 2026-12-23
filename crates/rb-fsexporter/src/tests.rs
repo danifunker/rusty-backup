@@ -153,6 +153,10 @@ impl Host for Log {
     fn failed(&mut self, entry: &FileEntry, err: &anyhow::Error) {
         self.lines.push(format!("failed {} {err}", entry.path));
     }
+    fn special(&mut self, entry: &FileEntry) {
+        let why = entry.special_type.as_deref().unwrap_or_default();
+        self.lines.push(format!("special {} {why}", entry.path));
+    }
     fn exists(&mut self, path: &Path) {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         self.lines.push(format!("exists {name}"));
@@ -160,6 +164,22 @@ impl Host for Log {
     fn collision(&mut self, name: &str, outcome: Collision<'_>) {
         self.lines.push(format!("collision {name} {outcome:?}"));
     }
+}
+
+#[test]
+fn a_special_entry_is_reported_and_takes_no_name() {
+    let mut fs = Mem::new(None);
+    let bad = FileEntry::new_special("X".into(), "/X".into(), 9, "unreadable inode".into());
+    fs.add(bad, b"", b"");
+    fs.file("/x", b"kept");
+    let dest = tempfile::tempdir().unwrap();
+    let mut opts = Options::new(ResourceForkMode::DataForkOnly);
+    opts.case_collision = Some(CaseCollision::Fail);
+    let root = fs.entry("/");
+    let mut log = Log::default();
+    let s = extract_contents(&mut fs, &root, dest.path(), &opts, &mut log).unwrap();
+    assert_eq!(s.files, 1);
+    assert_eq!(log.lines, ["special /X unreadable inode", "wrote /x 4"]);
 }
 
 #[test]

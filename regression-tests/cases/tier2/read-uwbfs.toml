@@ -1,0 +1,24 @@
+# Tier 2 - UnixWare / SCO boot filesystem, formatted by util-linux and filled by the Linux driver.
+
+[meta]
+tier = 2
+group = "fs.uwbfs"
+description = "Open, list and extract a UnixWare BFS volume."
+
+[[case]]
+id = "read.uwbfs"
+description = "The root lists and a file extracts exactly"
+fixture = "fs.uwbfs"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["uwbfs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["unix", "boot", "two.blocks"]
+stdout_not_contains = ["gone"]
+[[case.step]]
+args = ["get", "{fixture}", "/unix", "{scratch}/unix"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/unix", sha256 = "94d559e300ef878c590f64d5e105442e694329fa74a7d07c8ba9af15a47afd6c" }]

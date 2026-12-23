@@ -70,6 +70,26 @@ fn split_digits(s: &str) -> (&str, &str) {
     s.split_at(end)
 }
 
+/// The whole disks under a volume, from `diskutil info -plist`: the one it is on and, for APFS,
+/// the ones its container is stored on.
+pub fn disks_in_diskutil_info(plist: &str) -> Vec<String> {
+    let mut disks = Vec::new();
+    for key in ["ParentWholeDisk", "APFSPhysicalStore", "DeviceIdentifier"] {
+        for after in plist.split(&format!("<key>{key}</key>")).skip(1) {
+            let value = after.trim_start().strip_prefix("<string>");
+            let name = value.and_then(|v| v.split('<').next()).unwrap_or("");
+            let digits = name.strip_prefix("disk").map(|d| split_digits(d).0);
+            if let Some(n) = digits.filter(|n| !n.is_empty()) {
+                let disk = format!("disk{n}");
+                if !disks.contains(&disk) {
+                    disks.push(disk);
+                }
+            }
+        }
+    }
+    disks
+}
+
 /// What asking the device itself yields, for the fields no mount table knows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DiskProbe {
@@ -189,6 +209,16 @@ fn mount_belongs_to(m: &MountEntry, disk_no: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_startup_volume_names_its_physical_disk() {
+        let plist = "<dict><key>APFSPhysicalStores</key><array><dict>\n\
+            <key>APFSPhysicalStore</key>\n<string>disk4s2</string></dict></array>\n\
+            <key>DeviceIdentifier</key><string>disk5s1s1</string>\n\
+            <key>ParentWholeDisk</key>\n\t<string>disk5</string></dict>";
+        assert_eq!(disks_in_diskutil_info(plist), ["disk5", "disk4"]);
+        assert!(disks_in_diskutil_info("").is_empty());
+    }
 
     fn mount(from: &str, on: &str) -> MountEntry {
         MountEntry {

@@ -1,11 +1,11 @@
 [package]
 name = "fs-squashfs"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Read, build, edit and verify SquashFS images (gzip, xz, lzma, lz4, zstd)"
+description = "Read, build, edit and verify SquashFS images (gzip, xz, lzma, lz4, zstd); read cramfs, JFFS2, UBIFS, EROFS and ZFS"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["filesystem", "squashfs", "linux", "disk-image"]

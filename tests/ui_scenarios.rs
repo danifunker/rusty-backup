@@ -247,7 +247,7 @@ impl Target for JobProbeController {
 /// `table_can_delete` (row 0), `table_can_apply`, `table_errors`, `convert_source`, `alto_source`.
 /// The source and the list: `ChooseImage`, `ChooseBackupFolder`, `Select` (a partition index);
 /// probes `selected` (-1 for none), `row_number`, `row_volume` (row 0), `layout_segments`.
-/// `$lvm2` is tests/fixtures/test_lvm2.img.zst; probes `rows` and `last_row_number` read the list.
+/// `$lvm2` is tests/fixtures/test_lvm2.img.zst, `$md` tests/fixtures/md/parts.img.zst; probes `rows` and `last_row_number` read the list.
 /// The browse view's partition switcher: `OpenImage` `$two_fat` (two FAT16 partitions),
 /// `Browse` / `SwitchBrowse` (a row); probes `browse_choices`, `browsing` (a row, -1 for none),
 /// `requests` (the host requests of the last action: `close`, `open`, comma-separated).
@@ -484,10 +484,14 @@ impl Target for InspectTarget {
                     self.mbr_gap()?
                 } else if arg == "$two_fat" {
                     self.two_fat()?
-                } else if arg == "$lvm2" {
-                    let fixture = scenario_dir().join("../fixtures/test_lvm2.img.zst");
+                } else if arg == "$lvm2" || arg == "$md" {
+                    let file = match arg {
+                        "$md" => "../fixtures/md/parts.img.zst",
+                        _ => "../fixtures/test_lvm2.img.zst",
+                    };
+                    let fixture = scenario_dir().join(file);
                     let packed = std::fs::read(fixture).map_err(|e| e.to_string())?;
-                    let p = self.dir.path().join("lvm2.img");
+                    let p = self.dir.path().join("volumes.img");
                     let raw = zstd::decode_all(&packed[..]).map_err(|e| e.to_string())?;
                     std::fs::write(&p, raw).map_err(|e| e.to_string())?;
                     p

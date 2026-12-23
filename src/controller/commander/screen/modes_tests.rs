@@ -87,6 +87,41 @@ fn edit_mode_on_an_image_probes_reads_free_space_and_asks_before_dropping_edits(
     assert!(ctl.pane(Side::Left).queue.is_empty());
 }
 
+/// A blank ext4 image with `bit` set in its incompat features.
+fn ext4_with(dir: &Path, bit: u8) -> PathBuf {
+    let img = dir.join("vol.img");
+    let mut bytes = fs_unix::ext_format::create_blank_ext4(16 << 20, "vol").unwrap();
+    bytes[1024 + 0x60] |= bit;
+    std::fs::write(&img, &bytes).unwrap();
+    img
+}
+
+#[test]
+fn edit_mode_warns_when_a_volume_must_be_repaired_first() {
+    let dir = tempfile::tempdir().unwrap();
+    // INCOMPAT_RECOVER, which Linux sets for as long as the volume is mounted.
+    let mut ctl = inspect(session(&ext4_with(dir.path(), 0x04)));
+    ctl.inspect_edit_in_place();
+    mode(&mut ctl, ModeAction::ToggleEditMode);
+    assert!(ctl.edit_mode(), "Repair needs Edit Mode");
+    let said = ctl.take_mode_notice().unwrap_or_default();
+    assert!(
+        said.starts_with("Warning:") && said.contains("run Repair"),
+        "{said}"
+    );
+}
+
+#[test]
+fn edit_mode_refuses_a_volume_it_can_neither_edit_nor_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctl = inspect(session(&ext4_with(dir.path(), 0x10))); // META_BG
+    ctl.inspect_edit_in_place();
+    mode(&mut ctl, ModeAction::ToggleEditMode);
+    assert!(!ctl.edit_mode() && ctl.pane(Side::Left).is_read_only());
+    let why = ctl.modes.error.clone().unwrap_or_default();
+    assert!(why.contains("meta_bg"), "{why}");
+}
+
 #[test]
 fn closing_with_edits_asks_and_apply_writes_then_closes() {
     let dir = tempfile::tempdir().unwrap();

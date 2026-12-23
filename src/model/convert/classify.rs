@@ -71,9 +71,14 @@ pub fn kind_of_extension(path: &Path) -> Option<ImageKind> {
         "iso" | "cue" | "toast" | "nrg" | "gdi" | "ccd" | "mds" | "cso" => ImageKind::Disc,
         "adf" | "adz" | "st" | "msa" | "d64" | "d71" | "d81" | "g64" | "woz" | "moof" | "dc42"
         | "xdf" | "hdm" | "dim" | "d88" | "atr" | "dsd" | "ima" | "do" | "po" | "trd" | "ssd"
-        | "dsk" | "imd" | "a2r" => ImageKind::Floppy,
-        "vhd" | "vmdk" | "qcow2" | "qcow" | "hdf" | "hdz" | "hfv" | "hda" | "hds" | "gho"
-        | "dmg" => ImageKind::HardDisk,
+        | "dsk" | "imd" | "td0" | "cqm" | "nib" | "nb2" | "jv1" | "jv3" | "dmk" | "mgt" | "sad"
+        | "mdr" | "scl" | "opd" | "opu" | "ddp" | "fd" | "dvz" | "bkd" | "fdi" | "a2r" => {
+            ImageKind::Floppy
+        }
+        "vhd" | "vmdk" | "vdi" | "vhdx" | "hdd" | "qed" | "qcow2" | "qcow" | "hdf" | "hdz"
+        | "hfv" | "hda" | "hds" | "hdi" | "nhd" | "e01" | "aff" | "gho" | "dmg" => {
+            ImageKind::HardDisk
+        }
         _ => return None,
     })
 }
@@ -99,6 +104,12 @@ pub fn classify(path: &Path) -> std::io::Result<Classified> {
     if let Some((disc, detail)) = disc_of(path, head.as_slice()) {
         found.kind = ImageKind::Disc;
         found.disc = Some(disc);
+        found.detail = detail.to_string();
+        return Ok(found);
+    }
+    if let Some(detail) = other_disc(path, gz, file_size) {
+        found.kind = ImageKind::Disc;
+        found.disc = Some(DiscSource::Iso);
         found.detail = detail.to_string();
         return Ok(found);
     }
@@ -143,6 +154,23 @@ fn disc_of(path: &Path, head: &[u8]) -> Option<(DiscSource, &'static str)> {
         return Some((DiscSource::Iso, "High Sierra"));
     }
     None
+}
+
+/// A disc with no ISO filesystem (SGI EFS, Mac HFS, Sun UFS): the name says disc, the length is
+/// whole CD sectors, and nothing in it is a PC or Amiga hard disk.
+fn other_disc(path: &Path, gz: bool, len: u64) -> Option<&'static str> {
+    use crate::partition::PartitionTable as T;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let named = matches!(ext.as_str(), "iso" | "toast");
+    if !named || gz || len <= FLOPPY_MAX || len % 2048 != 0 || !container_name(path).is_empty() {
+        return None;
+    }
+    let (mut r, _) = super::open_disk(path).ok()?;
+    let hard_disk = matches!(
+        T::detect(&mut r),
+        Ok(T::Mbr(_) | T::Overlay(_) | T::Pc98(_) | T::Gpt { .. } | T::Rdb(_))
+    );
+    (!hard_disk).then_some("data disc, not ISO 9660")
 }
 
 fn is_cue_sheet(path: &Path, head: &[u8]) -> bool {
@@ -212,9 +240,12 @@ fn container_name(path: &Path) -> &'static str {
         || dsk_flux::flux::kryoflux::is_stream_path(path)
     {
         "flux capture"
+    } else if let Some(name) = mapped_vm_disk(path) {
+        // By content: PC-98 and Parallels disks share `.hdd`, and Parallels has `.hds` too.
+        name
     } else {
         match ext.as_str() {
-            "vhd" | "vhdx" => "VHD",
+            "vhd" => "VHD",
             "vmdk" => "VMDK",
             "qcow2" | "qcow" => "QCOW2",
             "2mg" => "2MG",
@@ -227,6 +258,19 @@ fn container_name(path: &Path) -> &'static str {
             _ => "",
         }
     }
+}
+
+fn mapped_vm_disk(path: &Path) -> Option<&'static str> {
+    let head = crate::compat::read_head(path, 512).ok()?;
+    if dsk_vm::ewf::looks_like_ewf(&head) {
+        return Some("EnCase E01");
+    }
+    if dsk_vm::aff::looks_like_aff(&head) {
+        return Some("AFF");
+    }
+    let len = std::fs::metadata(path).ok()?.len();
+    let mapped = dsk_vm::mapped::MappedKind::detect(&head).map(|k| k.name());
+    mapped.or_else(|| dsk_vm::pc98::payload(&head, len).map(|p| p.name))
 }
 
 /// DiskCopy 4.2: a Pascal name of at most 63 bytes and the 0x0100 magic at 0x52.
@@ -245,7 +289,7 @@ fn has_partition_table(path: &Path) -> bool {
     };
     matches!(
         T::detect(&mut r),
-        Ok(T::Mbr(_) | T::Gpt { .. } | T::Rdb(_) | T::Apm(_))
+        Ok(T::Mbr(_) | T::Overlay(_) | T::Pc98(_) | T::Gpt { .. } | T::Rdb(_) | T::Apm(_))
     )
 }
 

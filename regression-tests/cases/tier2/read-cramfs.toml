@@ -1,0 +1,41 @@
+# Tier 2 — cramfs, the compressed read-only Linux filesystem (initrds, router firmware).
+#
+# Both images come from util-linux `mkfs.cramfs` run on one source tree: little-endian with
+# explicit holes (-z), and big-endian (-N big). Every file must extract byte for byte.
+
+[meta]
+tier = 2
+group = "fs.cramfs"
+description = "Open, list and extract cramfs images of both byte orders."
+
+[[case]]
+id = "read.cramfs.le-holes"
+env = { TZ = "UTC" }
+description = "A little-endian cramfs with holes lists and extracts its tree"
+fixture = "fs.cramfs.le.image"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["cramfs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/sub"]
+expect_exit = 0
+stdout_contains = ["text.txt", "deeper"]
+[[case.step]]
+args = ["get", "{fixture}", "/sparse.bin", "{scratch}/sparse.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/sparse.bin", sha256 = "1153702ae9a30382a9001d93545a65b44ad659856f2be44a0466330da51aef85" }]
+
+[[case]]
+id = "read.cramfs.big-endian"
+env = { TZ = "UTC" }
+description = "A big-endian cramfs reads the same files as the little-endian one"
+fixture = "fs.cramfs.be.image"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["rand.bin", "link-to-text -> sub/text.txt"]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "e5fed30f4853be21a492665d9040066ca68f1ea66838cd7aa3c1a36e69107a99" }]

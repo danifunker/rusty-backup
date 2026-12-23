@@ -373,12 +373,12 @@ pub fn calculate_restore_layout(
         target_size
     };
 
-    // First pass: lay out primary (non-logical) partitions, skip logical ones
-    for pm in &metadata.partitions {
-        if pm.is_logical {
-            continue; // handled in second pass
-        }
-
+    // Primaries go down in disk order, whatever order the table lists them in, and the extended
+    // partition keeps its place among them.
+    let place_primary = |pm: &crate::backup::metadata::PartitionMetadata,
+                         current_lba: &mut u64,
+                         in_place: &mut bool,
+                         overrides: &mut Vec<PartitionSizeOverride>| {
         let size_choice = partition_sizes
             .iter()
             .find(|s| s.index == pm.index)
@@ -386,25 +386,25 @@ pub fn calculate_restore_layout(
             .unwrap_or(&RestoreSizeChoice::Original);
 
         // Align current_lba to boundary
-        if in_place && pm.start_lba >= current_lba {
-            current_lba = pm.start_lba;
+        if *in_place && pm.start_lba >= *current_lba {
+            *current_lba = pm.start_lba;
         } else if alignment_sectors > 0 {
-            let rem = current_lba % alignment_sectors;
+            let rem = *current_lba % alignment_sectors;
             if rem != 0 {
-                current_lba += alignment_sectors - rem;
+                *current_lba += alignment_sectors - rem;
             }
         }
 
         let partition_size = compute_partition_size(
             size_choice,
             pm,
-            current_lba,
+            *current_lba,
             usable_target_size,
             restore_size_floor(metadata, pm),
         );
 
-        let new_start_lba = if current_lba != pm.start_lba {
-            Some(current_lba)
+        let new_start_lba = if *current_lba != pm.start_lba {
+            Some(*current_lba)
         } else {
             None
         };
@@ -419,8 +419,21 @@ pub fn calculate_restore_layout(
             sectors_per_track: spt,
         });
 
-        in_place &= partition_size == pm.original_size_bytes;
-        current_lba += partition_size / 512;
+        *in_place &= partition_size == pm.original_size_bytes;
+        *current_lba += partition_size / 512;
+    };
+    let mut primaries: Vec<_> = metadata
+        .partitions
+        .iter()
+        .filter(|pm| !pm.is_logical)
+        .collect();
+    primaries.sort_by_key(|pm| pm.start_lba);
+    let extended = metadata.extended_container.as_ref().filter(|_| has_logical);
+    let (before, after): (Vec<_>, Vec<_>) = primaries
+        .into_iter()
+        .partition(|pm| extended.map_or(true, |e| pm.start_lba < e.start_lba));
+    for pm in before {
+        place_primary(pm, &mut current_lba, &mut in_place, &mut overrides);
     }
 
     // Second pass: lay out logical partitions inside the extended container
@@ -504,6 +517,7 @@ pub fn calculate_restore_layout(
             _ => current_lba,
         };
         let extended_size = (extended_end_lba - extended_start_lba) * 512;
+        current_lba = extended_end_lba;
 
         // Add a synthetic override for the extended container entry in the MBR
         if let Some(ext) = ext_info {
@@ -522,6 +536,10 @@ pub fn calculate_restore_layout(
                 sectors_per_track: spt,
             });
         }
+    }
+
+    for pm in after {
+        place_primary(pm, &mut current_lba, &mut in_place, &mut overrides);
     }
 
     // Validate: no partition extends past usable area
@@ -1416,6 +1434,15 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
     }
 
     target.flush()?;
+    if !config.target_is_device {
+        // Space skipped at the end of the last partition is part of the image; the padding that
+        // rounds a volume of 256-byte sectors up to 512 is not.
+        let file = target.inner_mut()?;
+        let len = file.metadata()?.len();
+        if len < total_written || is_superfloppy {
+            file.set_len(total_written).context("sizing the image")?;
+        }
+    }
     target.sync_all().context("syncing the target")?;
 
     // Close the file to ensure all writes are committed
@@ -1538,6 +1565,19 @@ fn run_single_file_chd_restore_as_is(
     }
     target.flush().context("failed to flush target")?;
 
+    if metadata.partition_table_type == "MBR" && metadata.partitions.iter().any(|p| p.is_logical) {
+        let inner = target
+            .inner_mut()
+            .context("failed to access target file for the EBRs")?;
+        if restore_missing_ebrs(inner, metadata)? {
+            log(
+                &progress,
+                LogLevel::Info,
+                "Rebuilt the links to the logical partitions, which this backup lacks",
+            );
+        }
+    }
+
     // A packed FAT/NTFS/exFAT body sits shrunk inside its full extent in the
     // CHD; grow it back to the extent, as the per-partition restore does.
     let compacted: Vec<&crate::backup::metadata::PartitionMetadata> = metadata
@@ -1582,6 +1622,10 @@ fn run_single_file_chd_restore_as_is(
             }
         }
         target.flush().context("failed to flush target")?;
+    }
+    // The writer rounds a disk of 256-byte sectors up to 512.
+    if !config.target_is_device && written % 512 != 0 {
+        target.inner_mut()?.set_len(written)?;
     }
     target.sync_all().context("syncing the target")?;
 
@@ -2295,6 +2339,31 @@ fn clonezilla_first_ebr_gap(cz_image: &ClonezillaImage) -> u64 {
         (Some(e), Some(f)) if f > e.start_lba => f - e.start_lba,
         _ => 1,
     }
+}
+
+/// CHD backups made before BKP-002 was fixed hold the logical partitions but not their EBRs; write
+/// them back from the metadata. Does nothing when the chain is there.
+fn restore_missing_ebrs(
+    target: &mut (impl Read + Write + Seek),
+    metadata: &BackupMetadata,
+) -> Result<bool> {
+    let mut mbr = [0u8; 512];
+    target.seek(SeekFrom::Start(0))?;
+    target.read_exact(&mut mbr).context("re-read the MBR")?;
+    let Some(chain) = build_restore_ebr_chain(metadata, &[], Some(&mbr))? else {
+        return Ok(false);
+    };
+    let found = part_tables::mbr::ebr_chain_sectors(target, chain.extended_start_lba)
+        .context("look for the EBRs")?;
+    if !found.is_empty() {
+        return Ok(false);
+    }
+    for (offset, sector) in &chain.ebr_sectors {
+        target.seek(SeekFrom::Start(*offset))?;
+        target.write_all(sector).context("write an EBR")?;
+    }
+    target.flush()?;
+    Ok(true)
 }
 
 /// Where the extended container and its EBRs go after a Clonezilla restore layout.
@@ -3250,7 +3319,17 @@ mod tests {
     #[test]
     fn unpatchable_label_disks_restore_only_as_they_were() {
         const MIB: u64 = 1024 * 1024;
-        for table in ["Apollo", "BSD", "HP-UX LVM", "AIX LVM"] {
+        let unpatchable = [
+            "Apollo",
+            "BSD",
+            "HP-UX LVM",
+            "AIX LVM",
+            "Xbox",
+            "OnTrack Disk Manager",
+            "EZ-Drive",
+            "PC-98",
+        ];
+        for table in unpatchable {
             let mut metadata = apm_metadata(vec![apm_part(0, 8, 8 * MIB, 4 * MIB)], 16 * MIB);
             metadata.partition_table_type = table.to_string();
             let original = [RestorePartitionSize {

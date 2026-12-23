@@ -43,6 +43,11 @@ the native shells (Win32, AppKit, GTK4) are the released apps.
 | DOS (crusty-backup) | cbdos | n/a | separate C program, FreeDOS floppy + CD | conio (out of scope) | DJGPP | - | not the Rust engine |
 <!-- matrix:end -->
 
+The formats added in December 2026 (the `fs-squashfs`, `fs-unix`, `fs-8bit` and `fs-cpm` readers, disk images,
+tapes, RAID members, Xbox and PC-98 disks) are pure Rust on the 1.73 floor with no feature gate, so every rb-cli
+and shell row above has them. None adds an `Action` or `Effect`. Editing a mounted physical disk needs the
+host's own unmount (`src/os/`): Windows, macOS and Linux have one, and elsewhere the disk must be unmounted first.
+
 Not a platform: `crates-msrv` (every crate's tests on Rust 1.73, and qnx2fs
 for wasm32) is a CI target too; the check script knows it.
 

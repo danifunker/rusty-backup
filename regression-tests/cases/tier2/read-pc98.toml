@@ -1,0 +1,75 @@
+# Tier 2 - PC-98 hard disks in each emulator's image format: list, read, edit in place.
+
+[meta]
+tier = 2
+group = "partition.pc98"
+description = "NEC partition table behind Anex86, T98-Next and Virtual98 headers."
+
+[[case]]
+id = "partition.pc98.hdi"
+description = "hdi: both FAT volumes open, and a file edit sticks"
+fixture = "disk.pc98.hdi"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["PC-98", "MS-DOS 6.20", "DATA"]
+[[case.step]]
+args = ["get", "{fixture}@s0", "/TEXT.TXT", "{scratch}/one.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/one.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["put", "{fixture_copy}@s1", "{scratch}/one.txt", "/ADDED.TXT"]
+expect_exit = 0
+[[case.step]]
+args = ["get", "{fixture_copy}@s1", "/ADDED.TXT", "{scratch}/two.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/two.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["fsck", "{fixture_copy}@s1", "--checkonly"]
+expect_exit = 0
+
+[[case]]
+id = "partition.pc98.nhd"
+description = "nhd: both FAT volumes open, and a file edit sticks"
+fixture = "disk.pc98.nhd"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["PC-98", "MS-DOS 6.20", "DATA"]
+[[case.step]]
+args = ["get", "{fixture}@s0", "/TEXT.TXT", "{scratch}/one.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/one.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["put", "{fixture_copy}@s1", "{scratch}/one.txt", "/ADDED.TXT"]
+expect_exit = 0
+[[case.step]]
+args = ["get", "{fixture_copy}@s1", "/ADDED.TXT", "{scratch}/two.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/two.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["fsck", "{fixture_copy}@s1", "--checkonly"]
+expect_exit = 0
+
+[[case]]
+id = "partition.pc98.virtual98"
+description = "virtual98: both FAT volumes open, and a file edit sticks"
+fixture = "disk.pc98.virtual98"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["PC-98", "MS-DOS 6.20", "DATA"]
+[[case.step]]
+args = ["get", "{fixture}@s0", "/TEXT.TXT", "{scratch}/one.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/one.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["put", "{fixture_copy}@s1", "{scratch}/one.txt", "/ADDED.TXT"]
+expect_exit = 0
+[[case.step]]
+args = ["get", "{fixture_copy}@s1", "/ADDED.TXT", "{scratch}/two.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/two.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["fsck", "{fixture_copy}@s1", "--checkonly"]
+expect_exit = 0

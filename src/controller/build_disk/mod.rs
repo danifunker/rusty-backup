@@ -118,6 +118,7 @@ fn container_refuses(fmt: ExportFormat, size: u64) -> Option<String> {
 pub fn cpm_presets() -> Vec<&'static str> {
     fs_cpm::cpm_diskdefs::ALL_PRESETS
         .iter()
+        .filter(|d| d.read_only_reason().is_none())
         .map(|d| d.name)
         .collect()
 }

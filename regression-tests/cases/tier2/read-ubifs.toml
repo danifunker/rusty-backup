@@ -1,0 +1,110 @@
+# Tier 2 — UBI / UBIFS NAND images, and the LZO data they share with JFFS2 and SquashFS.
+#
+# Made by mtd-utils 2.3.0 and mksquashfs from one source tree.
+
+[meta]
+tier = 2
+group = "fs.ubifs"
+description = "Open, list and extract UBIFS volumes, UBI images and LZO-compressed images."
+
+[[case]]
+id = "read.ubifs.lzo"
+env = { TZ = "UTC" }
+description = "A bare UBIFS image with LZO data lists and extracts byte for byte"
+fixture = "fs.ubifs.lzo.bare"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ubifs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hello.txt", "emptydir", "link-to-text -> sub/text.txt"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/0.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/0.out", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/1.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/1.out", sha256 = "119f8a55e99facdfba466df732b54b4554e39e30d1f76d34325f1136bf87835b" }]
+
+[[case]]
+id = "read.ubifs.zstd"
+env = { TZ = "UTC" }
+description = "A bare UBIFS image with zstd data extracts byte for byte"
+fixture = "fs.ubifs.zstd.bare"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ubifs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/sub/deeper"]
+expect_exit = 0
+stdout_contains = ["leaf.txt", "f120"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/0.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/0.out", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+
+[[case]]
+id = "read.ubifs.two-volume-ubi"
+env = { TZ = "UTC" }
+description = "A UBI image lists a UBIFS volume as a folder and a raw one as a file"
+fixture = "fs.ubifs.two-volumes.ubi"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ubifs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["rootfs", "config"]
+[[case.step]]
+args = ["get", "{fixture}", "/rootfs/sub/text.txt", "{scratch}/0.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/0.out", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/config", "{scratch}/1.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/1.out", sha256 = "119f8a55e99facdfba466df732b54b4554e39e30d1f76d34325f1136bf87835b" }]
+
+[[case]]
+id = "read.jffs2.lzo"
+env = { TZ = "UTC" }
+description = "A JFFS2 image with LZO nodes extracts byte for byte"
+fixture = "fs.jffs2.lzo.image"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["jffs2"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["rand.bin"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/0.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/0.out", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+
+[[case]]
+id = "read.squashfs.lzo"
+env = { TZ = "UTC" }
+description = "An LZO SquashFS image extracts byte for byte"
+fixture = "fs.squashfs.lzo.image"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["squashfs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["rand.bin"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/0.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/0.out", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/1.out"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/1.out", sha256 = "119f8a55e99facdfba466df732b54b4554e39e30d1f76d34325f1136bf87835b" }]

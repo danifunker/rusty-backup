@@ -902,6 +902,20 @@ impl<R: Read + Write + Seek + Send> XfsFilesystem<R> {
         }
     }
 
+    /// `name`'s inode by the directory's hash index; `None` when that doesn't find it, or the
+    /// directory has no index.
+    pub(crate) fn indexed_lookup(
+        &mut self,
+        parent_ino: u64,
+        name: &str,
+    ) -> Result<Option<u64>, FilesystemError> {
+        let sb = self.superblock().clone();
+        match DiskDirStore::open(self, &sb, parent_ino)? {
+            Some(mut store) => dir2_tree::Dir2Op::new(&mut store).lookup(name.as_bytes()),
+            None => Ok(None),
+        }
+    }
+
     /// Collect a directory's entries `(name, ino, ftype)` (excluding `.`/`..`)
     /// plus the `..` inode, from a short-form or multi-block directory.
     pub(super) fn gather_dir_entries(

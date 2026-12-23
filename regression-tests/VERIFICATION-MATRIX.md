@@ -197,8 +197,8 @@ Ranked by how much of the matrix they leave unverified.
 3. **macOS is not optional.** `fsck_hfs`, `fsck_apfs` and `hdiutil` exist
    nowhere else, so HFS, HFS+, APFS, DMG, sparseimage and NDIF cannot be
    verified without a Mac.
-4. `apt install cpmtools` in WSL — closes the largest sub-axis (nine DPBs)
-   for one command.
+4. `apt install cpmtools` in WSL — closes the largest sub-axis (the DPB
+   presets) for one command. `tests/fixtures/cpm/` holds disks it wrote for 33 of them.
 5. Wire `ghostexp.exe` as the GHO oracle; the binary is already on this box
    in three places, including Ghost 11.5 which matches our fixtures.
 6. Pick an Apple-floppy oracle. AppleCommander is Java, so it runs on all

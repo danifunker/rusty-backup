@@ -28,7 +28,7 @@ use super::sb::XfsSuperblock;
 use super::{read_at_aligned, XfsFilesystem};
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{
-    CreateDirectoryOptions, CreateFileOptions, EditableFilesystem, FilesystemError,
+    CreateDirectoryOptions, CreateFileOptions, EditStatus, EditableFilesystem, FilesystemError,
 };
 use disk_core::fsck::RepairReport;
 
@@ -394,6 +394,38 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for XfsFilesystem<R> {
         self.child_entry(&parent.path, name.to_string(), ino)
     }
 
+    /// By the hash index, else by the raw names, so only the entry's own inode is read.
+    fn child_by_name(
+        &mut self,
+        parent: &FileEntry,
+        name: &str,
+    ) -> Result<Option<FileEntry>, FilesystemError> {
+        if !parent.is_directory() {
+            return Err(FilesystemError::NotADirectory(parent.path.clone()));
+        }
+        // A damaged or absent index still leaves the names to search.
+        let mut ino = match self.dir_format {
+            super::types::DirFormat::Dir2 => {
+                self.indexed_lookup(parent.location, name).ok().flatten()
+            }
+            super::types::DirFormat::Dir1 => None,
+        };
+        if ino.is_none() {
+            let names = self.raw_children(parent)?;
+            ino = names.iter().find(|e| e.name == name).map(|e| e.inumber);
+        }
+        match ino {
+            Some(ino) => self
+                .child_entry(&parent.path, name.to_string(), ino)
+                .map(Some),
+            // The listing's stand-in name for an entry whose inode can't be read.
+            None if name.starts_with("<unreadable inode ") => {
+                disk_core::filesystem::lookup_child(self, parent, name)
+            }
+            None => Ok(None),
+        }
+    }
+
     fn delete_entry(
         &mut self,
         parent: &FileEntry,
@@ -412,6 +444,25 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for XfsFilesystem<R> {
         self.ensure_editable()?;
         // Same-parent, in-place rename (short-form / single-block parents).
         self.do_rename(parent.location, &entry.name, new_name, entry.location)
+    }
+
+    fn edit_status(&mut self) -> EditStatus {
+        // Asked first: `repair` replays the log even where edits stay refused.
+        let log = match self.log_state() {
+            Ok(state) => state,
+            Err(e) => {
+                return EditStatus::Refused(format!("this XFS volume's log can't be read: {e}"))
+            }
+        };
+        if let super::log::LogState::Dirty { .. } = log {
+            return EditStatus::NeedsRepair(
+                "this XFS volume wasn't unmounted cleanly, so its log must be replayed first (run Repair)".into(),
+            );
+        }
+        match self.superblock().edit_blocker() {
+            Some(why) => EditStatus::Refused(why),
+            None => EditStatus::Ready,
+        }
     }
 
     fn repair(&mut self) -> Result<RepairReport, FilesystemError> {

@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "disk-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-apple"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-floppy"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1050,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-flux"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "disk-core",
 ]
@@ -1084,10 +1084,11 @@ dependencies = [
 
 [[package]]
 name = "dsk-tape"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arc-mac",
  "disk-core",
+ "flate2",
  "fs-tar",
  "fs-unix",
  "log",
@@ -1097,10 +1098,12 @@ dependencies = [
 
 [[package]]
 name = "dsk-vm"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "disk-core",
+ "flate2",
+ "lzma-rs",
 ]
 
 [[package]]
@@ -1282,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "fs-8bit"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1337,14 +1340,14 @@ dependencies = [
 
 [[package]]
 name = "fs-cpm"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "disk-core",
 ]
 
 [[package]]
 name = "fs-dec"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "disk-core",
 ]
@@ -1379,7 +1382,7 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1397,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "fs-squashfs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "disk-core",
  "flate2",
@@ -1425,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1446,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "fs-xfs"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "byteorder",
  "crc32c",
@@ -2772,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -3151,7 +3154,7 @@ dependencies = [
 
 [[package]]
 name = "rb-fsexporter"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "disk-core",

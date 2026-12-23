@@ -21,6 +21,7 @@ use super::{CommanderController, Side};
 use crate::controller::browser::purpose as pane_purpose;
 use crate::controller::browser::BrowserPaneAction;
 use crate::controller::Effect;
+use crate::fs::EditStatus;
 use crate::model::archive_edit::{self, ArchiveEditContext};
 use crate::model::browse_session::BrowseSession;
 use crate::model::extract::ExtractOptions;
@@ -138,13 +139,32 @@ fn chd_info_text(_: &std::path::Path) -> Result<String, String> {
     Err("CHD support is not built in.".into())
 }
 
+/// Whether `session`'s volume takes edits: a warning when Repair must run first, or why it can't.
+fn edit_check(session: &BrowseSession) -> Result<Option<String>, String> {
+    let (mut fs, _) = session.open_editable().map_err(|e| e.to_string())?;
+    match fs.edit_status() {
+        EditStatus::Ready => Ok(None),
+        // Repair needs Edit Mode, so this one goes in, with a warning.
+        EditStatus::NeedsRepair(why) => Ok(Some(why)),
+        EditStatus::Refused(why) => Err(why),
+    }
+}
+
+/// [`edit_check`] for a copy that is already open for editing: anything wrong is only said.
+fn edit_warning(session: &BrowseSession) -> Option<String> {
+    edit_check(session).unwrap_or_else(Some)
+}
+
+/// An opened CHD, with what [`edit_warning`] says of its volume.
+type ChdReady = (ChdOpened, Option<String>);
+
 enum ModeJob {
-    ChdOpen(Job<(PathBuf, Result<ChdOpened, String>)>),
+    ChdOpen(Job<(PathBuf, Result<ChdReady, String>)>),
     Flatten(Job<Result<String, String>>),
-    Extract(Job<Result<PathBuf, String>>),
+    Extract(Job<Result<(PathBuf, Option<String>), String>>),
     Compress(Job<Result<(), String>>),
     Measure(Job<Result<SizePlan, String>>),
-    Probe(Job<Result<(), String>>),
+    Probe(Job<Result<Option<String>, String>>),
 }
 
 #[derive(Default)]
@@ -528,8 +548,12 @@ impl CommanderController {
             self.modes.notice = Some("Error: no source path".into());
             return;
         };
+        let mut session = self.modes.session.clone();
         let job = self.spawn_mode("Preparing CHD for editing...", move |ctx| {
-            let opened = open_chd(&parent, ctx);
+            let opened = open_chd(&parent, ctx).map(|opened| {
+                session.chd_edit_session = Some(Arc::clone(&opened.0));
+                (opened, edit_warning(&session))
+            });
             (parent, opened)
         });
         self.modes.job = job.map(ModeJob::ChdOpen);
@@ -552,8 +576,12 @@ impl CommanderController {
             return;
         };
         let temp = archive_edit::edit_temp_path(&ctx);
+        let mut session = self.modes.session.clone();
         let job = self.spawn_mode("Decompressing for editing", move |job| {
-            archive_edit::extract_for_edit(&ctx, &temp, job).map(|()| temp)
+            archive_edit::extract_for_edit(&ctx, &temp, job)?;
+            session.source_path = Some(temp.clone());
+            session.zstd_cache = None;
+            Ok((temp, edit_warning(&session)))
         });
         self.modes.job = job.map(ModeJob::Extract);
     }
@@ -594,13 +622,14 @@ impl CommanderController {
     /// Enter Edit Mode once an editable open succeeds, so a refusal shows now, not at Apply.
     fn probe_editable(&mut self) {
         let session = self.modes.session.clone();
-        let job = self.spawn_mode("Opening for editing", move |_| {
-            session
-                .open_editable()
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
+        let job = self.spawn_mode("Opening for editing", move |_| edit_check(&session));
         self.modes.job = job.map(ModeJob::Probe);
+    }
+
+    fn warn(&mut self, warning: Option<String>) {
+        if let Some(why) = warning {
+            self.modes.notice = Some(format!("Warning: {why}"));
+        }
     }
 
     fn enter_edit_state(&mut self) {
@@ -843,12 +872,13 @@ impl CommanderController {
             Some(ModeJob::ChdOpen(job)) => {
                 let snap = job.snapshot();
                 match job.take_result() {
-                    Some((parent, Ok((session, diff)))) => {
+                    Some((parent, Ok(((session, diff), warning)))) => {
                         self.modes.session.chd_edit_session = Some(session);
                         self.modes.chd = Some(ChdEdit { parent, diff });
                         self.enter_edit_state();
                         self.modes.copy_dirty |= std::mem::take(&mut self.modes.rejoin_dirty);
                         self.reopen_modes();
+                        self.warn(warning);
                     }
                     Some((_, Err(message))) => self.chd_open_failed(message),
                     None => self.chd_open_failed(format!("Error opening CHD: {}", failed(snap))),
@@ -884,7 +914,10 @@ impl CommanderController {
             Some(ModeJob::Extract(job)) => {
                 let snap = job.snapshot();
                 match job.take_result() {
-                    Some(Ok(temp)) => self.adopt_archive_temp(temp),
+                    Some(Ok((temp, warning))) => {
+                        self.adopt_archive_temp(temp);
+                        self.warn(warning);
+                    }
                     Some(Err(e)) => self.modes.notice = Some(format!("Error: {e}")),
                     None => self.modes.notice = Some(format!("Error: {}", failed(snap))),
                 }
@@ -930,7 +963,10 @@ impl CommanderController {
             Some(ModeJob::Probe(job)) => {
                 let snap = job.snapshot();
                 match job.take_result() {
-                    Some(Ok(())) => self.enter_edit_state(),
+                    Some(Ok(warning)) => {
+                        self.enter_edit_state();
+                        self.warn(warning);
+                    }
                     Some(Err(e)) => self.modes.error = Some(format!("Cannot enter edit mode: {e}")),
                     None => {
                         let why = failed(snap);

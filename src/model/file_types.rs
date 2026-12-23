@@ -59,6 +59,18 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "vmdk",
     "qcow2",
     "qcow",
+    // VirtualBox, Hyper-V, Parallels (`hds` is below) and QED, read-only.
+    "vdi",
+    "vhdx",
+    "hdd",
+    "qed",
+    // PC-98 emulators (`hdd` is above), and EnCase forensic images.
+    "hdi",
+    "nhd",
+    "fdi",
+    "e01",
+    "aff",
+    "s01",
     "gho",
     "ghs",
     "GHO",
@@ -71,6 +83,14 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "dim",
     "hds",
     "ima",
+    // Plain sector floppies under the names WinImage, Virtual PC and the size-named dumps use.
+    "vfd",
+    "flp",
+    "360",
+    "720",
+    "12",
+    "144",
+    "288",
     "d64",
     "d71",
     "d81",
@@ -80,6 +100,26 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "hfe",
     "a2r",
     "imd",
+    // TeleDisk and CopyQM archives, and Apple II nibble dumps.
+    "td0",
+    "cqm",
+    "nib",
+    "nb2",
+    // TRS-80 and SAM Coupe floppies.
+    "jv1",
+    "jv3",
+    "dmk",
+    "mgt",
+    "sad",
+    // ZX Spectrum, Adam, Thomson, VZ and BK disks.
+    "mdr",
+    "scl",
+    "opd",
+    "opu",
+    "ddp",
+    "fd",
+    "dvz",
+    "bkd",
     "emu",
     "d80",
     "d82",
@@ -111,6 +151,7 @@ pub const DISK_IMAGE_EXTS: &[&str] = &[
     "od",
     // Sun QIC tape images (SUN2TAPE), browsed as a filesystem.
     "qic",
+    "tap",
     // MAME's Apollo Winchester: 1056-byte blocks, a 32-byte header in front of each.
     "awd",
 ];
@@ -252,6 +293,14 @@ mod tests {
     }
 
     #[test]
+    fn raw_pc_floppy_extensions_present() {
+        for ext in ["vfd", "flp", "360", "720", "12", "144", "288"] {
+            assert!(DISK_IMAGE_EXTS.contains(&ext), "{ext}");
+            assert!(association_exts().contains(&ext.to_string()), "{ext}");
+        }
+    }
+
+    #[test]
     fn atari_st_extensions_present() {
         assert!(DISK_IMAGE_EXTS.contains(&"msa") && DISK_IMAGE_EXTS.contains(&"st"));
     }
@@ -260,6 +309,7 @@ mod tests {
     fn sun_qic_tape_extension_present() {
         // A `.qic` tape opens in Inspect and Commander as a filesystem (`dsk_tape::sun2tape`).
         assert!(DISK_IMAGE_EXTS.contains(&"qic"));
+        assert!(DISK_IMAGE_EXTS.contains(&"tap"));
         assert!(association_exts().contains(&"qic".to_string()));
     }
 
@@ -398,6 +448,10 @@ mod tests {
             ("floppy container", &["d88", "xdf", "hdm", "dim"]),
             // Flux captures and ImageDisk sector dumps (ICON / QNX 2 diskettes among them).
             ("flux / imd", &["scp", "hfe", "a2r", "imd"]),
+            ("floppy archive", &["td0", "cqm", "nib", "nb2"]),
+            ("trs-80 / sam floppy", &["jv1", "jv3", "dmk", "mgt", "sad"]),
+            ("spectrum media", &["mdr", "scl", "opd", "opu"]),
+            ("other 8-bit media", &["ddp", "fd", "dvz", "bkd"]),
             // Commodore CBM DOS floppy images (C64/C128/C16/VIC-20/PET cores).
             (
                 "cbm disk",
@@ -414,7 +468,13 @@ mod tests {
             // VM disk containers — read, edit in place, and write as backup.
             // `.qcow` is the extensionless-era alias qemu still accepts; UTM
             // writes `.qcow2` for its classic-Mac disks.
-            ("vm container", &["qcow2", "qcow", "vmdk"]),
+            (
+                "vm container",
+                &[
+                    "qcow2", "qcow", "vmdk", "vdi", "vhdx", "hdd", "hds", "qed", "hdi", "nhd",
+                    "fdi", "e01", "s01", "aff",
+                ],
+            ),
         ];
         let exts = association_exts();
         for (family, must) in families {

@@ -95,7 +95,8 @@ pub use fat::{
 };
 use filesystem::FilesystemError;
 pub use filesystem::{
-    CreateDirectoryOptions, CreateFileOptions, EditableFilesystem, Filesystem, ResourceForkSource,
+    CreateDirectoryOptions, CreateFileOptions, EditStatus, EditableFilesystem, Filesystem,
+    ResourceForkSource,
 };
 pub use fsck::{FsckIssue, FsckResult, FsckStats, OrphanedEntry, RepairReport};
 pub use hfs::{
@@ -369,6 +370,14 @@ pub fn in_place_resize_support<R: Read + Seek>(
             None => InPlaceResize::NoFilesystem,
         };
     }
+    if detected == "fat" && fat::lacks_bpb(reader, partition_offset) {
+        return InPlaceResize::Unsupported("FAT without a BPB (DOS 1.x)");
+    }
+    if detected == "ext" {
+        if let Some(why) = ext::resize_blocker(reader, partition_offset) {
+            return InPlaceResize::Unsupported(why);
+        }
+    }
     if IN_PLACE_RESIZABLE.contains(&detected) {
         // The pretty name if we have one, else the detector's own token.
         return InPlaceResize::Supported(fs_display_name(detected));
@@ -429,6 +438,39 @@ fn fs_display_name(detected: &str) -> &'static str {
         "profile" => "Lisa ProFile",
         "apfs" => "APFS",
         "squashfs" => "SquashFS",
+        "cramfs" => "cramfs",
+        "SIMH tape" => "SIMH tape",
+        "ISIS-II" => "ISIS-II",
+        "VZ-DOS" => "VZ-DOS",
+        "Sharp MZ" => "Sharp MZ",
+        "BK MicroDOS" => "BK MicroDOS",
+        "Thomson DOS" => "Thomson DOS",
+        "Opus Discovery" => "Opus Discovery",
+        "TR-DOS SCL" => "TR-DOS SCL",
+        "ZX Microdrive" => "ZX Microdrive",
+        "Adam EOS" => "Adam EOS",
+        "ZFS" => "ZFS",
+        "omfs" => "OMFS",
+        "ocfs2" => "OCFS2",
+        "TRSDOS" => "TRSDOS",
+        "SAMDOS" => "SAMDOS",
+        "Sedoric" => "Sedoric",
+        "N88-BASIC" => "N88-BASIC",
+        "SpartaDOS" => "SpartaDOS",
+        "MyDOS" => "MyDOS",
+        "uwbfs" => "UnixWare BFS",
+        "dump" => "dump(8) tape",
+        "f2fs" => "F2FS",
+        "nilfs2" => "NILFS2",
+        "gfs2" => "GFS2",
+        "ubifs" => "UBI / UBIFS",
+        "xiafs" => "Xia (1993 Linux)",
+        "extfs" => "extfs (1992 Linux)",
+        "rt11" => "RT-11",
+        "fatx" => "FATX",
+        "erofs" => "EROFS",
+        "jffs2" => "JFFS2",
+        "romfs" => "romfs",
         "mfs" => "MFS",
         "minix" => "Minix",
         "adfs" => "ADFS",
@@ -490,6 +532,130 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // until after the FAT heuristics risks a misclassification.
     if &sector0[0..4] == b"hsqs" {
         return "squashfs";
+    }
+    // cramfs: magic 0x28CD3D45 + "Compressed ROMFS" at byte 0, or at 512 behind a boot pad.
+    if fs_squashfs::cramfs::looks_like_cramfs(reader, partition_offset) {
+        return "cramfs";
+    }
+    // SIMH tape image: records with their length before and after.
+    if dsk_tape::simh::looks_like_simh(reader, partition_offset) {
+        return "SIMH tape";
+    }
+    // Intel ISIS-II: a directory whose first entry is itself.
+    if fs_8bit::isis::looks_like_isis(reader, partition_offset) {
+        return "ISIS-II";
+    }
+    // VTech Laser / VZ: raw tracks with their own sector marks.
+    if fs_8bit::vzdos::looks_like_vzdos(reader, partition_offset) {
+        return "VZ-DOS";
+    }
+    // Sharp MZ Disk BASIC: volume information in block 15, inverted or not.
+    if fs_8bit::sharpmz::looks_like_sharpmz(reader, partition_offset) {
+        return "Sharp MZ";
+    }
+    // Elektronika BK MicroDOS family: the mark at byte 100h.
+    if fs_8bit::bkdos::looks_like_bkdos(reader, partition_offset) {
+        return "BK MicroDOS";
+    }
+    // Thomson TO / MO: an allocation table on track 20 that reserves its own blocks.
+    if fs_8bit::thomson::looks_like_thomson(reader, partition_offset) {
+        return "Thomson DOS";
+    }
+    // Opus Discovery: a boot sector and catalogue that agree on the disk size.
+    if fs_8bit::opus::looks_like_opus(reader, partition_offset) {
+        return "Opus Discovery";
+    }
+    // TR-DOS .scl archives: a signature and headers that add up to the size.
+    if fs_8bit::scl::looks_like_scl(reader, partition_offset) {
+        return "TR-DOS SCL";
+    }
+    // ZX Microdrive cartridges: 543-byte records with sound checksums.
+    if fs_8bit::microdrive::looks_like_microdrive(reader, partition_offset) {
+        return "ZX Microdrive";
+    }
+    // Coleco Adam: a directory that starts with its volume, BOOT and itself.
+    if fs_8bit::adam::looks_like_adam(reader, partition_offset) {
+        return "Adam EOS";
+    }
+    // OMFS (Rio Karma, ReplayTV): a superblock at byte 256.
+    if fs_unix::omfs::looks_like_omfs(reader, partition_offset) {
+        return "omfs";
+    }
+    // OCFS2: an inode-shaped superblock in block 2, whatever the block size.
+    if fs_unix::ocfs2::looks_like_ocfs2(reader, partition_offset) {
+        return "ocfs2";
+    }
+    // TRS-80 DOSes: a directory whose names all match its hash table.
+    if fs_8bit::trsdos::looks_like_trsdos(reader, partition_offset) {
+        return "TRSDOS";
+    }
+    // SAM Coupe / +D: an 800 KiB disk whose files' sector chains can be followed.
+    if fs_8bit::samdos::looks_like_samdos(reader, partition_offset) {
+        return "SAMDOS";
+    }
+    // Oric Sedoric: a bitmap on track 20 that matches the image size.
+    if fs_8bit::sedoric::looks_like_sedoric(reader, partition_offset) {
+        return "Sedoric";
+    }
+    // NEC N88-BASIC: three equal allocation tables on the directory track.
+    if fs_8bit::n88::looks_like_n88(reader, partition_offset) {
+        return "N88-BASIC";
+    }
+    // Atari SpartaDOS: a boot sector that leads to a root directory.
+    if fs_8bit::sparta::looks_like_sparta(reader, partition_offset) {
+        return "SpartaDOS";
+    }
+    // MyDOS and double-density DOS 2: a VTOC, and file chains that hold together.
+    if fs_8bit::sparta::looks_like_mydos(reader, partition_offset) {
+        return "MyDOS";
+    }
+    // UnixWare / SCO boot filesystem: magic 1BADFACEh at byte 0.
+    if fs_unix::uwbfs::looks_like_uwbfs(reader, partition_offset) {
+        return "uwbfs";
+    }
+    // dump(8) tape of a Unix filesystem: a checksummed 1 KiB header.
+    if dsk_tape::dump::looks_like_dump(reader, partition_offset) {
+        return "dump";
+    }
+    // F2FS: magic 0xF2F52010 at 1 KiB (Android phones, SD cards).
+    if fs_unix::f2fs::looks_like_f2fs(reader, partition_offset) {
+        return "f2fs";
+    }
+    // NILFS2: magic 0x3434 at byte 1030, with a checksum.
+    if fs_unix::nilfs2::looks_like_nilfs2(reader, partition_offset) {
+        return "nilfs2";
+    }
+    // GFS2 cluster filesystem: metadata magic 0x01161970 at 64 KiB.
+    if fs_unix::gfs2::looks_like_gfs2(reader, partition_offset) {
+        return "gfs2";
+    }
+    // UBI flash image ("UBI#") or a bare UBIFS volume (node magic 0x06101831).
+    if fs_squashfs::ubifs::looks_like_ubi_or_ubifs(reader, partition_offset) {
+        return "ubifs";
+    }
+    // Linux xiafs (1993): magic 0x012FD16D at byte 572.
+    if fs_unix::early_linux::looks_like_xiafs(reader, partition_offset) {
+        return "xiafs";
+    }
+    // Original Linux extfs (1992): 0x137D where ext2 later put 0xEF53.
+    if fs_unix::early_linux::looks_like_extfs(reader, partition_offset) {
+        return "extfs";
+    }
+    // Xbox / Xbox 360 FATX partition dump: "FATX" or "XTAF" at byte 0.
+    if fs_pc::fatx::looks_like_fatx(reader, partition_offset) {
+        return "fatx";
+    }
+    // EROFS (Android system images, container layers): magic 0xE0F5E1E2 at byte 1024.
+    if fs_squashfs::erofs::looks_like_erofs(reader, partition_offset) {
+        return "erofs";
+    }
+    // JFFS2 flash dump: a node with magic 0x1985 and a good header CRC at byte 0.
+    if fs_squashfs::jffs2::looks_like_jffs2(reader, partition_offset) {
+        return "jffs2";
+    }
+    // Linux romfs: "-rom1fs-" at byte 0 (boot ROMs, tiny initrds).
+    if fs_unix::romfs::looks_like_romfs(reader, partition_offset) {
+        return "romfs";
     }
     // OS/2 HPFS: its boot block also begins with a JMP and a plausible 512/1
     // BPB, so it would be misclassified by the FAT heuristic below. Detect it
@@ -738,6 +904,11 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
         }
     }
 
+    // ZFS blanks everything above, so any of those is newer than a pool label that is still there.
+    if fs_squashfs::zfs::looks_like_zfs(reader, partition_offset) {
+        return "ZFS";
+    }
+
     // Apple DOS 3.3 VTOC at byte 0x11000 (track 17, sector 0). Same gate
     // as `partition::detect_superfloppy`: only fire on the exact 140 KB
     // Apple-II floppy geometry, since the VTOC offset would otherwise be
@@ -896,6 +1067,15 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
         }
     }
 
+    // Last resort: a FAT floppy with no BPB (DOS 1.x, Victor 9000, Acorn DOS), gated on exact size + FAT heads.
+    if fs_pc::fat_nobpb::infer_bpb(reader, partition_offset).is_some() {
+        return "fat";
+    }
+    // RT-11 has no magic: a sane directory segment chain at the home block's directory start.
+    if fs_dec::rt11::looks_like_rt11(reader, partition_offset) {
+        return "rt11";
+    }
+
     "unknown"
 }
 
@@ -924,6 +1104,19 @@ pub fn probe_0x83_fs_type<R: Read + Seek>(
         // Appliance images (Buildroot and friends) ship a SquashFS root in a
         // plain 0x83 partition.
         "squashfs" => Some("SquashFS"),
+        "cramfs" => Some("cramfs"),
+        "ZFS" => Some("ZFS"),
+        "omfs" => Some("omfs"),
+        "ocfs2" => Some("ocfs2"),
+        "f2fs" => Some("f2fs"),
+        "nilfs2" => Some("nilfs2"),
+        "gfs2" => Some("gfs2"),
+        "ubifs" => Some("ubifs"),
+        "xiafs" => Some("xiafs"),
+        "extfs" => Some("extfs"),
+        "erofs" => Some("erofs"),
+        "jffs2" => Some("jffs2"),
+        "romfs" => Some("romfs"),
         _ => None,
     }
 }
@@ -1494,6 +1687,7 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
             "LIF" => "LIF",
             s if s.starts_with(crate::partition::LVM_UNAVAILABLE) => "unavailable",
             s if s.starts_with(part_tables::lvm::LVM_RUNS) => "LVM volume",
+            s if s.starts_with(part_tables::lvm::MD_RUNS) => "RAID volume",
             "Apple_HFS" => "HFS",
             "Apple_HFSX" => "HFSX",
             "Apple_HFS+" => "HFS+",
@@ -2082,6 +2276,105 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "SIMH tape" => Ok(Box::new(dsk_tape::simh::SimhTape::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ISIS-II" => Ok(Box::new(fs_8bit::isis::open(reader, partition_offset)?)),
+                "VZ-DOS" => Ok(Box::new(fs_8bit::vzdos::open(reader, partition_offset)?)),
+                "Sharp MZ" => Ok(Box::new(fs_8bit::sharpmz::open(reader, partition_offset)?)),
+                "BK MicroDOS" => Ok(Box::new(fs_8bit::bkdos::open(reader, partition_offset)?)),
+                "Thomson DOS" => Ok(Box::new(fs_8bit::thomson::open(reader, partition_offset)?)),
+                "Opus Discovery" => Ok(Box::new(fs_8bit::opus::open(reader, partition_offset)?)),
+                "TR-DOS SCL" => Ok(Box::new(fs_8bit::scl::open(reader, partition_offset)?)),
+                "ZX Microdrive" => Ok(Box::new(fs_8bit::microdrive::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "Adam EOS" => Ok(Box::new(fs_8bit::adam::open(reader, partition_offset)?)),
+                "ZFS" => Ok(Box::new(fs_squashfs::zfs::ZfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "omfs" => Ok(Box::new(fs_unix::omfs::OmfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ocfs2" => Ok(Box::new(fs_unix::ocfs2::Ocfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "TRSDOS" => Ok(Box::new(fs_8bit::trsdos::open(reader, partition_offset)?)),
+                "SAMDOS" => Ok(Box::new(fs_8bit::samdos::open(reader, partition_offset)?)),
+                "Sedoric" => Ok(Box::new(fs_8bit::sedoric::open(reader, partition_offset)?)),
+                "N88-BASIC" => Ok(Box::new(fs_8bit::n88::open(reader, partition_offset)?)),
+                "SpartaDOS" => Ok(Box::new(fs_8bit::sparta::open_sparta(
+                    reader,
+                    partition_offset,
+                )?)),
+                "MyDOS" => Ok(Box::new(fs_8bit::sparta::open_mydos(
+                    reader,
+                    partition_offset,
+                )?)),
+                "uwbfs" => Ok(Box::new(fs_unix::uwbfs::UwbfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "dump" => Ok(Box::new(dsk_tape::dump::DumpFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "f2fs" => Ok(Box::new(fs_unix::f2fs::F2fsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "nilfs2" => Ok(Box::new(fs_unix::nilfs2::Nilfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "gfs2" => Ok(Box::new(fs_unix::gfs2::Gfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ubifs" => Ok(Box::new(fs_squashfs::ubifs::UbifsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "xiafs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "extfs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "rt11" => Ok(Box::new(fs_dec::rt11::Rt11Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                // FATX keeps no size of its own: the cluster count comes from the partition's.
+                "fatx" => Ok(Box::new(match partition_size.filter(|&s| s > 0) {
+                    Some(size) => {
+                        fs_pc::fatx::FatxFilesystem::open_sized(reader, partition_offset, size)?
+                    }
+                    None => fs_pc::fatx::FatxFilesystem::open(reader, partition_offset)?,
+                })),
+                "erofs" => Ok(Box::new(fs_squashfs::erofs::ErofsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "jffs2" => Ok(Box::new(fs_squashfs::jffs2::Jffs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "romfs" => Ok(Box::new(fs_unix::romfs::RomfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "btrfs" => Ok(Box::new(btrfs::BtrfsFilesystem::open(
                     reader,
                     partition_offset,
@@ -2291,6 +2584,58 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "cramfs" => Ok(Box::new(fs_squashfs::cramfs::CramfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ZFS" => Ok(Box::new(fs_squashfs::zfs::ZfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "omfs" => Ok(Box::new(fs_unix::omfs::OmfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ocfs2" => Ok(Box::new(fs_unix::ocfs2::Ocfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "f2fs" => Ok(Box::new(fs_unix::f2fs::F2fsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "nilfs2" => Ok(Box::new(fs_unix::nilfs2::Nilfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "gfs2" => Ok(Box::new(fs_unix::gfs2::Gfs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "ubifs" => Ok(Box::new(fs_squashfs::ubifs::UbifsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "xiafs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "extfs" => Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "erofs" => Ok(Box::new(fs_squashfs::erofs::ErofsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "jffs2" => Ok(Box::new(fs_squashfs::jffs2::Jffs2Filesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "romfs" => Ok(Box::new(fs_unix::romfs::RomfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "btrfs" => Ok(Box::new(btrfs::BtrfsFilesystem::open(
                     reader,
                     partition_offset,
@@ -2382,10 +2727,20 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
         )?)),
         // Minix (MBR type 0x81) and old Minix (0x80). The superblock magic is
         // validated in open(), so a mislabeled partition fails cleanly.
-        0x80 | 0x81 => Ok(Box::new(minix::MinixFilesystem::open(
-            reader,
-            partition_offset,
-        )?)),
+        0x80 | 0x81 => {
+            // 1992-93 Linux kept its Minix partition type when it moved to extfs or xiafs.
+            let mut reader = reader;
+            if fs_unix::early_linux::detect(&mut reader, partition_offset).is_some() {
+                return Ok(Box::new(fs_unix::early_linux::EarlyLinuxFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?));
+            }
+            Ok(Box::new(minix::MinixFilesystem::open(
+                reader,
+                partition_offset,
+            )?))
+        }
         // An unhandled type byte is not proof there is nothing here. MBR type
         // codes are a sprawl - the "hidden" FAT variants (0x11/0x14/0x1B/0x1C),
         // 0x27 for Windows RE, 0xEF for an ESP on an MBR disk - and no table
@@ -2470,6 +2825,44 @@ pub fn open_editable_filesystem<R: Read + Write + Seek + Send + 'static>(
     )
 }
 
+/// Refuse to edit one disk's share of a Linux RAID array whose data starts where the partition (or disk) does.
+fn refuse_raid_member<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+    len: Option<u64>,
+) -> Result<(), FilesystemError> {
+    let disk = reader.seek(SeekFrom::End(0))?;
+    let rows = |reader: &mut R| {
+        crate::partition::PartitionTable::detect(reader)
+            .map(|table| table.partitions())
+            .unwrap_or_default()
+    };
+    let len = len.or_else(|| {
+        let row = rows(reader).into_iter().find(|p| p.byte_offset() == offset);
+        row.map(|p| p.size_bytes)
+    });
+    let len = len.unwrap_or(disk.saturating_sub(offset));
+    let member = |reader: &mut R, start: u64, len: u64| {
+        part_tables::md::detect(reader, start, len).is_some_and(|m| m.data_offset == 0)
+    };
+    // The last partition's superblock can sit where the whole disk's would; then it is the partition's.
+    let found = member(reader, offset, len)
+        || member(reader, 0, disk)
+            && !rows(reader)
+                .iter()
+                .any(|p| p.byte_offset() > 0 && member(reader, p.byte_offset(), p.size_bytes));
+    if found {
+        return Err(FilesystemError::Unsupported(
+            "this is one disk of a Linux RAID array; changing it alone would damage the array \
+             or leave its copies different. If the array is gone, clear its superblock first \
+             (mdadm --zero-superblock)"
+                .into(),
+        ));
+    }
+    reader.seek(SeekFrom::Start(offset))?;
+    Ok(())
+}
+
 /// [`open_editable_filesystem`], told what the caller knows about the
 /// filesystem's surroundings. See [`EditContext`].
 pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
@@ -2480,6 +2873,9 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
     partition_type_string: Option<&str>,
 ) -> Result<Box<dyn EditableFilesystem>, FilesystemError> {
     let partition_len = edit_ctx.partition_len;
+    if !partition_type_string.is_some_and(crate::partition::is_lvm_type) {
+        refuse_raid_member(&mut reader, partition_offset, partition_len)?;
+    }
     // Set when the type string is one we have no arm for, so the type-byte
     // match below is entered in auto-detect mode instead of erroring out.
     let mut auto_detect = false;
@@ -2498,6 +2894,13 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                 };
                 let lv: Box<dyn crate::rbformats::ReadWriteSeek> = Box::new(lv);
                 return open_editable_filesystem_with(lv, 0, ctx, 0x00, None);
+            }
+            s if s.starts_with(part_tables::lvm::MD_RUNS) => {
+                return Err(FilesystemError::Unsupported(
+                    "this is one disk of a Linux RAID mirror; changing it alone would leave the \
+                     copies different without the array noticing"
+                        .into(),
+                ));
             }
             s if s.starts_with(crate::partition::LVM_UNAVAILABLE) => {
                 return Err(FilesystemError::Unsupported(
@@ -2611,6 +3014,9 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                 let dpb = cpm_diskdefs::preset_by_name(preset_name).ok_or_else(|| {
                     FilesystemError::Unsupported(format!("unknown CP/M DPB preset '{preset_name}'"))
                 })?;
+                if let Some(why) = dpb.read_only_reason() {
+                    return Err(FilesystemError::Unsupported(why.into()));
+                }
                 return Ok(Box::new(cpm::CpmFilesystem::open_with_dpb(
                     reader,
                     partition_offset,
@@ -2680,7 +3086,7 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
         0x00 => {
             let fs_type = detect_filesystem_type(&mut reader, partition_offset);
             match fs_type {
-                "fat" => Ok(Box::new(fat::FatFilesystem::open(
+                "fat" => Ok(Box::new(fat::FatFilesystem::open_editable(
                     reader,
                     partition_offset,
                 )?)),
@@ -2887,17 +3293,17 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
             }
         }
         // FAT12
-        0x01 => Ok(Box::new(fat::FatFilesystem::open(
+        0x01 => Ok(Box::new(fat::FatFilesystem::open_editable(
             reader,
             partition_offset,
         )?)),
         // FAT16
-        0x04 | 0x06 | 0x0E | 0x14 | 0x16 | 0x1E => Ok(Box::new(fat::FatFilesystem::open(
+        0x04 | 0x06 | 0x0E | 0x14 | 0x16 | 0x1E => Ok(Box::new(fat::FatFilesystem::open_editable(
             reader,
             partition_offset,
         )?)),
         // FAT32
-        0x0B | 0x0C | 0x1B | 0x1C => Ok(Box::new(fat::FatFilesystem::open(
+        0x0B | 0x0C | 0x1B | 0x1C => Ok(Box::new(fat::FatFilesystem::open_editable(
             reader,
             partition_offset,
         )?)),
@@ -2932,7 +3338,7 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
-                "fat" => Ok(Box::new(fat::FatFilesystem::open(
+                "fat" => Ok(Box::new(fat::FatFilesystem::open_editable(
                     reader,
                     partition_offset,
                 )?)),
@@ -3068,7 +3474,9 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
 ) -> Result<Box<dyn Filesystem>, FilesystemError> {
     match type_str {
         // An LV split into several runs: stitch them into one volume and detect by content.
-        s if s.starts_with(part_tables::lvm::LVM_RUNS) => {
+        s if s.starts_with(part_tables::lvm::LVM_RUNS)
+            || s.starts_with(part_tables::lvm::MD_RUNS) =>
+        {
             let runs = part_tables::lvm::decode_runs(s)
                 .ok_or_else(|| FilesystemError::Parse(format!("bad LV run list '{s}'")))?;
             let lv = part_tables::lvm::ExtentReader::new(reader, runs);
@@ -3533,7 +3941,9 @@ pub fn is_amiga_sfs_type(s: &str) -> bool {
 pub fn gate_type_byte_for_hint(fs_hint: &str) -> u8 {
     match fs_hint {
         "HFS" | "HFS+" | "HFSX" => 0xAF,
-        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" => 0x83,
+        "ext" | "btrfs" | "XFS" | "ReiserFS" | "UFS" | "JFS" | "squashfs" | "cramfs" | "ZFS"
+        | "omfs" | "ocfs2" | "f2fs" | "nilfs2" | "gfs2" | "ubifs" | "xiafs" | "extfs" | "erofs"
+        | "jffs2" | "romfs" => 0x83,
         "ProDOS" => 0xA8,
         "FAT" => 0x0C,
         "NTFS" | "exFAT" | "HPFS" => 0x07,
@@ -3688,6 +4098,39 @@ pub fn is_browsable_superfloppy(ptype: u8, type_name: &str) -> bool {
             // Appliance / live-CD SquashFS root, shipped with no partition
             // table.
             | "squashfs"
+            | "cramfs"
+            | "SIMH tape"
+            | "ISIS-II"
+            | "VZ-DOS"
+            | "Sharp MZ"
+            | "BK MicroDOS"
+            | "Thomson DOS"
+            | "Opus Discovery"
+            | "TR-DOS SCL"
+            | "ZX Microdrive"
+            | "Adam EOS"
+            | "ZFS"
+            | "omfs"
+            | "ocfs2"
+            | "TRSDOS"
+            | "SAMDOS"
+            | "Sedoric"
+            | "N88-BASIC"
+            | "SpartaDOS"
+            | "MyDOS"
+            | "uwbfs"
+            | "dump"
+            | "f2fs"
+            | "nilfs2"
+            | "gfs2"
+            | "ubifs"
+            | "xiafs"
+            | "extfs"
+            | "rt11"
+            | "fatx"
+            | "erofs"
+            | "jffs2"
+            | "romfs"
             | "EFS"
             // A bare EFS v1 volume names itself in full; "EFS" above is IRIX 5.3+.
             | "SGI EFS v1"
@@ -3812,7 +4255,9 @@ pub fn partition_is_browsable(ptype: u8, type_string: Option<&str>, type_name: &
     // An ICON / LEXICON disk types its QNX 2 partitions 07, 08 and 09; the table names them.
     let unavailable = type_string.is_some_and(|s| s.starts_with(crate::partition::LVM_UNAVAILABLE));
     type_name == "QNX 2"
-        || (type_name.starts_with(crate::partition::LVM2_ROW) && !unavailable)
+        || ((type_name.starts_with(crate::partition::LVM2_ROW)
+            || type_name.starts_with(crate::partition::MD_ROW))
+            && !unavailable)
         || is_browsable_type(ptype)
         || is_fat_name(type_name)
         || is_browsable_type_string(type_string)
@@ -4580,6 +5025,39 @@ mod tests {
             "TI-99",
             "Oric Jasmin",
             "squashfs",
+            "cramfs",
+            "SIMH tape",
+            "ISIS-II",
+            "VZ-DOS",
+            "Sharp MZ",
+            "BK MicroDOS",
+            "Thomson DOS",
+            "Opus Discovery",
+            "TR-DOS SCL",
+            "ZX Microdrive",
+            "Adam EOS",
+            "ZFS",
+            "omfs",
+            "ocfs2",
+            "TRSDOS",
+            "SAMDOS",
+            "Sedoric",
+            "N88-BASIC",
+            "SpartaDOS",
+            "MyDOS",
+            "uwbfs",
+            "dump",
+            "f2fs",
+            "nilfs2",
+            "gfs2",
+            "ubifs",
+            "xiafs",
+            "extfs",
+            "rt11",
+            "fatx",
+            "erofs",
+            "jffs2",
+            "romfs",
             // R-009 / R-017: `detect_superfloppy` had no probe for these, so a
             // bare dump failed partition-table detection outright.
             "JFS",
@@ -4810,6 +5288,57 @@ mod tests {
         assert!(err.to_string().contains("cannot shrink"), "{err}");
         // Growing leaves the old volume intact inside the bigger partition.
         resize_filesystem_from(&mut cursor, 0, None, 1 << 19, 1 << 20, &mut |_| {}).unwrap();
+    }
+
+    /// Only the pool's labels in the first 512 KiB are left when a new filesystem misses them.
+    #[test]
+    fn a_stale_pool_label_does_not_hide_a_newer_filesystem() {
+        let packed = std::fs::read("tests/fixtures/zfs/legacy.img.zst").unwrap();
+        let pool = zstd::decode_all(&packed[..]).unwrap();
+        let detect =
+            |img: Vec<u8>| crate::fs::detect_filesystem_type(&mut Cursor::new(img), 0).to_string();
+        assert_eq!(detect(pool.clone()), "ZFS");
+        let mut xfs = Cursor::new(vec![0u8; 64 << 20]);
+        fs_xfs::xfs::format::write_blank_xfs(&mut xfs, 0, 64 << 20, "new").unwrap();
+        for (mut img, want) in [
+            (xfs.into_inner(), "xfs"),
+            (
+                fs_unix::ext_format::create_blank_ext4(64 << 20, "new").unwrap(),
+                "ext",
+            ),
+        ] {
+            // Where the new filesystem wrote nothing, the pool's label shows through.
+            let stale = &pool[..512 << 10];
+            for (new, old) in img.iter_mut().zip(stale).skip(8192) {
+                if *new == 0 {
+                    *new = *old;
+                }
+            }
+            assert_eq!(detect(img), want);
+        }
+    }
+
+    /// Their side order is in doubt, so a write could land on the real directory.
+    #[test]
+    fn disputed_cpm86_formats_open_but_do_not_edit() {
+        for (name, len) in [
+            ("cpm86_320k", 327_680),
+            ("cpm86_720k", 737_280),
+            ("cpm86_1440k", 1_474_560),
+        ] {
+            let ty = format!("cpm:{name}");
+            let img = Cursor::new(vec![0xE5u8; len]);
+            assert!(
+                open_filesystem(img.clone(), 0, 0, Some(&ty)).is_ok(),
+                "{ty}"
+            );
+            assert!(
+                open_editable_filesystem(img, 0, 0, Some(&ty)).is_err(),
+                "{ty}"
+            );
+        }
+        let img = Cursor::new(vec![0xE5u8; 163_840]);
+        assert!(open_editable_filesystem(img, 0, 0, Some("cpm:cpm86_160k")).is_ok());
     }
 
     /// A type naming a filesystem detection cannot see is one with no resizer, not "nothing" (FSG-003).

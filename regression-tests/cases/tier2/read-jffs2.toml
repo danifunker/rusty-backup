@@ -1,0 +1,37 @@
+# Tier 2 — JFFS2, the log-structured flash filesystem of routers and embedded boards.
+#
+# Both images come from mtd-utils mkfs.jffs2 run on one tree (zlib + rtime nodes, 16 KiB erase
+# blocks, padded): little-endian, and big-endian (-b). Every file must extract byte for byte.
+
+[meta]
+tier = 2
+group = "fs.jffs2"
+description = "Open, list and extract JFFS2 flash images of both byte orders."
+
+[[case]]
+id = "read.jffs2.le"
+env = { TZ = "UTC" }
+description = "A little-endian JFFS2 image lists and extracts its tree"
+fixture = "fs.jffs2.le.image"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["jffs2"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["link-to-text -> sub/text.txt", "emptydir", "runs.bin"]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "050ea403ae412613f548c574d0b6a72a90470dd201958805e9e6195404f36ef6" }]
+
+[[case]]
+id = "read.jffs2.big-endian"
+env = { TZ = "UTC" }
+description = "A big-endian JFFS2 image reads the same files"
+fixture = "fs.jffs2.be.image"
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "6aa1de9b975beedb098accf6857c0981522502cf7b1d2dacb2010344782cca24" }]

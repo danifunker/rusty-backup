@@ -1,0 +1,54 @@
+# Tier 2 - ZFS pools made by OpenZFS.
+
+[meta]
+tier = 2
+group = "fs.zfs"
+description = "Open, list and extract from ZFS pools; refuse one that needs other disks."
+
+[[case]]
+id = "read.zfs.features"
+description = "A file extracts exactly from the features pool"
+fixture = "fs.zfs.features"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ZFS"]
+[[case.step]]
+args = ["get", "{fixture}", "/gzip/seq.txt", "{scratch}/seq.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/seq.txt", sha256 = "771c3995129ed087c7336651f32a510b009e3c9d2190f13bda69d91dd91a257e" }]
+
+[[case]]
+id = "read.zfs.legacy"
+description = "A file extracts exactly from the legacy pool"
+fixture = "fs.zfs.legacy"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ZFS"]
+[[case.step]]
+args = ["get", "{fixture}", "/seq.txt", "{scratch}/seq.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/seq.txt", sha256 = "771c3995129ed087c7336651f32a510b009e3c9d2190f13bda69d91dd91a257e" }]
+
+[[case]]
+id = "read.zfs.gang"
+description = "A file extracts exactly from the gang pool"
+fixture = "fs.zfs.gang"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ZFS"]
+[[case.step]]
+args = ["get", "{fixture}", "/seq.txt", "{scratch}/seq.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/seq.txt", sha256 = "771c3995129ed087c7336651f32a510b009e3c9d2190f13bda69d91dd91a257e" }]
+
+[[case]]
+id = "refuse.zfs.raidz"
+description = "One disk of a RAID-Z set is named and refused"
+fixture = "fs.zfs.raidz"
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 1
+stderr_contains = ["raidz"]

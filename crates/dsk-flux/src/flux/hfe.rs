@@ -45,8 +45,14 @@ pub fn parse(data: &[u8]) -> Result<Vec<FluxTrack>, String> {
             while todo > 0 {
                 let n = todo.min(256);
                 let off = b * 512 + side * 256;
+                // MAME leaves the file's last block short; only a track's final piece may be cut.
+                let end = if todo == n {
+                    data.len().min(off + n)
+                } else {
+                    off + n
+                };
                 let chunk = data
-                    .get(off..off + n)
+                    .get(off..end)
                     .ok_or_else(|| format!("HFE: cylinder {cyl} runs past the end"))?;
                 // Reverse each byte so bits read MSB first, as the v3 opcodes expect.
                 bytes.extend(chunk.iter().map(|x| x.reverse_bits()));
@@ -150,7 +156,7 @@ mod tests {
         img[18..20].copy_from_slice(&1u16.to_le_bytes());
         img[512..514].copy_from_slice(&2u16.to_le_bytes());
         img[514..516].copy_from_slice(&((bytes.len() * 2) as u16).to_le_bytes());
-        let mut track = vec![0u8; 512];
+        let mut track = vec![0u8; bytes.len().max(512)];
         for (k, &b) in bytes.iter().enumerate() {
             track[k] = b.reverse_bits();
         }
@@ -181,6 +187,18 @@ mod tests {
             tracks[0].intervals_ns,
             vec![4000, 12000, 2000, 2000, 2000, 2000]
         );
+    }
+
+    #[test]
+    fn only_the_last_piece_of_a_track_may_be_cut() {
+        let mut img = v1(&[0x49; 300]);
+        img.resize(1024 + 1024, 0);
+        img[1024 + 512..].fill(0x92);
+        // 300 bytes are 256 in the first block and 44 in the second.
+        img.truncate(1024 + 512 + 40);
+        assert!(parse(&img).is_ok());
+        img.truncate(1024 + 200);
+        assert!(parse(&img).is_err());
     }
 
     #[test]

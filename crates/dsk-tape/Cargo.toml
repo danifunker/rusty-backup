@@ -1,18 +1,22 @@
 [package]
 name = "dsk-tape"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Tape images as browsable, editable trees; first format: Sun QIC tapes (SUN2TAPE .qic)"
+description = "Tape images as browsable, editable trees; Sun QIC tapes (SUN2TAPE .qic), SIMH .tap and dump(8) backups"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["tape", "sun", "qic", "disk-image", "retro"]
 categories = ["filesystem", "emulators"]
 
 [features]
-default = ["native-zstd", "sun2tape"]
+default = ["dump", "native-zstd", "simh", "sun2tape"]
+# dump(8) backups of BSD, SunOS and Linux filesystems.
+dump = ["dep:flate2"]
+# SIMH .tap images: tape files, tar archives, ANSI and IBM labels.
+simh = []
 # Sun QIC tapes: tar sections (plain or compress(1)-ed) and UFS miniroots. The compress(1)
 # codec comes from arc-mac, which is MIT AND LGPL.
 sun2tape = ["dep:arc-mac", "dep:fs-tar", "dep:fs-unix", "dep:tar"]
@@ -30,4 +34,8 @@ tempfile = "3"
 arc-mac = { path = "../arc-mac", version = "0.5", optional = true }
 fs-tar = { path = "../fs-tar", version = "0.3", default-features = false, features = ["mem-archive"], optional = true }
 fs-unix = { path = "../fs-unix", version = "0.3", default-features = false, features = ["ufs"], optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 tar = { version = "0.4", optional = true }
+
+[dev-dependencies]
+zstd = ">=0.13, <0.15"

@@ -203,6 +203,29 @@ fn folder_options(format: ExportFormat, fork_mode: ResourceForkMode) -> rb_fsexp
     opts
 }
 
+/// Why a special entry is a loss: its reader could not read it. `None` for devices, pipes and the like.
+pub(crate) fn unreadable_reason(entry: &FileEntry) -> Option<&str> {
+    const NODES: [&str; 7] = [
+        "device",
+        "fifo",
+        "pipe",
+        "socket",
+        "special file",
+        "whiteout",
+        "door",
+    ];
+    let kind = entry.special_type.as_deref()?;
+    (!NODES.iter().any(|n| kind.contains(n))).then_some(kind)
+}
+
+/// Log a special entry an export leaves out.
+fn log_special(entry: &FileEntry) {
+    match unreadable_reason(entry) {
+        Some(why) => log::warn!("Skipped {}: {why}", entry.path),
+        None => log::info!("Skipped special file {}", entry.path),
+    }
+}
+
 /// A folder export as the extractor's host: progress, cancel and the per-file compressors.
 struct FolderHost<'a, 'b> {
     format: ExportFormat,
@@ -220,6 +243,10 @@ impl rb_fsexporter::Host for FolderHost<'_, '_> {
         self.summary.files += 1;
         self.summary.bytes = self.summary.bytes.saturating_add(entry.size);
         (self.progress)(&entry.path, self.summary.files, self.summary.bytes);
+    }
+
+    fn special(&mut self, entry: &FileEntry) {
+        log_special(entry);
     }
 
     // A folder keeps its own name with any leading or trailing '/' trimmed.
@@ -514,7 +541,8 @@ fn zip_recurse<W: Write + std::io::Seek>(
                 summary.bytes = summary.bytes.saturating_add(data.len() as u64);
                 progress(&e.path, summary.files, summary.bytes);
             }
-            EntryType::Symlink | EntryType::Special => {}
+            EntryType::Special => log_special(e),
+            EntryType::Symlink => {}
         }
     }
     Ok(())
@@ -789,7 +817,8 @@ fn export_nodes(
                 }
             }
             EntryType::File => nodes.push(ExportNode::File(Box::new(e.clone()))),
-            EntryType::Symlink | EntryType::Special => {}
+            EntryType::Special => log_special(e),
+            EntryType::Symlink => {}
         }
     }
     Ok(nodes)
@@ -810,6 +839,21 @@ fn mac_dates(e: &FileEntry) -> MacFileDates {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn devices_are_not_losses_and_damage_is() {
+        let special = |kind: &str| FileEntry::new_special("x".into(), "/x".into(), 1, kind.into());
+        for kind in ["char device", "block device", "fifo", "socket"] {
+            assert_eq!(unreadable_reason(&special(kind)), None, "{kind}");
+        }
+        for kind in [
+            "unreadable inode",
+            "not on this tape",
+            "a GNU sparse file, not supported",
+        ] {
+            assert_eq!(unreadable_reason(&special(kind)), Some(kind));
+        }
+    }
+
     #[test]
     fn a_cancelled_tar_stops_at_its_next_write() {
         use std::cell::Cell;

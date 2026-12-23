@@ -303,7 +303,7 @@ jobs:
     # hardware; the x64 leg is build-only (no native x86_64 execution here).
     runs-on: ${{ github.event.inputs.runner_image || 'xcode-27' }}
     # Guard against a hung `actions/cache` sitting for the default 6 hours.
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       HAS_SIGNING_CERT: ${{ secrets.MACOS_CERTIFICATE != '' }}
       # See build-windows: keep APP_VERSION consistent across Test and Build.
@@ -1156,14 +1156,15 @@ jobs:
       # then execs the binary while the first is still linking it, before the linker has
       # set the executable bit. That surfaces as "Unable to run process ... Permission
       # denied" partway through the graph. The build is incremental, so a retry resumes
-      # from the completed crates and gets past it. This is a mitigation, not a cure: the
-      # race is upstream, and docs/solaris9-open-items.md tracks it.
+      # from the completed crates; it runs one job at a time, because a parallel retry can
+      # lose the same race again. This is a mitigation, not a cure: the race is upstream,
+      # and docs/solaris9-open-items.md tracks it.
       - name: Build rb-cli for ${{ matrix.target }}
         if: steps.gate.outputs.run == 'true'
         run: |
           RELEASE_VERSION="$VER" scripts/build-sol9.sh vendor
           if ! RELEASE_VERSION="$VER" scripts/build-sol9.sh sol9; then
-            echo "::warning::sol9 stage failed; retrying once (minicargo build-script race)"
+            echo "::warning::sol9 stage failed; retrying once, one job at a time (minicargo build-script race)"
             # The losing worker leaves the build-script marker behind with an
             # empty OUT_DIR, so a bare retry trusts the marker, skips re-running
             # the script and dies on output that was never written ("Unable to
@@ -1171,7 +1172,7 @@ jobs:
             # retrying. Drop every build-script artifact so they genuinely re-run;
             # they are seconds each, and the expensive crate compiles stay.
             rm -rf "$SOL9_OUT"/build_* "$SOL9_OUT"/host/build_*
-            RELEASE_VERSION="$VER" scripts/build-sol9.sh sol9
+            JOBS=1 RELEASE_VERSION="$VER" scripts/build-sol9.sh sol9
           fi
           RELEASE_VERSION="$VER" scripts/build-sol9.sh dist
           ls -lh dist/rb-cli-sol9.tar.gz

@@ -182,6 +182,18 @@ crates/fs-unix/src/minix*	case:minix
 crates/fs-unix/src/ofs*	case:ofs
 crates/fs-unix/src/reiserfs*	case:reiser
 crates/fs-unix/src/vxfs*	case:vxfs
+crates/fs-unix/src/romfs*	case:romfs
+crates/fs-unix/src/uwbfs*	case:uwbfs
+crates/fs-unix/src/omfs*	case:omfs
+crates/fs-unix/src/ocfs2*	case:ocfs2
+crates/dsk-vm/src/ewf*	case:ewf
+crates/dsk-vm/src/aff*	case:convert.aff
+crates/dsk-vm/src/pc98*	case:pc98
+crates/fs-unix/src/f2fs*	case:f2fs
+crates/fs-unix/src/nilfs2*	case:nilfs2
+crates/fs-unix/src/gfs2*	case:gfs2
+crates/fs-unix/src/unix_common/block_reader*	case:f2fs,nilfs2,gfs2,early-linux
+crates/fs-unix/src/early_linux*	case:early-linux
 crates/fs-unix/src/unix_common*	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs,xfs emu:ufs
 crates/fs-unix/Cargo.toml	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs
 crates/fs-unix/src/lib.rs	case:ufs,ext,bfs,efs,jfs,minix,ofs,vxfs
@@ -196,6 +208,7 @@ crates/fs-mac/src/fork_export*	case:mac.,fork
 crates/fs-mac/src/mac_*	case:hfs,mac.
 crates/fs-mac/Cargo.toml	case:hfs,mfs,lisa,mac.
 crates/fs-mac/src/lib.rs	case:hfs,mfs,lisa,mac.
+crates/fs-pc/src/fatx*	case:fatx
 crates/fs-pc/src/fat*	case:fat emu:fat
 crates/fs-pc/src/exfat*	case:exfat
 crates/fs-pc/src/ntfs*	case:ntfs emu:ntfs
@@ -204,19 +217,20 @@ crates/fs-pc/src/layout_preserving*	case:fat,ntfs,exfat,roundtrip
 crates/fs-pc/src/patch*	case:fat,ntfs,roundtrip,resize
 crates/fs-pc/Cargo.toml	case:fat,exfat,ntfs,human68k
 crates/fs-pc/src/lib.rs	case:fat,exfat,ntfs,human68k
-crates/fs-8bit/*	case:cbm,dfs,atari-dos,os9,qdos,lif,dragon,rsdos,trdos,ti99,oric,floppy. test:fs_e2e_suite
+crates/fs-8bit/*	case:eightbit,cbm,dfs,atari-dos,os9,qdos,lif,dragon,rsdos,trdos,ti99,oric,floppy. test:fs_e2e_suite
 crates/fs-amiga/*	case:affs,pfs3,sfs,adf,rdb
 crates/fs-apfs/*	case:apfs
 crates/fs-apple2/*	case:prodos,apple-dos,ucsd,woz test:fs_e2e_suite
 crates/fs-cpm/*	case:cpm test:fs_e2e_suite
 crates/fs-adfs/*	case:adfs
 crates/fs-hpfs/*	case:hpfs
+crates/fs-dec/src/rt11*	case:rt11
 crates/fs-dec/*	case:ods
 crates/fs-apollo/*	case:apollo,domain
 crates/fs-mac-unicode/*	case:hfsplus,hfs
 crates/fs-qnx/*	case:qnx4,qnx6
 crates/qnx2fs/*	case:qnx2 emu:qnx2
-crates/fs-squashfs/*	case:squashfs
+crates/fs-squashfs/*	case:squashfs,cramfs,jffs2,erofs,ubifs,zfs
 crates/fs-tar/*	case:tar,archive
 crates/fs-xerox/*	case:alto,xerox
 crates/fs-xfs/*	case:xfs
@@ -224,12 +238,16 @@ crates/arc-mac/*	case:read.archive,mac.,issue10
 crates/dsk-apple/*	case:woz,dc42,moof,2mg,floppy.
 crates/dsk-clonezilla/*	case:clonezilla
 crates/dsk-dmg/*	case:dmg,ndif,sparseimage
-crates/dsk-floppy/*	case:floppy.,fmt.,ima,d88,g64,imd
+crates/dsk-floppy/src/td0*	case:td0
+crates/dsk-floppy/src/cqm*	case:cqm
+crates/dsk-floppy/*	case:eightbit,floppy.,fmt.,ima,d88,g64,imd,td0,cqm
 crates/dsk-flux/*	case:flux,kryoflux,qnx2.icon
 crates/dsk-ghost/*	case:gho
 crates/dsk-imz/*	case:imz
-crates/dsk-tape/*	case:sun-tape,tape
-crates/dsk-vm/*	case:vmdk,vhd,qcow,backup.container
+crates/dsk-tape/src/dump*	case:dump
+crates/dsk-tape/*	case:sun-tape,tape,tap.,dump
+crates/dsk-vm/src/mapped*	case:vm-disk
+crates/dsk-vm/*	case:vmdk,vhd,qcow,vm-disk,backup.container
 crates/rb-fsexporter/*	case:export
 crates/rb-fsimporter/*	case:import,flow.build,optical.new
 crates/sgi-disk/*	case:sgi,efs,xfs,irix

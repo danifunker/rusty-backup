@@ -28,7 +28,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -349,6 +349,20 @@ fn get_available_space(mount_point: &Path) -> u64 {
 // Public API
 // ---------------------------------------------------------------------------
 
+/// The disks holding `/`, which on a Mac started from an external drive are not internal.
+fn startup_disks() -> &'static [String] {
+    static DISKS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    DISKS.get_or_init(|| {
+        let info = std::process::Command::new("/usr/sbin/diskutil")
+            .args(["info", "-plist", "/"])
+            .output();
+        info.map_or_else(
+            |_| Vec::new(),
+            |o| super::darwin_devices::disks_in_diskutil_info(&String::from_utf8_lossy(&o.stdout)),
+        )
+    })
+}
+
 /// Enumerate devices using IOKit for disk discovery and DiskArbitration for properties.
 pub fn enumerate_devices() -> Vec<DiskDevice> {
     let session = unsafe { DASession::new(None) };
@@ -407,7 +421,8 @@ pub fn enumerate_devices() -> Vec<DiskDevice> {
             }
         }
 
-        let is_system = desc.is_internal && !desc.is_removable;
+        let is_system =
+            (desc.is_internal && !desc.is_removable) || startup_disks().contains(&whole.bsd_name);
 
         devices.push(DiskDevice {
             name: whole.bsd_name.clone(),
@@ -542,18 +557,33 @@ fn da_unmount_disk_attempt(bsd_name: &str, attempt: u32) -> Result<()> {
 /// claim or interact with the disk. The claim session is scheduled on the
 /// **main run loop** (GUI event loop) so the release-denial callback fires
 /// even while the worker thread does blocking I/O.
-pub(crate) struct DiskClaim {
+///
+/// Clones share one claim, released with the last of them.
+#[derive(Clone)]
+pub(crate) struct DiskClaim(#[allow(dead_code)] Arc<HeldClaim>);
+
+struct HeldClaim {
     _session: objc2_core_foundation::CFRetained<DASession>,
     disk: objc2_core_foundation::CFRetained<DADisk>,
     main_run_loop: objc2_core_foundation::CFRetained<CFRunLoop>,
 }
 
-// Safety: DiskClaim only holds CF objects that are thread-safe (CFRetained
+// Safety: HeldClaim only holds CF objects that are thread-safe (CFRetained
 // pointers to immutable Core Foundation types). DADiskUnclaim and
 // CFRunLoop unschedule are safe to call from any thread.
-unsafe impl Send for DiskClaim {}
+unsafe impl Send for HeldClaim {}
+unsafe impl Sync for HeldClaim {}
 
-impl Drop for DiskClaim {
+/// Claims this process holds. Asking DiskArbitration again would be refused, by ourselves.
+static HELD_CLAIMS: Mutex<Vec<(String, Weak<HeldClaim>)>> = Mutex::new(Vec::new());
+
+fn held_claims() -> std::sync::MutexGuard<'static, Vec<(String, Weak<HeldClaim>)>> {
+    let mut held = HELD_CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|(_, claim)| claim.strong_count() > 0);
+    held
+}
+
+impl Drop for HeldClaim {
     fn drop(&mut self) {
         unsafe {
             let mode = kCFRunLoopDefaultMode.unwrap();
@@ -588,6 +618,17 @@ unsafe extern "C-unwind" fn claim_release_deny(
 ///
 /// Non-fatal: returns `Ok(None)` if the claim fails.
 fn da_claim_disk(bsd_name: &str) -> Result<Option<DiskClaim>> {
+    // One at a time, so two steps starting together don't race to claim the same disk.
+    static CLAIMING: Mutex<()> = Mutex::new(());
+    let _turn = CLAIMING.lock().unwrap_or_else(|e| e.into_inner());
+    let ours = held_claims()
+        .iter()
+        .find(|(name, _)| name == bsd_name)
+        .and_then(|(_, claim)| claim.upgrade());
+    if let Some(claim) = ours {
+        log::debug!("DA: {bsd_name} is already claimed by an earlier step - sharing that claim");
+        return Ok(Some(DiskClaim(claim)));
+    }
     // Fast path: the main run loop, which the GUI pumps. Short deadline — if
     // nobody is pumping it (rb-cli, rb-cli tui), the callback will never arrive
     // and waiting the full timeout just stalls the caller for nothing.
@@ -723,11 +764,13 @@ fn da_claim_disk_on(
 
     log::info!("DA: claimed {} for exclusive access", bsd_name);
 
-    Ok(Some(DiskClaim {
+    let claim = Arc::new(HeldClaim {
         _session: session,
         disk,
         main_run_loop,
-    }))
+    });
+    held_claims().push((bsd_name.to_string(), Arc::downgrade(&claim)));
+    Ok(Some(DiskClaim(claim)))
 }
 
 // ---------------------------------------------------------------------------

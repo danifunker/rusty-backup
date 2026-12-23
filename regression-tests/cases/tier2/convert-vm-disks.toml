@@ -1,0 +1,87 @@
+# Tier 2 - read-only VM disks (VDI, VHDX, Parallels, QED) made by qemu-img from one raw disk.
+
+[meta]
+tier = 2
+group = "container.vm-disk"
+description = "Convert each VM disk back to the raw disk it was made from."
+
+[[case]]
+id = "convert.vm-disk.dynamic.vhdx"
+description = "dynamic.vhdx converts back to the exact raw disk"
+fixture = "vm-disk.dynamic.vhdx"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/dynamic.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.fixed.vhdx"
+description = "fixed.vhdx converts back to the exact raw disk"
+fixture = "vm-disk.fixed.vhdx"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/fixed.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.parallels-64k.hds"
+description = "parallels-64k.hds converts back to the exact raw disk"
+fixture = "vm-disk.parallels-64k.hds"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/parallels-64k.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.parallels.hds"
+description = "parallels.hds converts back to the exact raw disk"
+fixture = "vm-disk.parallels.hds"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/parallels.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.qed-8k.qed"
+description = "qed-8k.qed converts back to the exact raw disk"
+fixture = "vm-disk.qed-8k.qed"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/qed-8k.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.qed.qed"
+description = "qed.qed converts back to the exact raw disk"
+fixture = "vm-disk.qed.qed"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/qed.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.small-blocks.vhdx"
+description = "small-blocks.vhdx converts back to the exact raw disk"
+fixture = "vm-disk.small-blocks.vhdx"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/small-blocks.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.static.vdi"
+description = "static.vdi converts back to the exact raw disk"
+fixture = "vm-disk.static.vdi"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/static.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]
+
+[[case]]
+id = "convert.vm-disk.vdi.vdi"
+description = "vdi.vdi converts back to the exact raw disk"
+fixture = "vm-disk.vdi.vdi"
+[[case.step]]
+args = ["convert", "{fixture}", "{scratch}/out", "--format", "raw"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out/vdi.img", sha256 = "e2f8fb2a111217f32111c742a0fc138b67a931f32ed637c505261a6666caddb1" }]

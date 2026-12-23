@@ -176,6 +176,134 @@ pub(super) fn detect_superfloppy(
         return Some("squashfs".to_string());
     }
     let _ = reader.seek(SeekFrom::Start(0));
+    // cramfs (initrds, router firmware): magic + "Compressed ROMFS" at byte 0 or 512.
+    if fs_squashfs::cramfs::looks_like_cramfs(reader, 0) {
+        return Some("cramfs".to_string());
+    }
+    // SIMH tape image: records with their length before and after.
+    if dsk_tape::simh::looks_like_simh(reader, 0) {
+        return Some("SIMH tape".to_string());
+    }
+    // Intel ISIS-II: a directory whose first entry is itself.
+    if fs_8bit::isis::looks_like_isis(reader, 0) {
+        return Some("ISIS-II".to_string());
+    }
+    // VTech Laser / VZ: raw tracks with their own sector marks.
+    if fs_8bit::vzdos::looks_like_vzdos(reader, 0) {
+        return Some("VZ-DOS".to_string());
+    }
+    // Sharp MZ Disk BASIC: volume information in block 15, inverted or not.
+    if fs_8bit::sharpmz::looks_like_sharpmz(reader, 0) {
+        return Some("Sharp MZ".to_string());
+    }
+    // Elektronika BK MicroDOS family: the mark at byte 100h.
+    if fs_8bit::bkdos::looks_like_bkdos(reader, 0) {
+        return Some("BK MicroDOS".to_string());
+    }
+    // Thomson TO / MO: an allocation table on track 20 that reserves its own blocks.
+    if fs_8bit::thomson::looks_like_thomson(reader, 0) {
+        return Some("Thomson DOS".to_string());
+    }
+    // Opus Discovery: a boot sector and catalogue that agree on the disk size.
+    if fs_8bit::opus::looks_like_opus(reader, 0) {
+        return Some("Opus Discovery".to_string());
+    }
+    // TR-DOS .scl archives: a signature and headers that add up to the size.
+    if fs_8bit::scl::looks_like_scl(reader, 0) {
+        return Some("TR-DOS SCL".to_string());
+    }
+    // ZX Microdrive cartridges: 543-byte records with sound checksums.
+    if fs_8bit::microdrive::looks_like_microdrive(reader, 0) {
+        return Some("ZX Microdrive".to_string());
+    }
+    // Coleco Adam: a directory that starts with its volume, BOOT and itself.
+    if fs_8bit::adam::looks_like_adam(reader, 0) {
+        return Some("Adam EOS".to_string());
+    }
+    // ZFS: a pool label with a name and a device tree, 16 KiB in.
+    if fs_squashfs::zfs::looks_like_zfs(reader, 0) {
+        return Some("ZFS".to_string());
+    }
+    // OMFS (Rio Karma, ReplayTV): a superblock at byte 256.
+    if fs_unix::omfs::looks_like_omfs(reader, 0) {
+        return Some("omfs".to_string());
+    }
+    // OCFS2: an inode-shaped superblock in block 2, whatever the block size.
+    if fs_unix::ocfs2::looks_like_ocfs2(reader, 0) {
+        return Some("ocfs2".to_string());
+    }
+    // TRS-80 DOSes: a directory whose names all match its hash table.
+    if fs_8bit::trsdos::looks_like_trsdos(reader, 0) {
+        return Some("TRSDOS".to_string());
+    }
+    // SAM Coupe / +D: an 800 KiB disk whose files' sector chains can be followed.
+    if fs_8bit::samdos::looks_like_samdos(reader, 0) {
+        return Some("SAMDOS".to_string());
+    }
+    // Oric Sedoric: a bitmap on track 20 that matches the image size.
+    if fs_8bit::sedoric::looks_like_sedoric(reader, 0) {
+        return Some("Sedoric".to_string());
+    }
+    // NEC N88-BASIC: three equal allocation tables on the directory track.
+    if fs_8bit::n88::looks_like_n88(reader, 0) {
+        return Some("N88-BASIC".to_string());
+    }
+    // Atari SpartaDOS: a boot sector that leads to a root directory.
+    if fs_8bit::sparta::looks_like_sparta(reader, 0) {
+        return Some("SpartaDOS".to_string());
+    }
+    // MyDOS and double-density DOS 2: a VTOC, and file chains that hold together.
+    if fs_8bit::sparta::looks_like_mydos(reader, 0) {
+        return Some("MyDOS".to_string());
+    }
+    // UnixWare / SCO boot filesystem: magic 1BADFACEh at byte 0.
+    if fs_unix::uwbfs::looks_like_uwbfs(reader, 0) {
+        return Some("uwbfs".to_string());
+    }
+    // dump(8) tape of a Unix filesystem: a checksummed 1 KiB header.
+    if dsk_tape::dump::looks_like_dump(reader, 0) {
+        return Some("dump".to_string());
+    }
+    // F2FS: magic 0xF2F52010 at 1 KiB (Android phones, SD cards).
+    if fs_unix::f2fs::looks_like_f2fs(reader, 0) {
+        return Some("f2fs".to_string());
+    }
+    // NILFS2: magic 0x3434 at byte 1030, with a checksum.
+    if fs_unix::nilfs2::looks_like_nilfs2(reader, 0) {
+        return Some("nilfs2".to_string());
+    }
+    // GFS2 cluster filesystem: metadata magic 0x01161970 at 64 KiB.
+    if fs_unix::gfs2::looks_like_gfs2(reader, 0) {
+        return Some("gfs2".to_string());
+    }
+    // UBI flash image ("UBI#") or a bare UBIFS volume (node magic 0x06101831).
+    if fs_squashfs::ubifs::looks_like_ubi_or_ubifs(reader, 0) {
+        return Some("ubifs".to_string());
+    }
+    // Linux xiafs (1993): magic 0x012FD16D at byte 572.
+    if fs_unix::early_linux::looks_like_xiafs(reader, 0) {
+        return Some("xiafs".to_string());
+    }
+    // Original Linux extfs (1992): 0x137D where ext2 later put 0xEF53.
+    if fs_unix::early_linux::looks_like_extfs(reader, 0) {
+        return Some("extfs".to_string());
+    }
+    // Xbox / Xbox 360 FATX partition dump: "FATX" or "XTAF" at byte 0.
+    if fs_pc::fatx::looks_like_fatx(reader, 0) {
+        return Some("fatx".to_string());
+    }
+    // EROFS (Android system images, container layers): magic 0xE0F5E1E2 at byte 1024.
+    if fs_squashfs::erofs::looks_like_erofs(reader, 0) {
+        return Some("erofs".to_string());
+    }
+    // JFFS2 flash dump: a node with magic 0x1985 and a good header CRC at byte 0.
+    if fs_squashfs::jffs2::looks_like_jffs2(reader, 0) {
+        return Some("jffs2".to_string());
+    }
+    // Linux romfs: "-rom1fs-" at byte 0 (boot ROMs, tiny initrds).
+    if fs_unix::romfs::looks_like_romfs(reader, 0) {
+        return Some("romfs".to_string());
+    }
 
     // Xerox Alto disk packs are label-bearing disks held in one of two
     // whole-file containers, neither of which is a flat sector image: a PARC
@@ -729,6 +857,15 @@ pub(super) fn detect_superfloppy(
     // format markers at block 340.
     if fs_8bit::oric::looks_like_oric_jasmin(reader, 0) {
         return Some("Oric Jasmin".to_string());
+    }
+
+    // A FAT floppy with no BPB (DOS 1.x, Victor 9000, Acorn DOS); last, as it has no magic of its own.
+    if fs_pc::fat_nobpb::infer_bpb(reader, 0).is_some() {
+        return Some("FAT".to_string());
+    }
+    // RT-11 (PDP-11, UKNC): no magic, so after every probe that has one.
+    if fs_dec::rt11::looks_like_rt11(reader, 0) {
+        return Some("rt11".to_string());
     }
 
     None

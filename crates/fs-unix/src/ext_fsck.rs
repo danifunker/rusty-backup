@@ -28,9 +28,9 @@
 //! state — Pass 5's job. On **`metadata_csum`** volumes it additionally verifies
 //! and recomputes the crc32c on every structure it touches (superblock,
 //! descriptors, bitmap checksums) via a reseal pass driven by `ext_csum` — so
-//! ext4 is now check + repair. The legacy
-//! **`gdt_csum`/`uninit_bg`** regime (crc16, no bitmap/inode/dir checksums) is
-//! still withheld. Multiply-claimed blocks are surfaced only (they need the
+//! ext4 is now check + repair. The older
+//! **`gdt_csum`/`uninit_bg`** form checksums only the descriptors (crc16), which are
+//! resealed the same way. Multiply-claimed blocks are surfaced only (they need the
 //! editor to relocate data).
 
 #[cfg(feature = "rust173-polyfill")]
@@ -78,6 +78,8 @@ struct Analysis {
     dirs_checked: u32,
     used_blocks: u64,
     used_inodes: u32,
+    /// Something could not be read or trusted, so what is in use is not known: change nothing.
+    withheld: bool,
 }
 
 /// A concrete repair action.
@@ -99,11 +101,28 @@ enum Fix {
     /// Emitted for any group we rewrite, plus any group whose stored checksums are
     /// stale.
     GroupChecksum { group: usize },
+    /// Give a deleted inode the deletion time it lacks.
+    DeletedTime { inum: u32 },
     /// (metadata_csum) Recompute the superblock `s_checksum`.
     SuperChecksum,
 }
 
 impl Analysis {
+    /// Report damage that makes the rest of the analysis unsafe to act on.
+    fn withhold(&mut self, code: &str, message: String) {
+        self.err(code, message, false);
+        self.withheld = true;
+    }
+
+    fn finish(mut self) -> Self {
+        if self.withheld {
+            self.fixes.clear();
+            self.errors.iter_mut().for_each(|e| e.repairable = false);
+            self.unrepairable = self.errors.len();
+        }
+        self
+    }
+
     fn err(&mut self, code: &str, message: String, repairable: bool) {
         if !repairable {
             self.unrepairable += 1;
@@ -202,10 +221,6 @@ pub(crate) fn build_inode_bitmap(g: &ExtGeom, group: usize, inode_used: &[bool])
 /// The shared analysis pass. Read-only.
 fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis, FilesystemError> {
     let (geom, groups) = fs.fsck_geometry()?;
-    // metadata_csum volumes are now repairable — we recompute crc32c on every
-    // structure we rewrite (see the reseal pass in `repair_ext`). The legacy
-    // gdt_csum-only regime (crc16, no bitmap/inode/dir csums) is still withheld.
-    let repairable = !geom.checksummed || geom.metadata_csum;
     let mut a = Analysis {
         geom,
         errors: Vec::new(),
@@ -216,18 +231,12 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
         dirs_checked: 0,
         used_blocks: 0,
         used_inodes: 0,
+        withheld: false,
     };
     let g = geom;
-
-    if geom.checksummed && !geom.metadata_csum {
-        a.warnings.push(FsckIssue {
-            code: "MetadataChecksum".into(),
-            message: "volume uses the legacy gdt_csum/uninit_bg checksums (crc16); issues are \
-                      reported but repair is withheld for this legacy format"
-                .into(),
-            repairable: false,
-            debug: false,
-        });
+    if let Some(why) = descriptor_damage(fs)? {
+        a.withhold("GroupDescriptorBad", why);
+        return Ok(a.finish());
     }
 
     // ---- Compute the in-use block + inode sets. ----
@@ -238,7 +247,12 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
     let mut inode_used = vec![false; g.inodes_count as usize + 1];
     // Track blocks already claimed to surface multiply-claimed corruption.
     let mut multiply_claimed = 0u64;
+    let mut xattr_blocks = std::collections::HashSet::new();
+    if let Some(b) = fs.mmp_block()? {
+        computed.set(b);
+    }
 
+    let mut unreadable = 0u32;
     for inum in 1..=g.inodes_count {
         // Lazily initialised inode space holds stale bytes, not inodes (e2fsck skips it too).
         if inum >= g.first_ino && fs.fsck_inode_never_used(inum, g.checksummed) {
@@ -246,11 +260,23 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
         }
         let ino = match fs.fsck_read_inode(inum) {
             Ok(i) => i,
-            Err(_) => continue,
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
         };
         let reserved = inum < g.first_ino;
-        // Linux keeps a deleted inode's mode (and on ext2 its block map); no links plus a dtime marks it free.
-        let deleted = ino.links_count == 0 && ino.dtime != 0;
+        // Linux keeps a deleted inode's mode (and on ext2 its block map); no links marks it free.
+        let deleted = ino.links_count == 0;
+        if deleted && !reserved && ino.mode != 0 && ino.dtime == 0 {
+            // A deletion that was cut off: nothing names it, and its space was never given back.
+            a.err(
+                "UnfinishedDelete",
+                format!("inode {inum} was deleted but not freed"),
+                true,
+            );
+            a.fixes.push(Fix::DeletedTime { inum });
+        }
         let in_use = reserved || (ino.mode != 0 && !deleted);
         if !in_use {
             continue;
@@ -273,8 +299,25 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
                 computed.set(b);
             }
         }
+        // Inodes with equal attributes share one block, so only its first holder claims it.
+        let x = ino.xattr_block;
+        if x != 0 && x < g.total_blocks && xattr_blocks.insert(x) {
+            if computed.get(x) {
+                multiply_claimed += 1;
+            } else {
+                computed.set(x);
+            }
+        }
     }
 
+    if unreadable > 0 {
+        a.withhold(
+            "InodeUnreadable",
+            format!(
+                "{unreadable} inode(s) can't be read, so nothing is changed: copy the disk first"
+            ),
+        );
+    }
     if multiply_claimed > 0 {
         a.err(
             "MultiplyClaimedBlocks",
@@ -312,14 +355,12 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
                 format!(
                     "group {gi}: {diff} block-bitmap bit(s) disagree with the computed allocation"
                 ),
-                repairable,
+                true,
             );
-            if repairable {
-                a.fixes.push(Fix::BlockBitmap {
-                    group: gi,
-                    bytes: build_block_bitmap(&g, gi, &computed),
-                });
-            }
+            a.fixes.push(Fix::BlockBitmap {
+                group: gi,
+                bytes: build_block_bitmap(&g, gi, &computed),
+            });
         }
         if grp.free_blocks != group_free {
             a.err(
@@ -328,15 +369,13 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
                     "group {gi}: descriptor free-blocks is {}, computed {group_free}",
                     grp.free_blocks
                 ),
-                repairable,
+                true,
             );
-            if repairable {
-                a.fixes.push(Fix::GroupCounts {
-                    group: gi,
-                    free_blocks: group_free,
-                    free_inodes: grp.free_inodes,
-                });
-            }
+            a.fixes.push(Fix::GroupCounts {
+                group: gi,
+                free_blocks: group_free,
+                free_inodes: grp.free_inodes,
+            });
         }
     }
 
@@ -365,14 +404,12 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
                 format!(
                     "group {gi}: {diff} inode-bitmap bit(s) disagree with the computed allocation"
                 ),
-                repairable,
+                true,
             );
-            if repairable {
-                a.fixes.push(Fix::InodeBitmap {
-                    group: gi,
-                    bytes: build_inode_bitmap(&g, gi, &inode_used),
-                });
-            }
+            a.fixes.push(Fix::InodeBitmap {
+                group: gi,
+                bytes: build_inode_bitmap(&g, gi, &inode_used),
+            });
         }
         // Fold the corrected inode free count into the (already-queued) group
         // descriptor fix, or add one if only the inode side is wrong.
@@ -392,15 +429,13 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
                         "group {gi}: descriptor free-inodes is {}, computed {group_free}",
                         grp.free_inodes
                     ),
-                    repairable,
+                    true,
                 );
-                if repairable {
-                    a.fixes.push(Fix::GroupCounts {
-                        group: gi,
-                        free_blocks: block_free,
-                        free_inodes: group_free,
-                    });
-                }
+                a.fixes.push(Fix::GroupCounts {
+                    group: gi,
+                    free_blocks: block_free,
+                    free_inodes: group_free,
+                });
             }
         }
     }
@@ -413,7 +448,7 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
                 "superblock free-blocks is {}, computed {computed_free_blocks}",
                 g.free_blocks
             ),
-            repairable,
+            true,
         );
     }
     if g.free_inodes != computed_free_inodes {
@@ -423,27 +458,94 @@ fn analyze<R: Read + Seek + Send>(fs: &mut ExtFilesystem<R>) -> Result<Analysis,
                 "superblock free-inodes is {}, computed {computed_free_inodes}",
                 g.free_inodes
             ),
-            repairable,
+            true,
         );
     }
-    if repairable
-        && (g.free_blocks != computed_free_blocks || g.free_inodes != computed_free_inodes)
-    {
+    if g.free_blocks != computed_free_blocks || g.free_inodes != computed_free_inodes {
         a.fixes.push(Fix::SuperCounts {
             free_blocks: computed_free_blocks,
             free_inodes: computed_free_inodes,
         });
     }
 
-    // ---- metadata_csum: verify checksums and queue reseals. ----
-    if g.metadata_csum {
+    // ---- Verify checksums and queue reseals. ----
+    if g.checksummed {
         csum_audit(fs, &g, &groups, &mut a)?;
     }
 
-    Ok(a)
+    Ok(a.finish())
 }
 
-/// For a `metadata_csum` volume: queue a checksum reseal for every group/super we
+/// Why the group descriptors can't be believed, if they can't: a pointer outside the volume or
+/// shared, one that differs from the backup copy, or a bad checksum that staleness doesn't explain.
+pub(crate) fn descriptor_damage<R: Read + Seek + Send>(
+    fs: &mut ExtFilesystem<R>,
+) -> Result<Option<String>, FilesystemError> {
+    let (g, groups) = fs.fsck_geometry()?;
+    let table_len = (g.inodes_per_group as u64 * g.inode_size as u64).div_ceil(g.block_size);
+    let gdt = g.first_data_block as u64 + 1;
+    let gdt_len = (g.group_count as u64 * g.desc_size as u64).div_ceil(g.block_size);
+    let mut seen = BlockMap::new(g.total_blocks);
+    for b in 0..gdt + gdt_len {
+        seen.set(b);
+    }
+    for (gi, grp) in groups.iter().enumerate() {
+        let table_end = grp.inode_table.saturating_add(table_len);
+        let blocks = [grp.block_bitmap, grp.inode_bitmap]
+            .into_iter()
+            // The first block even when it is far outside, but no further than one past the end.
+            .chain(std::iter::once(grp.inode_table))
+            .chain(grp.inode_table.saturating_add(1)..table_end.min(g.total_blocks + 1));
+        for b in blocks {
+            if b >= g.total_blocks || seen.get(b) {
+                return Ok(Some(format!(
+                    "group {gi}: its descriptor names block {b}, which can't be right"
+                )));
+            }
+            seen.set(b);
+        }
+    }
+
+    // Group 1 holds a copy (`sparse_super2`, which may not, is refused before this). Its pointers
+    // never change after formatting, so it settles which descriptors are damaged.
+    let one = g.first_data_block as u64 + g.blocks_per_group as u64;
+    let copy = g.partition_offset + one * g.block_size;
+    let has_copy = g.group_count > 1 && fs.read_raw(copy + 0x38, 2)? == [0x53, 0xEF];
+    for gi in 0..groups.len() {
+        let at = gi as u64 * g.desc_size as u64;
+        let len = g.desc_size as usize;
+        let desc = fs.read_raw(g.partition_offset + gdt * g.block_size + at, len)?;
+        let mut sealed = desc.clone();
+        match &g.gdt_csum {
+            Some(uuid) => crate::ext_csum::stamp_group_desc_crc16(uuid, gi as u32, &mut sealed),
+            None if g.metadata_csum => {
+                crate::ext_csum::stamp_group_desc(g.csum_seed, gi as u32, &mut sealed)
+            }
+            None => {}
+        }
+        if g.checksummed && sealed == desc {
+            continue;
+        }
+        let mut believable = !g.checksummed || !fs.unused_inodes_hold_files(gi)?;
+        if has_copy {
+            let old = fs.read_raw(copy + g.block_size + at, len)?;
+            believable &=
+                old[..12] == desc[..12] && (len < 64 || old[0x20..0x2C] == desc[0x20..0x2C]);
+        } else if gi == 0 {
+            // Nothing to compare with, but the root folder must be where it says.
+            let root = fs.fsck_read_inode(2)?;
+            believable &= root.mode & 0xF000 == 0x4000 && root.links_count >= 2;
+        }
+        if !believable {
+            return Ok(Some(format!(
+                "group {gi}: its descriptor is damaged; run e2fsck on the volume instead"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// For a checksummed volume: queue a checksum reseal for every group/super we
 /// already produced a content fix for, and additionally verify the stored
 /// superblock / descriptor / bitmap checksums, queuing a reseal (with a reported
 /// issue) for any that are stale. Read-only — the reseal `Fix`es are applied by
@@ -455,8 +557,6 @@ fn csum_audit<R: Read + Seek + Send>(
     a: &mut Analysis,
 ) -> Result<(), FilesystemError> {
     use std::collections::BTreeSet;
-    let seed = g.csum_seed;
-
     let mut reseal_groups: BTreeSet<usize> = BTreeSet::new();
     let mut reseal_super = false;
     for f in &a.fixes {
@@ -479,7 +579,7 @@ fn csum_audit<R: Read + Seek + Send>(
             .try_into()
             .unwrap(),
     );
-    if crate::ext_csum::superblock_csum(&sb) != stored && !reseal_super {
+    if g.metadata_csum && crate::ext_csum::superblock_csum(&sb) != stored && !reseal_super {
         a.err(
             "SuperblockChecksumWrong",
             "superblock crc32c is stale".into(),
@@ -503,18 +603,21 @@ fn csum_audit<R: Read + Seek + Send>(
         )?;
         let bbm = fs.read_raw(
             g.partition_offset + grp.block_bitmap * g.block_size,
-            g.block_size as usize,
+            // One bit per block of the group, which need not fill the bitmap's block.
+            (g.blocks_per_group as usize)
+                .div_ceil(8)
+                .min(g.block_size as usize),
         )?;
         let ibm = fs.read_raw(
             g.partition_offset + grp.inode_bitmap * g.block_size,
             ibm_len,
         )?;
         let mut expected = desc.clone();
-        stamp_group(seed, gi, &mut expected, &bbm, &ibm);
+        stamp_group(g, gi, &mut expected, &bbm, &ibm);
         if expected != desc {
             a.err(
                 "GroupChecksumWrong",
-                format!("group {gi} descriptor/bitmap crc32c is stale"),
+                format!("group {gi} descriptor/bitmap checksum is stale"),
                 true,
             );
             reseal_groups.insert(gi);
@@ -524,7 +627,7 @@ fn csum_audit<R: Read + Seek + Send>(
     for gi in reseal_groups {
         a.fixes.push(Fix::GroupChecksum { group: gi });
     }
-    if reseal_super {
+    if reseal_super && g.metadata_csum {
         a.fixes.push(Fix::SuperChecksum);
     }
     Ok(())
@@ -547,6 +650,23 @@ fn stats(a: &Analysis) -> FsckStats {
 pub fn fsck_ext<R: Read + Seek + Send>(
     fs: &mut ExtFilesystem<R>,
 ) -> Result<FsckResult, FilesystemError> {
+    if let Some(why) = fs.edit_blocker() {
+        // Its layout isn't the one this check knows, so what it found would not be errors.
+        let mut b = disk_core::fsck::FsckBuilder::new(|_| false);
+        b.warn("NotChecked", format!("{why}, so it was not checked"));
+        return Ok(b.finish());
+    }
+    if fs.needs_recovery() {
+        // Until the journal is replayed, the structures on disk are out of date, not wrong.
+        let mut b = disk_core::fsck::FsckBuilder::new(|_| true);
+        b.err(
+            "JournalDirty",
+            "the volume wasn't unmounted cleanly. A repair recovers its journal, as Linux would, \
+             then checks the rest"
+                .into(),
+        );
+        return Ok(b.finish());
+    }
     let a = analyze(fs)?;
     let repairable = a.errors.iter().any(|e| e.repairable);
     let stats = stats(&a);
@@ -566,17 +686,6 @@ pub fn repair_ext<R: Read + Write + Seek + Send>(
     let a = analyze(fs)?;
     let g = a.geom;
 
-    // Legacy gdt_csum/uninit_bg (crc16) is still withheld; metadata_csum is
-    // repaired with a crc32c reseal pass (the GroupChecksum/SuperChecksum fixes
-    // `analyze` queued after the content fixes).
-    if g.checksummed && !g.metadata_csum {
-        return Ok(disk_core::fsck::RepairReport {
-            fixes_applied: Vec::new(),
-            fixes_failed: Vec::new(),
-            unrepairable_count: a.errors.len(),
-        });
-    }
-
     // The GDT begins in the block after the primary superblock block.
     let gdt_start = (g.first_data_block as u64 + 1) * g.block_size + g.partition_offset;
     let is_64bit_desc = g.desc_size >= 64;
@@ -588,9 +697,12 @@ pub fn repair_ext<R: Read + Write + Seek + Send>(
         let r: Result<String, FilesystemError> = match fix {
             Fix::BlockBitmap { group, bytes } => fs
                 .write_block_bitmap(*group, bytes)
+                // The group has a written bitmap now, so Linux must not make its own up.
+                .and_then(|_| fs.clear_group_flag(*group, BG_BLOCK_UNINIT))
                 .map(|_| format!("rewrote block bitmap for group {group}")),
             Fix::InodeBitmap { group, bytes } => fs
                 .write_inode_bitmap(*group, bytes)
+                .and_then(|_| fs.clear_group_flag(*group, BG_INODE_UNINIT))
                 .map(|_| format!("rewrote inode bitmap for group {group}")),
             Fix::SuperCounts {
                 free_blocks,
@@ -634,6 +746,9 @@ pub fn repair_ext<R: Read + Write + Seek + Send>(
             // already-corrected bitmaps / counts.
             Fix::GroupChecksum { group } => reseal_group_csum(fs, &g, gdt_start, *group)
                 .map(|_| format!("resealed group {group} checksums")),
+            Fix::DeletedTime { inum } => fs
+                .set_inode_dtime(*inum, disk_core::times::now_u32())
+                .map(|_| format!("finished deleting inode {inum}")),
             Fix::SuperChecksum => reseal_super_csum(fs, g.partition_offset)
                 .map(|_| "resealed superblock checksum".into()),
         };
@@ -663,7 +778,6 @@ fn reseal_group_csum<R: Read + Write + Seek + Send>(
     gdt_start: u64,
     group: usize,
 ) -> Result<(), FilesystemError> {
-    let seed = g.csum_seed;
     let is64 = g.desc_size >= 64;
     let desc_off = gdt_start + group as u64 * g.desc_size as u64;
     let mut desc = fs.read_raw(desc_off, g.desc_size as usize)?;
@@ -687,13 +801,17 @@ fn reseal_group_csum<R: Read + Write + Seek + Send>(
         g.partition_offset + ib * g.block_size,
         (g.inodes_per_group / 8) as usize,
     )?;
-    stamp_group(seed, group, &mut desc, &bbm, &ibm);
+    stamp_group(g, group, &mut desc, &bbm, &ibm);
     fs.write_raw(desc_off, &desc)
 }
 
 /// Stamp each initialized bitmap's crc32c, then `bg_checksum`; an `INODE_UNINIT` /
 /// `BLOCK_UNINIT` bitmap was never written, so its stored checksum is kept (as e2fsprogs).
-fn stamp_group(seed: u32, group: usize, desc: &mut [u8], bbm: &[u8], ibm: &[u8]) {
+fn stamp_group(g: &ExtGeom, group: usize, desc: &mut [u8], bbm: &[u8], ibm: &[u8]) {
+    if let Some(uuid) = &g.gdt_csum {
+        return crate::ext_csum::stamp_group_desc_crc16(uuid, group as u32, desc);
+    }
+    let seed = g.csum_seed;
     let flags = u16::from_le_bytes([desc[0x12], desc[0x13]]);
     if flags & BG_BLOCK_UNINIT == 0 {
         crate::ext_csum::stamp_block_bitmap_csum(seed, desc, bbm);

@@ -1,11 +1,11 @@
 [package]
 name = "fs-dec"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Read Digital Equipment Corporation disk filesystems: OpenVMS Files-11 ODS-2 / ODS-5 and Tru64 AdvFS"
+description = "Read Digital Equipment Corporation disk filesystems: OpenVMS Files-11 ODS-2 / ODS-5, Tru64 AdvFS and PDP-11 RT-11"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["filesystem", "openvms", "files-11", "retro", "disk-image"]

@@ -370,6 +370,17 @@ pub enum ResourceForkSource {
     Data(Vec<u8>),
 }
 
+/// What [`EditableFilesystem::edit_status`] says about a volume that opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditStatus {
+    /// Edits can go ahead.
+    Ready,
+    /// Edits are refused until [`EditableFilesystem::repair`] has run, and why.
+    NeedsRepair(String),
+    /// Neither an edit nor a repair can change the volume, and why.
+    Refused(String),
+}
+
 /// Trait for filesystems that support write operations (add/delete files and folders).
 ///
 /// Individual mutation methods (`create_file`, `delete_entry`, etc.) modify in-memory
@@ -407,6 +418,21 @@ pub trait EditableFilesystem: Filesystem {
 
     /// Mutable form of [`as_filesystem`](Self::as_filesystem).
     fn as_filesystem_mut(&mut self) -> &mut dyn Filesystem;
+
+    /// `parent`'s child called `name`, matched as [`lookup_child`] matches it. Override it where the
+    /// format has a directory index, since listing a folder once per edit is quadratic.
+    fn child_by_name(
+        &mut self,
+        parent: &FileEntry,
+        name: &str,
+    ) -> Result<Option<FileEntry>, FilesystemError> {
+        lookup_child(self.as_filesystem_mut(), parent, name)
+    }
+
+    /// Whether this volume takes edits, so a front end can say so before anything is staged.
+    fn edit_status(&mut self) -> EditStatus {
+        EditStatus::Ready
+    }
 
     /// Create a file in the given parent directory.
     ///
@@ -813,8 +839,6 @@ pub fn find_child<'a>(
     })
 }
 
-/// Walk `components` from the root, rejoining neighbours with `/` when a name
-/// holds a literal slash (legal on HFS); see docs/commander_mode.md "Slashes in names".
 /// List `parent` and return its child called `name`, matched the way `fs` matches names.
 pub fn lookup_child(
     fs: &mut dyn Filesystem,
@@ -826,6 +850,8 @@ pub fn lookup_child(
     Ok(find_child(fold, &children, name).cloned())
 }
 
+/// Walk `components` from the root, rejoining neighbours with `/` when a name
+/// holds a literal slash (legal on HFS); see docs/commander_mode.md "Slashes in names".
 pub fn resolve_components_joined(
     fs: &mut dyn Filesystem,
     components: &[&str],

@@ -934,7 +934,7 @@ fn find_child(
     parent: &FileEntry,
     name: &str,
 ) -> Result<Option<FileEntry>> {
-    disk_core::filesystem::lookup_child(dst.as_filesystem_mut(), parent, name)
+    dst.child_by_name(parent, name)
         .map_err(|e| anyhow!("list_directory {}: {e}", parent.path))
 }
 

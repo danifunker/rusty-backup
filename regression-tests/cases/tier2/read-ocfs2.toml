@@ -1,0 +1,23 @@
+# Tier 2 - OCFS2, formatted by ocfs2-tools and filled by the Linux driver.
+
+[meta]
+tier = 2
+group = "fs.ocfs2"
+description = "Open, list and extract an OCFS2 volume."
+
+[[case]]
+id = "read.ocfs2"
+description = "An indexed directory lists and a file extracts exactly"
+fixture = "fs.ocfs2"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["ocfs2"]
+[[case.step]]
+args = ["ls", "{fixture}", "/many"]
+expect_exit = 0
+stdout_contains = ["file-number-0", "file-number-399"]
+[[case.step]]
+args = ["get", "{fixture}", "/sub/text.txt", "{scratch}/text.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/text.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]

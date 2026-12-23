@@ -19,6 +19,8 @@ pub mod dc42;
 pub mod lzhuf;
 #[cfg(feature = "woz")]
 pub mod moof;
+#[cfg(feature = "woz")]
+pub mod nib;
 #[cfg(feature = "profile")]
 pub mod profile;
 #[cfg(feature = "twomg")]

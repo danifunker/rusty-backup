@@ -3,6 +3,12 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.5
+
+### Added
+- `Host::special` reports an entry that is left out because it is special: a device, or a file its reader lists
+  but can't read. Such an entry no longer takes its name from a real file in a case-collision check.
+
 ## 0.2.4
 
 ### Added

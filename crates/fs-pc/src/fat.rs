@@ -56,6 +56,10 @@ pub struct FatFilesystem<R> {
     /// Short names handed out per directory, so `skip_name_checks` creates
     /// (which never read the directory back) still get unique 8.3 names.
     sfn_cache: HashMap<String, HashSet<[u8; 11]>>,
+    /// The format and in-memory boot sector used when the disk has no usable BPB.
+    inferred_bpb: Option<(&'static str, Box<[u8; 512]>)>,
+    /// The inferred geometry is one of two that fit.
+    ambiguous: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +105,39 @@ pub fn has_fat_boot_start(bpb: &[u8]) -> bool {
         && (media == 0xF0 || media >= 0xF8)
         && u16::from_le_bytes([bpb[22], bpb[23]]) != 0
 }
+/// Whether the BPB at 0x0B lays out a volume: a power-of-two sector size and regions that fit.
+fn standard_bpb_usable(bpb: &[u8; 512]) -> bool {
+    let u16_at = |o: usize| u64::from(u16::from_le_bytes([bpb[o], bpb[o + 1]]));
+    let u32_at = |o: usize| {
+        u64::from(u32::from_le_bytes([
+            bpb[o],
+            bpb[o + 1],
+            bpb[o + 2],
+            bpb[o + 3],
+        ]))
+    };
+    let bps = u16_at(11);
+    let total = if u16_at(19) != 0 {
+        u16_at(19)
+    } else {
+        u32_at(32)
+    };
+    let spf = if u16_at(22) != 0 {
+        u16_at(22)
+    } else {
+        u32_at(36)
+    };
+    let fats = u64::from(bpb[16]);
+    if !has_fat_boot_start(bpb)
+        || !bps.is_power_of_two()
+        || !(128..=MAX_READ_SECTOR_SIZE).contains(&bps)
+    {
+        return false;
+    }
+    let root_sectors = (u16_at(17) * 32).div_ceil(bps);
+    bpb[13] != 0 && fats != 0 && total != 0 && u16_at(14) + fats * spf + root_sectors <= total
+}
+
 const ATTR_READ_ONLY: u8 = 0x01;
 const ATTR_HIDDEN: u8 = 0x02;
 const ATTR_SYSTEM: u8 = 0x04;
@@ -136,6 +173,17 @@ impl<R: Read + Seek> FatFilesystem<R> {
         reader
             .read_exact(&mut bpb)
             .map_err(|e| FilesystemError::Parse(format!("cannot read boot sector: {e}")))?;
+
+        // DOS 1.x and a few non-PC floppies keep no BPB at 0x0B; see `fat_nobpb`.
+        let mut inferred_bpb = None;
+        let mut ambiguous = false;
+        if !standard_bpb_usable(&bpb) {
+            if let Some(found) = crate::fat_nobpb::infer_bpb(&mut reader, partition_offset) {
+                bpb = found.boot_sector;
+                ambiguous = found.ambiguous;
+                inferred_bpb = Some((found.source, Box::new(found.boot_sector)));
+            }
+        }
 
         if !has_fat_boot_start(&bpb) {
             return Err(FilesystemError::Parse(
@@ -246,6 +294,8 @@ impl<R: Read + Seek> FatFilesystem<R> {
             used_clusters: None,
             next_free_hint: 2,
             sfn_cache: HashMap::new(),
+            inferred_bpb,
+            ambiguous,
         };
         // Cache the used-cluster count so used_size() / the browse free-space
         // line are accurate (one FAT scan at open, the same way exFAT computes
@@ -255,6 +305,24 @@ impl<R: Read + Seek> FatFilesystem<R> {
             fs.used_clusters = Some(used);
         }
         Ok(fs)
+    }
+
+    /// [`open`](Self::open) for writing: refuses a BPB-less disk that fits two layouts.
+    pub fn open_editable(reader: R, partition_offset: u64) -> Result<Self, FilesystemError> {
+        let fs = Self::open(reader, partition_offset)?;
+        if fs.ambiguous {
+            return Err(FilesystemError::Unsupported(
+                "this disk does not say how big its root folder is, and two layouts fit it; \
+                 changing it could overwrite files"
+                    .into(),
+            ));
+        }
+        Ok(fs)
+    }
+
+    /// The format a BPB-less disk was recognised as (`fat_nobpb`), or `None` when it has its own BPB.
+    pub fn inferred_geometry(&self) -> Option<&'static str> {
+        self.inferred_bpb.as_ref().map(|(name, _)| *name)
     }
 
     /// Absolute byte offset for a given sector number.
@@ -294,6 +362,9 @@ impl<R: Read + Seek> FatFilesystem<R> {
     /// Read the 512-byte boot sector / BPB. Used by `fat_fsck` to recover the
     /// media descriptor byte for the FAT[0] identifier check.
     pub(crate) fn read_bpb(&mut self) -> Result<[u8; 512], FilesystemError> {
+        if let Some((_, bpb)) = &self.inferred_bpb {
+            return Ok(**bpb);
+        }
         self.reader.seek(SeekFrom::Start(self.partition_offset))?;
         let mut bpb = [0u8; 512];
         self.reader.read_exact(&mut bpb)?;
@@ -866,6 +937,10 @@ impl<R: Read + Seek + Send> Filesystem for FatFilesystem<R> {
     }
 
     fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
+        // A BPB-less disk can't be resized back up after a trimmed restore, so it images whole.
+        if self.inferred_bpb.is_some() {
+            return Ok(self.total_size());
+        }
         // A FAT16 shrunk below 4085 clusters reads as FAT12, so the in-place resize refuses it.
         let floor = match self.fat_type {
             FatType::Fat16 => (self.data_region_offset() + (4085 + 16) * self.cluster_size())
@@ -891,6 +966,9 @@ impl<R: Read + Seek + Send> Filesystem for FatFilesystem<R> {
     }
 
     fn defragmented_minimum_size(&mut self) -> Result<u64, FilesystemError> {
+        if self.inferred_bpb.is_some() {
+            return Ok(self.total_size());
+        }
         // Smallest FAT volume that could host the live data after a packed
         // clone: reserved + (num_fats * sectors_per_fat) + root_dir_sectors +
         // used_clusters * sectors_per_cluster. Mirrors the geometry that
@@ -2373,7 +2451,7 @@ impl<R: Read + Seek> CompactFatReader<R> {
             .read_exact(&mut bpb)
             .map_err(|e| FilesystemError::Parse(format!("cannot read boot sector: {e}")))?;
 
-        if !has_fat_boot_start(&bpb) {
+        if !standard_bpb_usable(&bpb) {
             return Err(FilesystemError::Parse("invalid FAT boot sector".into()));
         }
 
@@ -3831,7 +3909,7 @@ pub fn resize_fat_in_place(
     let mut bpb = [0u8; 512];
     file.read_exact(&mut bpb)?;
 
-    if !has_fat_boot_start(&bpb) {
+    if !standard_bpb_usable(&bpb) {
         return Ok(false); // Not a FAT BPB
     }
 
@@ -4131,7 +4209,7 @@ pub fn set_fat_clean_flags(
     let mut bpb = [0u8; 512];
     file.read_exact(&mut bpb)?;
 
-    if !has_fat_boot_start(&bpb) {
+    if !standard_bpb_usable(&bpb) {
         return Ok(()); // Not a FAT BPB
     }
 
@@ -4247,7 +4325,7 @@ pub fn validate_fat_integrity(
     let mut bpb = [0u8; 512];
     file.read_exact(&mut bpb)?;
 
-    if !has_fat_boot_start(&bpb) {
+    if !standard_bpb_usable(&bpb) {
         warnings.push("BPB: invalid jump instruction".to_string());
         return Ok(warnings);
     }
@@ -4480,6 +4558,13 @@ pub fn validate_fat_integrity(
     Ok(warnings)
 }
 
+/// Whether the FAT volume here has no BPB of its own, so nothing on it records its size.
+pub fn lacks_bpb(file: &mut (impl Read + Seek), partition_offset: u64) -> bool {
+    crate::patch::read_boot_sector(file, partition_offset).map_or(true, |bpb| {
+        !standard_bpb_usable(&bpb) && crate::fat_nobpb::infer_bpb(file, partition_offset).is_some()
+    })
+}
+
 /// Update the BPB hidden sectors field (offset 0x1C) with the partition's
 /// actual start LBA. This field must match the partition's position on disk.
 pub fn patch_bpb_hidden_sectors(
@@ -4497,6 +4582,14 @@ pub fn patch_bpb_hidden_sectors(
     let bytes_per_sector = u16::from_le_bytes([bpb[11], bpb[12]]);
     if !matches!(bytes_per_sector, 512 | 1024 | 2048 | 4096) {
         return Ok(()); // Not a valid FAT BPB
+    }
+    // On a BPB-less floppy 0x1C is boot code, not a hidden-sectors field; on a larger target the
+    // format is no longer recognised, but such a floppy is never a partition (NTFS has no FATs).
+    if !standard_bpb_usable(&bpb)
+        && ((start_lba == 0 && bpb[16] != 0)
+            || crate::fat_nobpb::infer_bpb(file, partition_offset).is_some())
+    {
+        return Ok(());
     }
 
     if let Some(old_hidden) = crate::patch::patch_u32_le_in_buf(&mut bpb, 0x1C, start_lba as u32) {

@@ -12,6 +12,14 @@ Unix-family filesystems, one Cargo feature each:
 | `reiserfs` | ReiserFS 3.5 / 3.6 | read |
 | `vxfs` | Veritas VxFS (HP-UX, UnixWare) | read, edit |
 | `minix` | Minix V1 / V2 / V3 | read, edit, create, check |
+| `early-linux` | the original Linux extfs (1992) and xiafs (1993) | read |
+| `f2fs` | F2FS | read |
+| `nilfs2` | NILFS2, at the newest checkpoint | read |
+| `ocfs2` | OCFS2 (Oracle cluster filesystem) | read |
+| `omfs` | OMFS (Rio Karma, ReplayTV) | read |
+| `gfs2` | GFS2 | read |
+| `romfs` | Linux romfs (`-rom1fs-`) | read |
+| `uwbfs` | UnixWare / SCO boot filesystem (BFS) | read |
 | `sysv` | System V (68000 and x86) and 68000 Xenix (the V7 family: UniPlus and Xenix on the Lisa) | read, edit |
 | `bfs` | BeOS / Haiku BFS | read, edit, create, check |
 | `ofs` | the old BeOS fs (BeBox prototypes, DR8 and earlier) | read, edit, check |

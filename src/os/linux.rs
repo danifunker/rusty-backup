@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 
 use crate::device::{DiskDevice, MountedPartition};
 
@@ -226,6 +226,67 @@ fn root_disks(mountinfo: &str) -> Vec<String> {
     disks
 }
 
+/// Mount points whose loss takes the running system down.
+const SYSTEM_MOUNTS: [&str; 6] = ["/", "/usr", "/var", "/home", "/boot", "/boot/efi"];
+
+/// Kernel names of every device a system mount sits on: its own, each layer under it, and the disks.
+fn system_devices(
+    mounts: &[(String, String)],
+    kernel_name: impl Fn(&str) -> String,
+    slaves: &impl Fn(&str) -> Vec<String>,
+) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<String> = mounts
+        .iter()
+        .filter(|(_, on)| SYSTEM_MOUNTS.contains(&on.as_str()))
+        .map(|(source, _)| kernel_name(source))
+        .collect();
+    while let Some(name) = todo.pop() {
+        if seen.insert(name.clone()) {
+            todo.extend(slaves(&name));
+            todo.push(parent_device_name(&name));
+        }
+    }
+    seen
+}
+
+/// `/dev/mapper/x` as `dm-3`.
+fn kernel_name(source: &str) -> String {
+    let real = fs::canonicalize(source).unwrap_or_else(|_| PathBuf::from(source));
+    real.to_string_lossy()
+        .trim_start_matches("/dev/")
+        .to_string()
+}
+
+fn slaves_of(name: &str) -> Vec<String> {
+    let dir = Path::new("/sys/class/block").join(name).join("slaves");
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn current_mounts() -> Vec<(String, String)> {
+    all_mounts_from_str(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+}
+
+/// Whether unmounting `path`'s disk would take away a mount the running system needs.
+pub fn carries_the_system(path: &Path) -> bool {
+    let name = kernel_name(&path.to_string_lossy());
+    let system = system_devices(&current_mounts(), kernel_name, &slaves_of);
+    system.contains(&name) || system.contains(&parent_device_name(&name))
+}
+
+/// The mount points [`open_target_for_writing`] would unmount for `path`.
+pub fn mounted_on(path: &Path) -> Vec<String> {
+    let parent = parent_device_name(&kernel_name(&path.to_string_lossy()));
+    current_mounts()
+        .into_iter()
+        .filter(|(source, _)| parent_device_name(&kernel_name(source)) == parent)
+        .map(|(_, on)| on)
+        .collect()
+}
+
 /// Enumerate devices using sysfs and /proc/self/mountinfo.
 pub fn enumerate_devices() -> Vec<DiskDevice> {
     let mountinfo_content = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
@@ -353,27 +414,20 @@ pub fn open_target_for_writing(path: &Path) -> Result<File> {
     let path_str = path.to_string_lossy();
 
     if path_str.starts_with("/dev/") {
-        let device_name = path_str.trim_start_matches("/dev/");
-        let parent = parent_device_name(device_name);
-
-        // Read mountinfo to find actually-mounted partitions
-        let mountinfo_content = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        // Every mount, deepest first: a subvolume or nested mount must go before its parent.
-        let mut mounts = all_mounts_from_str(&mountinfo_content);
-        mounts.sort_by_key(|(_, mp)| std::cmp::Reverse(mp.len()));
+        if carries_the_system(path) {
+            bail!(
+                "{} holds the system this computer is running; it cannot be written while in use",
+                path.display()
+            );
+        }
+        // Deepest first: a subvolume or nested mount must go before its parent.
+        let mut mounts = mounted_on(path);
+        mounts.sort_by_key(|on| std::cmp::Reverse(on.len()));
 
         // Unmount this device's partitions, for real where possible: a lazy
         // detach leaves an open filesystem writing back under the restore.
-        for (dev_path, mount_point) in &mounts {
-            // Compared resolved, as the target was: mountinfo says /dev/mapper/x, not /dev/dm-3.
-            let real = fs::canonicalize(dev_path).unwrap_or_else(|_| PathBuf::from(dev_path));
-            let dev_part_name = real
-                .to_string_lossy()
-                .trim_start_matches("/dev/")
-                .to_string();
-            if parent_device_name(&dev_part_name) == parent {
-                unmount_now_or_lazily(mount_point.as_str());
-            }
+        for mount_point in &mounts {
+            unmount_now_or_lazily(mount_point);
         }
         // Whatever the old filesystems still had dirty lands before our first write.
         unsafe { libc::sync() };
@@ -445,6 +499,20 @@ pub fn parent_device_name(partition_name: &str) -> String {
                 && !partition_name[p_pos + 1..].is_empty()
             {
                 return partition_name[..p_pos].to_string();
+            }
+        }
+        return partition_name.to_string();
+    }
+
+    // md0p1 -> md0, loop0p1 -> loop0, nbd0p1 -> nbd0
+    if ["md", "loop", "nbd"]
+        .iter()
+        .any(|p| partition_name.starts_with(p))
+    {
+        if let Some((disk, n)) = partition_name.rsplit_once('p') {
+            let digits = |s: &str| s.ends_with(|c: char| c.is_ascii_digit());
+            if digits(disk) && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+                return disk.to_string();
             }
         }
         return partition_name.to_string();
@@ -528,6 +596,54 @@ mod tests {
     #[test]
     fn test_unknown_device() {
         assert_eq!(parent_device_name("something"), "something");
+    }
+
+    #[test]
+    fn md_loop_and_nbd_partitions_name_their_disk() {
+        for (part, disk) in [
+            ("md0p1", "md0"),
+            ("md127", "md127"),
+            ("loop3p2", "loop3"),
+            ("loop3", "loop3"),
+            ("nbd0p1", "nbd0"),
+            ("dm-3", "dm-3"),
+        ] {
+            assert_eq!(parent_device_name(part), disk);
+        }
+    }
+
+    /// Root on LVM on LUKS on md: every layer and both disks are off limits, another LV is not.
+    #[test]
+    fn every_layer_under_the_root_filesystem_is_the_system() {
+        let mounts = all_mounts_from_str(
+            "22 1 253:1 / / rw - ext4 /dev/dm-1 rw\n23 1 253:2 / /mnt/x rw - ext4 /dev/dm-2 rw\n",
+        );
+        let slaves = |name: &str| -> Vec<String> {
+            let under: &[&str] = match name {
+                "dm-1" | "dm-2" => &["dm-0"],
+                "dm-0" => &["md0p2"],
+                "md0" => &["sda2", "nvme0n1p2"],
+                _ => &[],
+            };
+            under.iter().map(|s| s.to_string()).collect()
+        };
+        let name = |s: &str| s.trim_start_matches("/dev/").to_string();
+        let system = system_devices(&mounts, name, &slaves);
+        for on in [
+            "dm-1",
+            "dm-0",
+            "md0p2",
+            "md0",
+            "sda2",
+            "sda",
+            "nvme0n1p2",
+            "nvme0n1",
+        ] {
+            assert!(system.contains(on), "{on}");
+        }
+        for off in ["dm-2", "sdb", "sda1"] {
+            assert!(!system.contains(off), "{off}");
+        }
     }
 
     /// OSL-001: btrfs `/` and `/home` on one partition kept only the last, so root was missed.

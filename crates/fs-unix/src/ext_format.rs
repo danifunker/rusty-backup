@@ -187,6 +187,7 @@ impl Ext2Layout {
             sparse_super: true,
             checksummed: false,
             metadata_csum: false,
+            gdt_csum: None,
             csum_seed: 0,
             free_blocks: 0,
             free_inodes: 0,

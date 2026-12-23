@@ -95,6 +95,37 @@ pub fn stamp_group_desc(seed: u32, group: u32, desc: &mut [u8]) {
     desc[GD_BG_CHECKSUM..GD_BG_CHECKSUM + 2].copy_from_slice(&c.to_le_bytes());
 }
 
+/// The UUID that seeds the older `gdt_csum` / `uninit_bg` descriptor checksum, on a volume that uses
+/// it. `metadata_csum` replaces it; Linux won't mount a volume where either is wrong.
+pub fn gdt_csum_uuid(sb: &[u8]) -> Option<[u8; 16]> {
+    let ro = u32::from_le_bytes(sb[0x64..0x68].try_into().unwrap());
+    (ro & 0x0410 == 0x0010).then(|| sb[0x68..0x78].try_into().unwrap())
+}
+
+/// Write the `gdt_csum` form of `bg_checksum`: CRC-16 (0xA001) over the UUID, the group and the rest.
+pub fn stamp_group_desc_crc16(uuid: &[u8; 16], group: u32, desc: &mut [u8]) {
+    let crc = |crc: u16, data: &[u8]| {
+        data.iter().fold(crc, |mut c, &b| {
+            c ^= u16::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    (c >> 1) ^ 0xA001
+                } else {
+                    c >> 1
+                };
+            }
+            c
+        })
+    };
+    let mut c = crc(crc(!0, uuid), &group.to_le_bytes());
+    // Unlike `metadata_csum`, the checksum field itself is skipped, not read as zero.
+    c = crc(c, &desc[..GD_BG_CHECKSUM]);
+    if desc.len() > 32 {
+        c = crc(c, &desc[0x20..]);
+    }
+    desc[GD_BG_CHECKSUM..GD_BG_CHECKSUM + 2].copy_from_slice(&c.to_le_bytes());
+}
+
 /// `(lo, hi)` halves of a bitmap checksum over its covered bytes.
 pub fn bitmap_csum(seed: u32, bitmap: &[u8]) -> (u16, u16) {
     let c = ext_crc(seed, bitmap);
@@ -161,6 +192,15 @@ pub fn stamp_inode(seed: u32, inode: &mut [u8], inum: u32) {
     if inode_has_hi(inode) {
         inode[INO_CSUM_HI..INO_CSUM_HI + 2].copy_from_slice(&hi.to_le_bytes());
     }
+}
+
+// ---- extended-attribute block ----
+
+/// Write `h_checksum`, which covers the block's own number and its contents.
+pub fn stamp_xattr_block(seed: u32, block: &mut [u8], number: u64) {
+    block[0x10..0x14].fill(0);
+    let sum = ext_crc(ext_crc(seed, &number.to_le_bytes()), block);
+    block[0x10..0x14].copy_from_slice(&sum.to_le_bytes());
 }
 
 // ---- directory block ----

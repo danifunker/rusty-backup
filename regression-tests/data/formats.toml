@@ -303,7 +303,7 @@ id = "fs.lisa"
 kind = "fs"
 name = "Apple Lisa File System"
 we_read = true
-we_write = false
+we_write = true
 
 [[format]]
 id = "fs.alto-bfs"

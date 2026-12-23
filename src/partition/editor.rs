@@ -236,6 +236,15 @@ pub fn apply_edits(
         PartitionTable::Apollo(_) => {
             bail!("Apollo Domain/OS volume-label editing is not implemented (read / browse / back up only)")
         }
+        PartitionTable::Overlay(o) => {
+            bail!("this disk's table is behind {}; partition editing is not implemented (read / browse / back up only)", o.kind.name())
+        }
+        PartitionTable::Pc98(_) => {
+            bail!("PC-98 partition-table editing is not implemented (read / browse / back up only)")
+        }
+        PartitionTable::Xbox(_) => {
+            bail!("an Xbox drive's partitions are fixed by the console and cannot be edited")
+        }
         PartitionTable::HpuxLvm(_) => {
             bail!("HP-UX LVM editing is not yet implemented (read / browse / back up only)")
         }

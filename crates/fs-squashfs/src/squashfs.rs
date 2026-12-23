@@ -26,9 +26,7 @@
 //! there is deliberately no editable implementation — matching how the format is
 //! actually used.
 //!
-//! Supports the gzip, XZ/LZMA, LZ4 and Zstandard compressors. LZO is the one
-//! upstream compressor left out: it is rare in practice and would pull in a new
-//! dependency for it. An LZO image is refused by name rather than misparsed.
+//! Supports every upstream compressor: gzip, XZ/LZMA, LZO, LZ4 and Zstandard.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -165,11 +163,6 @@ impl Superblock {
         let compressor = Compressor::from_id(compressor_id).ok_or_else(|| {
             FilesystemError::Unsupported(format!("squashfs: unknown compressor id {compressor_id}"))
         })?;
-        if compressor == Compressor::Lzo {
-            return Err(FilesystemError::Unsupported(
-                "squashfs: LZO-compressed images are not supported".into(),
-            ));
-        }
 
         let block_size = u32le(buf, 12);
         // block_log must agree with block_size; a mismatch means we are not
@@ -1525,9 +1518,9 @@ fn decompress(
             lz4_flex::block::decompress(input, max_out).map_err(|e| err("lz4", e.to_string()))
         }
         Compressor::Zstd => decompress_zstd(input, max_out),
-        Compressor::Lzo => Err(FilesystemError::Unsupported(
-            "squashfs: LZO-compressed images are not supported".into(),
-        )),
+        Compressor::Lzo => {
+            crate::lzo::decompress(input, max_out).map_err(|e| err("lzo", e.to_string()))
+        }
     }
 }
 
@@ -1654,9 +1647,27 @@ mod tests {
     }
 
     #[test]
-    fn refuses_lzo_by_name_instead_of_misparsing() {
-        let err = Superblock::parse(&superblock(3, 17, 4)).unwrap_err();
-        assert!(format!("{err}").contains("LZO"), "{err}");
+    fn mksquashfs_lzo_image_reads_back() {
+        let path = format!(
+            "{}/../../tests/fixtures/squashfs/lzo.squashfs.zst",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let img =
+            crate::zstd_compat::decode_capped(&std::fs::read(path).unwrap(), 1 << 20).unwrap();
+        let mut fs = SquashfsFilesystem::open(Cursor::new(img), 0).unwrap();
+        let root = fs.root().unwrap();
+        let top = fs.list_directory(&root).unwrap();
+        let sub = top.iter().find(|e| e.name == "sub").unwrap();
+        let text = fs.list_directory(sub).unwrap().remove(0);
+        let want: Vec<u8> = (0..5000)
+            .flat_map(|i| format!("line {i:07}\n").into_bytes())
+            .collect();
+        assert!(fs.read_file(&text, usize::MAX).unwrap() == want);
+        let holes = top.iter().find(|e| e.name == "holes.bin").unwrap();
+        assert!(fs
+            .read_file(holes, usize::MAX)
+            .unwrap()
+            .ends_with(b"\0tail"));
     }
 
     #[test]

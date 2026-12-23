@@ -493,6 +493,18 @@ pub fn resolve_image_rw(path: &std::path::Path) -> Result<(BoxRwSeek, RwCommit, 
             HandleShape::Wrapped,
         ))
     } else {
+        // The GUI's Edit Mode unmounts a disk the user picked; a command line says so and stops,
+        // as `restore` and `write` do (`cli::device_safety`).
+        if crate::os::device_rw::handles(path) {
+            let mounted = crate::os::device_rw::mounted_on(path);
+            if !mounted.is_empty() {
+                bail!(
+                    "{} has mounted partitions; unmount them and retry:\n  - {}",
+                    path.display(),
+                    mounted.join("\n  - ")
+                );
+            }
+        }
         // The read side's detector: sparse codecs edit in place, decode-only
         // containers are refused with a reason instead of "Invalid MBR" (R-043).
         match source_reader::open_container_rw(path)? {

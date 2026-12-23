@@ -2207,6 +2207,11 @@ impl rb_fsexporter::Host for CliExtractHost {
         Some(choice)
     }
 
+    fn special(&mut self, entry: &disk_core::entry::FileEntry) {
+        let kind = entry.special_type.as_deref().unwrap_or("unknown kind");
+        log_stderr(format!("  skip special file: {} ({kind})", entry.path));
+    }
+
     fn failed(&mut self, entry: &disk_core::entry::FileEntry, err: &anyhow::Error) {
         log_stderr(format!("warning: skipping {}: {err:#}", entry.path));
         self.failed.push(format!("{}: {err:#}", entry.path));

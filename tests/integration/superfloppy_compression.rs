@@ -311,3 +311,58 @@ fn compressed_superfloppy_member_is_smaller_than_raw() {
         "zstd superfloppy member ({zstd} bytes) should be far smaller than raw ({raw} bytes)"
     );
 }
+
+/// A backup trimmed to what the catalogue points at lost side 1 of some disks and RT-11's later
+/// volumes, and failed on disks that aren't a whole number of 512-byte sectors.
+#[test]
+fn every_byte_of_an_old_floppy_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut disks = Vec::new();
+    for name in [
+        "isis/sd.img.zst",
+        "isis/dd.img.zst",
+        "oric/sedoric.img.zst",
+        "bk/mkdos.img.zst",
+        "adam/eos.dsk.zst",
+    ] {
+        let packed = std::fs::read(fixtures.join(name)).unwrap();
+        disks.push((name, zstd::decode_all(&packed[..]).unwrap()));
+    }
+    for sub in ["sam", "thomson", "rt11"] {
+        let Ok(list) = std::fs::read_dir(fixtures.join(sub)) else {
+            continue;
+        };
+        for e in list.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".zst") && !name.contains(".dsk") {
+                let packed = std::fs::read(e.path()).unwrap();
+                let name: &'static str = Box::leak(format!("{sub}-{name}").into_boxed_str());
+                disks.push((name, zstd::decode_all(&packed[..]).unwrap()));
+            }
+        }
+    }
+    let mut wrong = Vec::new();
+    for (name, mut disk) in disks {
+        // Bytes no catalogue mentions, at the very end.
+        let end = disk.len();
+        disk[end - 100..].fill(0x5A);
+        let tag = name.replace(['/', '.'], "-");
+        let src = dir.path().join(format!("{tag}.img"));
+        std::fs::write(&src, &disk).unwrap();
+        for (how, codec) in [
+            ("zstd", CompressionType::Zstd),
+            ("chd", CompressionType::Chd),
+        ] {
+            let (out, _, _) = round_trip(dir.path(), &src, &format!("{tag}-{how}"), codec);
+            if out != disk {
+                wrong.push(format!(
+                    "{name} {how}: {} of {} bytes",
+                    out.len(),
+                    disk.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
