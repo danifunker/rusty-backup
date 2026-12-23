@@ -194,6 +194,15 @@ pub fn stamp_inode(seed: u32, inode: &mut [u8], inum: u32) {
     }
 }
 
+// ---- extended-attribute block ----
+
+/// Write `h_checksum`, which covers the block's own number and its contents.
+pub fn stamp_xattr_block(seed: u32, block: &mut [u8], number: u64) {
+    block[0x10..0x14].fill(0);
+    let sum = ext_crc(ext_crc(seed, &number.to_le_bytes()), block);
+    block[0x10..0x14].copy_from_slice(&sum.to_le_bytes());
+}
+
 // ---- directory block ----
 
 /// A directory block's tail checksum: covers `le32(inum) ++ le32(gen) ++

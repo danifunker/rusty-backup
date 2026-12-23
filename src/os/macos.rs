@@ -618,6 +618,9 @@ unsafe extern "C-unwind" fn claim_release_deny(
 ///
 /// Non-fatal: returns `Ok(None)` if the claim fails.
 fn da_claim_disk(bsd_name: &str) -> Result<Option<DiskClaim>> {
+    // One at a time, so two steps starting together don't race to claim the same disk.
+    static CLAIMING: Mutex<()> = Mutex::new(());
+    let _turn = CLAIMING.lock().unwrap_or_else(|e| e.into_inner());
     let ours = held_claims()
         .iter()
         .find(|(name, _)| name == bsd_name)

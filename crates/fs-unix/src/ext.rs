@@ -579,6 +579,7 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
         }
         for idx in parse_extent_indices(node, header.entries) {
             let child = self.read_block(idx.child_block)?;
+            check_child_depth(&header, &child)?;
             self.collect_extent_leaves(&child, out, depth + 1)?;
         }
         Ok(())
@@ -721,6 +722,8 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
             for i in 0..ptrs_per_block {
                 blocks.push(le32(&ind_data, i * 4) as u64);
             }
+        } else {
+            blocks.extend(disk_core::repeat_n(0u64, ptrs_per_block));
         }
 
         // Double indirect (block 13)
@@ -739,6 +742,8 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
                     blocks.extend(disk_core::repeat_n(0u64, ptrs_per_block));
                 }
             }
+        } else if le32(&inode.block, 56) != 0 {
+            blocks.extend(disk_core::repeat_n(0u64, ptrs_per_block * ptrs_per_block));
         }
 
         // Triple indirect (block 14)
@@ -1010,6 +1015,16 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
         })
     }
 
+    /// Why the bitmaps on disk don't say which blocks are in use, if they don't.
+    fn bitmaps_untrusted(&self) -> Option<&str> {
+        match &self.edit_blocker {
+            Some(why) => Some(why),
+            None => self
+                .recovery_pending
+                .then_some("its journal holds changes not yet made"),
+        }
+    }
+
     pub(crate) fn needs_recovery(&self) -> bool {
         self.recovery_pending
     }
@@ -1019,6 +1034,11 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
         let sb = self.read_raw(self.partition_offset + SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE)?;
         let block = u64::from(le32(&sb, 0x168)) | u64::from(le32(&sb, 0x16C)) << 32;
         Ok((le32(&sb, 0x60) & 0x0100 != 0 && block != 0).then_some(block))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_reader(self) -> R {
+        self.reader
     }
 
     pub(crate) fn volume_offset(&self) -> u64 {
@@ -1046,6 +1066,17 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
     /// Physical block of each logical block of inode `inum`; 0 for a hole.
     pub(crate) fn inode_block_map(&mut self, inum: u32) -> Result<Vec<u64>, FilesystemError> {
         let ino = self.read_inode(inum)?;
+        if ino.flags & EXT4_EXTENTS_FL != 0 {
+            // No journal or orphan file is longer than its volume, so a damaged one sizes nothing.
+            let mut leaves = Vec::new();
+            self.collect_extent_leaves(&ino.block, &mut leaves, 0)?;
+            let end = |l: &ExtentLeaf| l.logical_block as u64 + l.len as u64;
+            if leaves.iter().any(|l| end(l) > self.total_blocks) {
+                return Err(FilesystemError::InvalidData(format!(
+                    "ext: inode {inum} is longer than the volume"
+                )));
+            }
+        }
         self.inode_read_map(&ino)
     }
 
@@ -1109,6 +1140,23 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
         Ok(false)
     }
 
+    /// Whether `group` has inodes with links in the part its descriptor says was never used.
+    pub(crate) fn unused_inodes_hold_files(
+        &mut self,
+        group: usize,
+    ) -> Result<bool, FilesystemError> {
+        let first = group as u32 * self.inodes_per_group + 1;
+        for inum in first..first + self.inodes_per_group {
+            if inum > 10 && self.fsck_inode_never_used(inum, true) {
+                let ino = self.read_inode(inum)?;
+                if ino.mode != 0 && ino.links_count != 0 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn inode_in_use(&mut self, inum: u32) -> Result<bool, FilesystemError> {
         let group = ((inum - 1) / self.inodes_per_group) as usize;
         let bit = (inum - 1) % self.inodes_per_group;
@@ -1141,13 +1189,53 @@ impl<R: Read + Seek + Send> ExtFilesystem<R> {
 
     /// Read the superblock and descriptors again, after something wrote them behind this struct.
     pub(crate) fn reload(&mut self) -> Result<(), FilesystemError> {
-        let at = self.partition_offset;
-        let now = ExtFilesystem::open(&mut self.reader, at)?;
-        self.edit_blocker = now.edit_blocker;
-        self.recovery_pending = now.recovery_pending;
-        self.group_descriptors = now.group_descriptors;
-        self.free_blocks = now.free_blocks;
-        self.label = now.label;
+        // Named field by field, so a new one can't be forgotten: a replay may even change the size.
+        let ExtFilesystem {
+            reader: _,
+            partition_offset: _,
+            blocks_per_group,
+            sparse_super,
+            reserved_gdt_blocks,
+            block_size,
+            total_blocks,
+            inodes_per_group,
+            inode_size,
+            group_count,
+            group_descriptors,
+            label,
+            ext_version,
+            has_extents,
+            is_64bit,
+            desc_size,
+            first_data_block,
+            free_blocks,
+            metadata_csum,
+            gdt_csum,
+            edit_blocker,
+            recovery_pending,
+            csum_seed,
+        } = ExtFilesystem::open(&mut self.reader, self.partition_offset)?;
+        self.blocks_per_group = blocks_per_group;
+        self.sparse_super = sparse_super;
+        self.reserved_gdt_blocks = reserved_gdt_blocks;
+        self.block_size = block_size;
+        self.total_blocks = total_blocks;
+        self.inodes_per_group = inodes_per_group;
+        self.inode_size = inode_size;
+        self.group_count = group_count;
+        self.group_descriptors = group_descriptors;
+        self.label = label;
+        self.ext_version = ext_version;
+        self.has_extents = has_extents;
+        self.is_64bit = is_64bit;
+        self.desc_size = desc_size;
+        self.first_data_block = first_data_block;
+        self.free_blocks = free_blocks;
+        self.metadata_csum = metadata_csum;
+        self.gdt_csum = gdt_csum;
+        self.edit_blocker = edit_blocker;
+        self.recovery_pending = recovery_pending;
+        self.csum_seed = csum_seed;
         Ok(())
     }
 
@@ -1389,6 +1477,10 @@ impl<R: Read + Seek + Send> Filesystem for ExtFilesystem<R> {
     }
 
     fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
+        if let Some(why) = self.bitmaps_untrusted() {
+            log::warn!("ext: {why}; the whole volume counts as used");
+            return Ok(self.total_blocks * self.block_size);
+        }
         let mut highest_block: u64 = 0;
         let blocks_per_group = self.blocks_per_group;
 
@@ -1526,6 +1618,12 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
 
     /// Write a full block to disk.
     fn write_block(&mut self, block_num: u64, data: &[u8]) -> Result<(), FilesystemError> {
+        // Past the end lies another partition.
+        if block_num >= self.total_blocks {
+            return Err(FilesystemError::InvalidData(format!(
+                "ext: refusing to write block {block_num}, outside the volume"
+            )));
+        }
         let offset = self.partition_offset + block_num * self.block_size;
         self.reader.seek(SeekFrom::Start(offset))?;
         self.reader.write_all(data)?;
@@ -1588,6 +1686,19 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
         Ok(())
     }
 
+    /// Clear one `bg_flags` bit on disk; the caller reseals the descriptor.
+    pub(crate) fn clear_group_flag(
+        &mut self,
+        group: usize,
+        bit: u16,
+    ) -> Result<(), FilesystemError> {
+        self.group_descriptors[group].flags &= !bit;
+        let flags = self.group_descriptors[group].flags;
+        let gdt = (self.first_data_block as u64 + 1) * self.block_size;
+        let at = self.partition_offset + gdt + group as u64 * self.desc_size as u64;
+        self.write_raw(at + 0x12, &flags.to_le_bytes())
+    }
+
     /// Write one whole block of the volume.
     pub(crate) fn write_volume_block(
         &mut self,
@@ -1605,6 +1716,7 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
     pub(crate) fn free_unlinked_inode(&mut self, inum: u32) -> Result<(), FilesystemError> {
         let ino = self.fsck_read_inode(inum)?;
         let owned = self.fsck_owned_blocks(&ino)?;
+        self.read_xattr_block(ino.xattr_block)?;
         self.free_blocks_list(&owned)?;
         self.release_xattr_block(ino.xattr_block)?;
         if ino.mode & 0xF000 == 0x4000 {
@@ -1613,28 +1725,68 @@ impl<R: Read + Write + Seek + Send> ExtFilesystem<R> {
         self.free_inode(inum)
     }
 
-    /// Drop one inode's hold on an extended-attribute block; the last one frees it.
-    fn release_xattr_block(&mut self, block: u64) -> Result<(), FilesystemError> {
+    /// An inode's extended-attribute block, `None` when it has none.
+    fn read_xattr_block(&mut self, block: u64) -> Result<Option<Vec<u8>>, FilesystemError> {
         const XATTR_MAGIC: u32 = 0xEA02_0000;
         if block == 0 {
-            return Ok(());
+            return Ok(None);
         }
-        let mut b = self.read_volume_block(block)?;
+        let b = self.read_volume_block(block)?;
         if le32(&b, 0) != XATTR_MAGIC {
             return Err(FilesystemError::InvalidData(format!(
                 "ext: block {block} should hold extended attributes; check the volume first"
             )));
         }
+        Ok(Some(b))
+    }
+
+    /// Set an inode's deletion time.
+    pub(crate) fn set_inode_dtime(&mut self, inum: u32, at: u32) -> Result<(), FilesystemError> {
+        let group = ((inum - 1) / self.inodes_per_group) as usize;
+        let index = (inum - 1) % self.inodes_per_group;
+        let offset = self.partition_offset
+            + self.group_descriptors[group].inode_table * self.block_size
+            + index as u64 * self.inode_size as u64;
+        self.write_raw(offset + 0x14, &at.to_le_bytes())?;
+        self.reseal_inode_csum(inum)
+    }
+
+    /// Move the attribute block `holders` share to block `to`, to test what follows it around.
+    #[cfg(test)]
+    pub(crate) fn move_xattr_block(&mut self, holders: &[u32], to: u64) {
+        let from = self.read_inode(holders[0]).unwrap().xattr_block;
+        let mut b = self.read_volume_block(from).unwrap();
+        assert!(self.allocate_block_at(to).unwrap(), "block {to} is in use");
+        if self.metadata_csum {
+            crate::ext_csum::stamp_xattr_block(self.csum_seed, &mut b, to);
+        }
+        self.write_block(to, &b).unwrap();
+        for &inum in holders {
+            let group = ((inum - 1) / self.inodes_per_group) as usize;
+            let index = u64::from((inum - 1) % self.inodes_per_group);
+            let at = self.group_descriptors[group].inode_table * self.block_size
+                + index * u64::from(self.inode_size);
+            let bytes = (to as u32).to_le_bytes();
+            self.write_raw(self.partition_offset + at + 0x68, &bytes)
+                .unwrap();
+            self.reseal_inode_csum(inum).unwrap();
+        }
+        self.free_blocks_list(&[from]).unwrap();
+        self.write_superblock().unwrap();
+    }
+
+    /// Drop one inode's hold on an extended-attribute block; the last one frees it.
+    fn release_xattr_block(&mut self, block: u64) -> Result<(), FilesystemError> {
+        let Some(mut b) = self.read_xattr_block(block)? else {
+            return Ok(());
+        };
         let holders = le32(&b, 4);
         if holders <= 1 {
             return self.free_blocks_list(&[block]);
         }
         b[4..8].copy_from_slice(&(holders - 1).to_le_bytes());
         if self.metadata_csum {
-            b[0x10..0x14].fill(0);
-            let seed = crate::ext_csum::ext_crc(self.csum_seed, &block.to_le_bytes());
-            let sum = crate::ext_csum::ext_crc(seed, &b);
-            b[0x10..0x14].copy_from_slice(&sum.to_le_bytes());
+            crate::ext_csum::stamp_xattr_block(self.csum_seed, &mut b, block);
         }
         self.write_block(block, &b)
     }
@@ -3114,6 +3266,8 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for ExtFilesystem<R> {
         // Every block the inode owns: data plus indirect / extent-index blocks, and none for
         // fast symlinks, devices or inline data, whose i_block is not pointers (UNX-002 / 023).
         let owned = self.fsck_owned_blocks(&victim)?;
+        // A damaged attribute block must stop the delete before it changes anything.
+        self.read_xattr_block(victim.xattr_block)?;
 
         // Remove directory entry from parent
         self.remove_dir_entry(parent_inode, &entry.name)?;
@@ -4156,6 +4310,29 @@ pub fn scan_and_patch_inodes<R: Read + Seek>(
 
             let mode = u16::from_le_bytes([table[ioff], table[ioff + 1]]) as u32;
             let flags = le32(&table, ioff + 0x20);
+            let inum = group as u32 * inodes_per_group + local_idx as u32 + 1;
+
+            // Any inode, a device included, may point at a block of extended attributes.
+            let xattr_hi = u16::from_le_bytes([table[ioff + 0x76], table[ioff + 0x77]]) as u64;
+            let xattr = (xattr_hi << 32) | le32(&table, ioff + 0x68) as u64;
+            if let Some(&moved) = plan.relocations.get(&xattr).filter(|_| xattr != 0) {
+                table[ioff + 0x68..ioff + 0x6C].copy_from_slice(&(moved as u32).to_le_bytes());
+                table[ioff + 0x76..ioff + 0x78]
+                    .copy_from_slice(&((moved >> 32) as u16).to_le_bytes());
+                if metadata_csum {
+                    crate::ext_csum::stamp_inode(
+                        csum_seed,
+                        &mut table[ioff..ioff + inode_size as usize],
+                        inum,
+                    );
+                    // Its own checksum covers its block number.
+                    reader.seek(SeekFrom::Start(partition_offset + xattr * block_size))?;
+                    let mut block = vec![0u8; block_size as usize];
+                    reader.read_exact(&mut block)?;
+                    crate::ext_csum::stamp_xattr_block(csum_seed, &mut block, moved);
+                    indirect_patches.insert(moved, block);
+                }
+            }
 
             // Skip inodes that don't have block pointers:
             // - Socket/FIFO/char/block devices store dev number in i_block, not block ptrs
@@ -4178,7 +4355,6 @@ pub fn scan_and_patch_inodes<R: Read + Seek>(
 
             // Inode number is 1-based across the whole volume; generation lives at
             // 0x64. Both feed the crc32c re-stamp after we patch block pointers.
-            let inum = group as u32 * inodes_per_group + local_idx as u32 + 1;
             let generation = le32(&table, ioff + 0x64);
 
             // Dropping resize_inode: zero inode 7 entirely (its reserved-GDT blocks
@@ -4635,7 +4811,7 @@ pub struct ShrinkMetadata {
 // Block-group rebuild loops use `group` as both an index and a numeric
 // block-group number; see `build_relocation_map` for the same rationale.
 #[allow(clippy::needless_range_loop)]
-pub fn rebuild_metadata_for_shrink<R: Read + Seek>(
+pub fn rebuild_metadata_for_shrink<R: Read + Seek + Send>(
     reader: &mut R,
     partition_offset: u64,
     plan: &RelocationPlan,
@@ -4764,6 +4940,7 @@ pub fn rebuild_metadata_for_shrink<R: Read + Seek>(
         .map(|(&old, &new)| (new, old))
         .collect();
 
+    let mut source = ExtFilesystem::open(&mut *reader, partition_offset)?;
     let mut block_bitmaps: Vec<Vec<u8>> = Vec::with_capacity(min_groups as usize);
     let mut total_free: u64 = 0;
     let mut total_free_inodes: u64 = 0;
@@ -4778,12 +4955,8 @@ pub fn rebuild_metadata_for_shrink<R: Read + Seek>(
 
         // Read original bitmap (if group existed)
         let mut bitmap = if (group as u32) < group_count {
-            reader.seek(SeekFrom::Start(
-                partition_offset + bitmap_blocks[group] * block_size,
-            ))?;
-            let mut bm = vec![0u8; block_size as usize];
-            reader.read_exact(&mut bm)?;
-            bm
+            // Read through the filesystem, which builds the bitmap of a group that never had one.
+            source.read_block_bitmap(group)?
         } else {
             vec![0u8; block_size as usize]
         };
@@ -5009,6 +5182,18 @@ pub fn resize_ext_in_place(
     let new_blocks = new_total_bytes / block_size;
     if new_blocks == old_blocks {
         log_cb("ext resize: size unchanged, skipping");
+        return Ok(());
+    }
+
+    let blocker = ext_edit_blocker(feature_incompat, le32(&sb, 0x64));
+    let pending = crate::ext_journal::recovery_pending(&sb);
+    if let Some(why) = blocker.or_else(|| pending.then(|| NEEDS_RECOVERY.to_string())) {
+        if new_blocks < old_blocks {
+            anyhow::bail!("ext resize: {why}");
+        }
+        log_cb(&format!(
+            "ext resize: {why}; leaving the filesystem at {old_blocks} blocks"
+        ));
         return Ok(());
     }
 
@@ -5716,10 +5901,19 @@ impl<R: Read + Seek + Send> CompactExtReader<R> {
         mut reader: R,
         partition_offset: u64,
     ) -> Result<(Self, CompactResult), FilesystemError> {
+        let mut fs = ExtFilesystem::open(&mut reader, partition_offset)?;
+        if let Some(why) = fs.bitmaps_untrusted() {
+            log::warn!("ext: {why}; backing up every block of the volume");
+            return Err(FilesystemError::Unsupported(why.to_string()));
+        }
+        // The superblock names the MMP block by number, so it has to stay where it is.
+        let pinned = fs.mmp_block()?.is_some();
         // Try to build a packed image
         let plan = build_relocation_map(&mut reader, partition_offset)?;
 
-        if plan.new_total_blocks < Self::parse_total_blocks(&mut reader, partition_offset)? {
+        if !pinned
+            && plan.new_total_blocks < Self::parse_total_blocks(&mut reader, partition_offset)?
+        {
             Self::new_packed(reader, partition_offset, &plan)
         } else {
             Self::new_layout_preserving(reader, partition_offset)
@@ -6013,7 +6207,7 @@ impl<R: Read + Seek + Send> CompactExtReader<R> {
 
     /// Build a layout-preserving compacted image (original behavior).
     #[allow(clippy::needless_range_loop)] // see build_relocation_map for rationale
-    fn new_layout_preserving(
+    pub(crate) fn new_layout_preserving(
         mut reader: R,
         partition_offset: u64,
     ) -> Result<(Self, CompactResult), FilesystemError> {
@@ -6038,17 +6232,6 @@ impl<R: Read + Seek + Send> CompactExtReader<R> {
         let block_size = 1024u64 << log_block_size;
         let is_64bit = feature_incompat & INCOMPAT_64BIT != 0;
 
-        let desc_size: u16 = if is_64bit {
-            let ds = u16::from_le_bytes([sb[0xFE], sb[0xFF]]);
-            if ds >= 64 {
-                ds
-            } else {
-                64
-            }
-        } else {
-            32
-        };
-
         let total_blocks = if is_64bit {
             let hi = le32(&sb, 0x150) as u64;
             (hi << 32) | blocks_count_lo as u64
@@ -6065,33 +6248,18 @@ impl<R: Read + Seek + Send> CompactExtReader<R> {
         let group_count =
             (total_blocks - first_data_block as u64).div_ceil(blocks_per_group as u64) as u32;
 
-        // Read group descriptors
-        let sb_block = if block_size == 1024 { 1 } else { 0 };
-        let gdt_block = sb_block + 1;
-        let gdt_offset = partition_offset + gdt_block * block_size;
-        let gdt_bytes_needed = group_count as usize * desc_size as usize;
-        let mut gdt_buf = vec![0u8; gdt_bytes_needed];
-        reader.seek(SeekFrom::Start(gdt_offset))?;
-        reader.read_exact(&mut gdt_buf)?;
-
-        let mut gd_infos: Vec<(u64, u16)> = Vec::with_capacity(group_count as usize);
-        for i in 0..group_count as usize {
-            let off = i * desc_size as usize;
-            let d = &gdt_buf[off..];
-            let block_bitmap_lo = le32(d, 0x00) as u64;
-            let flags = u16::from_le_bytes([d[0x12], d[0x13]]);
-            let block_bitmap = if is_64bit && desc_size >= 64 {
-                let bb_hi = le32(d, 0x20) as u64;
-                (bb_hi << 32) | block_bitmap_lo
-            } else {
-                block_bitmap_lo
-            };
-            gd_infos.push((block_bitmap, flags));
-        }
-
         let mut sections: Vec<CompactSection> = Vec::new();
         let mut total_allocated: u64 = 0;
+        if first_data_block > 0 {
+            // With 1 KiB blocks the boot block comes before group 0, and no bitmap covers it.
+            sections.push(CompactSection::MappedRun {
+                first: 0,
+                count: first_data_block as u64,
+            });
+        }
 
+        // Read through the filesystem, which builds the bitmap of a group that never had one.
+        let mut fs = ExtFilesystem::open(&mut reader, partition_offset)?;
         for group in 0..group_count as usize {
             let group_start_block =
                 first_data_block as u64 + group as u64 * blocks_per_group as u64;
@@ -6101,19 +6269,7 @@ impl<R: Read + Seek + Send> CompactExtReader<R> {
                 blocks_per_group as u64
             };
 
-            let (bitmap_block, flags) = gd_infos[group];
-
-            if flags & BG_BLOCK_UNINIT != 0 {
-                sections.push(CompactSection::Zeros(group_block_count * block_size));
-                continue;
-            }
-
-            reader.seek(SeekFrom::Start(
-                partition_offset + bitmap_block * block_size,
-            ))?;
-            let mut bitmap_data = vec![0u8; block_size as usize];
-            reader.read_exact(&mut bitmap_data)?;
-
+            let bitmap_data = fs.read_block_bitmap(group)?;
             let bm = BitmapReader::new(&bitmap_data, group_block_count);
 
             let mut block_idx: u64 = 0;

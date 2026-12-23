@@ -529,6 +529,12 @@ Edit Mode, add and delete a file, Apply, and read it back on another computer; t
 and Linux. On an ext volume pulled from a running Linux machine, Repair must recover the journal
 first (tested against six images Linux left unclean, not yet on a real disk).
 
+### 7.0b ext backups made before 2026-12-23
+
+A backup of an ext volume with 1 KiB blocks that could not be packed left out the boot block, so it
+restores 1 KiB too early and doesn't open. Its data is intact: put 1024 zero bytes in front of the
+restored volume. Backups of an ext volume that was not unmounted cleanly could lose new files.
+
 ### 7.NH — Need help (user research blocking, surfaced 2026-06-05 MiSTer session)
 
 Two MiSTer Wave-2 manual-verify attempts each hit a wall that **isn't a

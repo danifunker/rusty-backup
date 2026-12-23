@@ -448,7 +448,13 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for XfsFilesystem<R> {
 
     fn edit_status(&mut self) -> EditStatus {
         // Asked first: `repair` replays the log even where edits stay refused.
-        if let Ok(super::log::LogState::Dirty { .. }) = self.log_state() {
+        let log = match self.log_state() {
+            Ok(state) => state,
+            Err(e) => {
+                return EditStatus::Refused(format!("this XFS volume's log can't be read: {e}"))
+            }
+        };
+        if let super::log::LogState::Dirty { .. } = log {
             return EditStatus::NeedsRepair(
                 "this XFS volume wasn't unmounted cleanly, so its log must be replayed first (run Repair)".into(),
             );

@@ -540,22 +540,32 @@ impl OrphanFile {
             .filter(|&i| i != 0)
     }
 
-    fn clear<R: Read + Write + Seek + Send>(
-        mut self,
+    /// Take `inum` off the list on disk.
+    fn remove<R: Read + Write + Seek + Send>(
+        &mut self,
         fs: &mut ExtFilesystem<R>,
+        inum: u32,
         checked: bool,
     ) -> Result<(), FilesystemError> {
-        for (at, mut b) in std::mem::take(&mut self.blocks) {
+        for i in 0..self.blocks.len() {
+            let (at, mut b) = self.blocks[i].clone();
             let tail = b.len() - 8;
-            if b[..tail].iter().all(|&x| x == 0) {
+            let mut hit = false;
+            for slot in b[..tail].chunks_exact_mut(4) {
+                if le32(slot, 0) == inum {
+                    slot.fill(0);
+                    hit = true;
+                }
+            }
+            if !hit {
                 continue;
             }
-            b[..tail].fill(0);
             if checked {
                 let sum = self.csum(at, &b);
                 b[tail + 4..].copy_from_slice(&sum.to_le_bytes());
             }
             fs.write_volume_block(at, &b)?;
+            self.blocks[i].1 = b;
         }
         Ok(())
     }
@@ -570,64 +580,76 @@ fn finish_orphans<R: Read + Write + Seek + Send>(
     if !recovery_pending(&sb) {
         return Ok(());
     }
-    let file = OrphanFile::open(fs, &sb)?;
-    let mut orphans: Vec<u32> = Vec::new();
+    let mut file = OrphanFile::open(fs, &sb)?;
+    let checked = le32(&sb, 0x64) & RO_COMPAT_METADATA_CSUM != 0;
+    let first = le32(&sb, 0x54).max(11);
+    // (inode, the next one on the superblock's list, or None for one from the orphan file)
+    let mut orphans: Vec<(u32, Option<u32>)> = Vec::new();
     let mut seen = HashSet::new();
     let mut next = le32(&sb, 0xE8);
     while next != 0 {
-        if !seen.insert(next) {
-            return Err(bad("the list of deleted files loops"));
+        if next < first || !seen.insert(next) {
+            return Err(bad("its list of deleted files is damaged"));
         }
-        orphans.push(next);
+        let at = next;
         // On the list, an inode's deletion time holds the next inode number.
-        next = fs.fsck_read_inode(next)?.dtime;
+        next = fs.fsck_read_inode(at)?.dtime;
+        orphans.push((at, Some(next)));
     }
     for i in file.iter().flat_map(|f| f.inodes()) {
+        if i < first {
+            return Err(bad("its list of deleted files is damaged"));
+        }
         if seen.insert(i) {
-            orphans.push(i);
+            orphans.push((i, None));
         }
     }
 
-    let first = le32(&sb, 0x54).max(11);
-    let mut deleted = Vec::new();
-    for i in orphans {
-        if i < first {
-            return Err(bad(format!("it lists reserved inode {i} as deleted")));
-        }
+    // Nothing is touched until every one of them is known to be something we can finish.
+    for &(i, _) in &orphans {
         let ino = fs.fsck_read_inode(i)?;
-        if ino.links_count != 0 {
-            if fs.has_blocks_past_end(&ino)? {
-                report.unrepairable_count += 1;
-                report.fixes_failed.push(format!(
-                    "inode {i} was being cut short; mount the volume on Linux to finish it"
-                ));
-                return Ok(());
-            }
-            continue;
-        }
-        if fs.inode_in_use(i)? {
-            deleted.push(i);
+        if ino.links_count != 0 && fs.has_blocks_past_end(&ino)? {
+            report.unrepairable_count += 1;
+            report.fixes_failed.push(format!(
+                "inode {i} was being cut short; mount the volume on Linux to finish it"
+            ));
+            return Ok(());
         }
     }
-    for &i in &deleted {
-        fs.free_unlinked_inode(i)?;
+    let mut freed = 0;
+    for &(i, next) in &orphans {
+        // Off its list first: stopped here, it is a leak a check finds, not a file freed twice.
+        match (next, file.as_mut()) {
+            (Some(next), _) => {
+                let mut sb = read_super(fs)?;
+                sb[0xE8..0xEC].copy_from_slice(&next.to_le_bytes());
+                write_super(fs, &mut sb)?;
+            }
+            (None, Some(f)) => f.remove(fs, i, checked)?,
+            (None, None) => {}
+        }
+        fs.flush_writer()?;
+        let deleted = fs.fsck_read_inode(i)?.links_count == 0;
+        if next.is_some() {
+            let now = disk_core::times::now() as u32;
+            fs.set_inode_dtime(i, if deleted { now } else { 0 })?;
+        }
+        if deleted && fs.inode_in_use(i)? {
+            fs.free_unlinked_inode(i)?;
+            freed += 1;
+        }
     }
     fs.write_free_counts()?;
     fs.flush_writer()?;
     let mut sb = read_super(fs)?;
-    if let Some(f) = file {
-        f.clear(fs, le32(&sb, 0x64) & RO_COMPAT_METADATA_CSUM != 0)?;
-    }
-    sb[0xE8..0xEC].fill(0);
     let ro = le32(&sb, 0x64) & !RO_COMPAT_ORPHAN_PRESENT;
     sb[0x64..0x68].copy_from_slice(&ro.to_le_bytes());
     write_super(fs, &mut sb)?;
     fs.flush_writer()?;
     fs.reload()?;
-    if !deleted.is_empty() {
+    if freed > 0 {
         report.fixes_applied.push(format!(
-            "freed {} file(s) that were deleted while still open",
-            deleted.len()
+            "freed {freed} file(s) that were deleted while still open"
         ));
     }
     Ok(())
@@ -803,6 +825,229 @@ mod tests {
         assert_eq!(check.errors[0].code, "GroupChecksumWrong");
         fs.repair().unwrap();
         assert!(fs.fsck().unwrap().unwrap().errors.is_empty());
+    }
+
+    /// Copy a group of `img`'s on-disk state the way the disk would hold it with one bad descriptor.
+    fn with_bad_table_pointer(name: &str, to: u32) -> Vec<u8> {
+        let mut fs = open(load(name));
+        fs.repair().unwrap();
+        fs.sync_metadata().unwrap();
+        let mut img = bytes(&mut fs);
+        let gdt = if fs.block_len() == 1024 { 2048 } else { 4096 };
+        img[gdt + 8..gdt + 12].copy_from_slice(&to.to_le_bytes());
+        img
+    }
+
+    #[test]
+    fn a_damaged_descriptor_stops_the_repair() {
+        // Outside the volume, and inside it but not where the backup copy says.
+        for to in [0x00FF_FFFF, 9000] {
+            let img = with_bad_table_pointer("ext4_nocsum", to);
+            let mut fs = open(img.clone());
+            let check = fs.fsck().unwrap().unwrap();
+            assert_eq!(check.errors[0].code, "GroupDescriptorBad", "{to}");
+            assert!(!check.repairable);
+            let report = fs.repair().unwrap();
+            assert!(report.fixes_applied.is_empty() && report.unrepairable_count > 0);
+            assert!(bytes(&mut fs) == img, "{to}: something was written");
+        }
+    }
+
+    /// Reads fail in one sector, as on an ageing disk.
+    struct BadSector(Cursor<Vec<u8>>, u64);
+
+    impl Read for BadSector {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let at = self.0.position();
+            if at < self.1 + 512 && at + buf.len() as u64 > self.1 {
+                return Err(std::io::ErrorKind::Other.into());
+            }
+            self.0.read(buf)
+        }
+    }
+    impl Seek for BadSector {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    impl Write for BadSector {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_unreadable_inode_stops_the_repair() {
+        let mut fs = open(load("ext4_nocsum"));
+        fs.repair().unwrap();
+        fs.sync_metadata().unwrap();
+        let mut img = bytes(&mut fs);
+        // A wrong count that Repair would otherwise fix.
+        img[1024 + 0x0C] ^= 1;
+        let table = u64::from(le32(&img, 2048 + 8)) * 1024;
+        let mut fs =
+            ExtFilesystem::open(BadSector(Cursor::new(img.clone()), table + 5120), 0).unwrap();
+        let check = fs.fsck().unwrap().unwrap();
+        assert!(check.errors.iter().any(|e| e.code == "InodeUnreadable"));
+        assert!(!check.repairable);
+        assert!(fs.repair().unwrap().fixes_applied.is_empty());
+    }
+
+    /// Free blocks are found from the bitmaps, which a pending journal is about to change.
+    #[test]
+    fn a_backup_or_resize_of_an_unclean_volume_trusts_no_bitmap() {
+        for name in FIXTURES {
+            let img = load(name);
+            let mut fs = open(img.clone());
+            assert_eq!(fs.last_data_byte().unwrap(), img.len() as u64, "{name}");
+            assert!(crate::ext::CompactExtReader::new(Cursor::new(img.clone()), 0).is_err());
+            let mut file = Cursor::new(img.clone());
+            let mut quiet = |_: &str| {};
+            crate::ext::resize_ext_in_place(&mut file, 0, 48 << 20, &mut quiet).unwrap();
+            assert!(crate::ext::resize_ext_in_place(&mut file, 0, 20 << 20, &mut quiet).is_err());
+            assert!(file.into_inner() == img, "{name}: something was written");
+
+            let mut fs = open(img);
+            fs.repair().unwrap();
+            assert!(fs.last_data_byte().unwrap() < 24 << 20, "{name}");
+        }
+    }
+
+    /// Both kinds of backup give back a sound volume, with its files and their attributes.
+    #[test]
+    fn a_backup_of_a_recovered_volume_reads_back() {
+        use crate::ext::CompactExtReader;
+        let mut moved = 0;
+        for name in FIXTURES {
+            let mut fs = open(load(name));
+            fs.repair().unwrap();
+            fs.sync_metadata().unwrap();
+            let x1 = find(&mut fs, "keep/x1").unwrap().location as u32;
+            if fs.block_len() == 1024 {
+                // Near the end, which a packed backup cuts off.
+                let holders: Vec<u32> = (1..=5)
+                    .map(|i| find(&mut fs, &format!("keep/x{i}")).unwrap().location as u32)
+                    .collect();
+                fs.move_xattr_block(&holders, 24_000);
+                assert!(fs.fsck().unwrap().unwrap().errors.is_empty(), "{name}");
+            }
+            let before = fs.fsck_read_inode(x1).unwrap().xattr_block;
+            let img = bytes(&mut fs);
+            // Set to a folder to keep the images and look at them with Linux.
+            let keep = std::env::var_os("RB_EXT_TEST_OUT").map(std::path::PathBuf::from);
+            let whole = CompactExtReader::new_layout_preserving(Cursor::new(img.clone()), 0);
+            let packed = CompactExtReader::new(Cursor::new(img.clone()), 0);
+            for (kind, made) in [("whole", whole), ("packed", packed)] {
+                let mut out = Vec::new();
+                made.unwrap().0.read_to_end(&mut out).unwrap();
+                if kind == "whole" {
+                    assert_eq!(out.len(), img.len(), "{name}");
+                    assert!(out[..8192] == img[..8192], "{name}: the start moved");
+                }
+                if let Some(dir) = &keep {
+                    std::fs::write(dir.join(format!("{name}-moved-{kind}.mine")), &out).unwrap();
+                }
+                let mut fs = open(out);
+                let check = fs.fsck().unwrap().unwrap();
+                assert!(check.errors.is_empty(), "{name} {kind}: {:?}", check.errors);
+                assert_eq!(text(&mut fs, "keep/last.txt"), b"last\n");
+                let block = fs.fsck_read_inode(x1).unwrap().xattr_block;
+                let b = fs.read_volume_block(block).unwrap();
+                assert_eq!(le32(&b, 0), 0xEA02_0000, "{name} {kind}: attributes lost");
+                moved += usize::from(block != before);
+            }
+        }
+        assert_eq!(
+            moved, 3,
+            "each packed 1 KiB-block image moves the attribute block"
+        );
+    }
+
+    /// The journal can carry a finished `resize2fs`, so the replay changes the volume's size.
+    #[test]
+    fn a_replay_that_changes_the_size_is_seen() {
+        let mut fs = open(load("ext4_nocsum"));
+        let groups = fs.fsck_geometry().unwrap().0.group_count;
+        let mut sb = read_super(&mut fs).unwrap();
+        let smaller = (groups - 1) * 8192 + 1;
+        sb[4..8].copy_from_slice(&smaller.to_le_bytes());
+        write_super(&mut fs, &mut sb).unwrap();
+        fs.reload().unwrap();
+        assert_eq!(fs.block_count(), u64::from(smaller));
+        assert_eq!(fs.fsck_geometry().unwrap().0.group_count, groups - 1);
+    }
+
+    /// Stopped after any number of writes, a second repair still ends with a sound volume.
+    #[test]
+    fn a_repair_cut_off_anywhere_can_be_run_again() {
+        for name in ["ext4_4k", "ext4_nocsum"] {
+            let img = load(name);
+            let total = {
+                let mut fs = ExtFilesystem::open(Cut::new(img.clone(), usize::MAX), 0).unwrap();
+                fs.repair().unwrap();
+                fs.into_reader().writes
+            };
+            // Every step of the end, where the lists change, and samples of the replay.
+            for stop in (0..total).filter(|s| s % 23 == 0 || total - s < 40) {
+                let mut fs = ExtFilesystem::open(Cut::new(img.clone(), stop), 0).unwrap();
+                assert!(fs.repair().is_err(), "{name}: {stop} of {total}");
+                let mut fs = open(fs.into_reader().image.into_inner());
+                fs.repair().unwrap();
+                fs.sync_metadata().unwrap();
+                let mut fs = open(bytes(&mut fs));
+                let check = fs.fsck().unwrap().unwrap();
+                assert!(
+                    check.errors.is_empty(),
+                    "{name}: {stop}: {:?}",
+                    check.errors
+                );
+                assert!(find(&mut fs, "keep/open.bin").is_none());
+                assert_eq!(text(&mut fs, "keep/last.txt"), b"last\n");
+            }
+        }
+    }
+
+    /// A disk pulled after `left` more writes.
+    struct Cut {
+        image: Cursor<Vec<u8>>,
+        left: usize,
+        writes: usize,
+    }
+
+    impl Cut {
+        fn new(img: Vec<u8>, left: usize) -> Self {
+            Cut {
+                image: Cursor::new(img),
+                left,
+                writes: 0,
+            }
+        }
+    }
+    impl Read for Cut {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.image.read(buf)
+        }
+    }
+    impl Seek for Cut {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.image.seek(to)
+        }
+    }
+    impl Write for Cut {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.left == 0 {
+                return Err(std::io::ErrorKind::Other.into());
+            }
+            self.left -= 1;
+            self.writes += 1;
+            self.image.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     /// Five files share one attribute block: deleting them must free it once, with the last.
