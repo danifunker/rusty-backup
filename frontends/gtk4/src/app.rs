@@ -9,8 +9,8 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use rusty_backup::controller::app::{
     about, app_version, busy_elsewhere, elevation_button_hover, elevation_button_label,
-    elevation_confirm, elevation_gate, ids, quit_running_confirm, AppAction, AppController, AppTab,
-    DropRoute, DropTargets, ElevationGate, ShareStep,
+    elevation_confirm, elevation_gate, exit_waits_for, ids, quit_running_confirm, AppAction,
+    AppController, AppTab, DropRoute, DropTargets, ElevationGate, ShareStep,
 };
 use rusty_backup::controller::backup::BackupAction;
 use rusty_backup::controller::inspect::{InspectAction, InspectSource};
@@ -453,7 +453,7 @@ impl App {
                 return glib::Propagation::Proceed;
             }
             let screen = a.commander.borrow().clone();
-            if screen.is_some_and(|s| s.hold_quit()) {
+            if screen.is_some_and(|s| s.hold_quit()) || a.inspect.hold_quit() {
                 return glib::Propagation::Stop;
             }
             // Quitting stops a disk job part way, so it is asked for, as AppKit does.
@@ -516,8 +516,28 @@ impl App {
     }
 
     fn apply(&self, action: AppAction) {
-        let effects = self.ctrl.borrow_mut().apply(action);
+        let blocker = self.exit_blocker();
+        let effects = {
+            let mut c = self.ctrl.borrow_mut();
+            c.set_exit_blocker(blocker);
+            c.apply(action)
+        };
         self.after(effects);
+    }
+
+    /// What a relaunch as root would cut off or lose now (W32-002).
+    fn exit_blocker(&self) -> Option<String> {
+        let commander = self
+            .commander
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.writing());
+        if let Some(job) = self.running_job().or(commander.then_some("Commander")) {
+            return Some(exit_waits_for(job));
+        }
+        self.inspect.quit_needs_asking().then(|| {
+            "Apply or discard the edits in Inspect's browse view before restarting.".to_string()
+        })
     }
 
     fn tick(&self) {

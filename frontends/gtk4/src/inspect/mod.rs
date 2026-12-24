@@ -138,6 +138,10 @@ fn carry_out(screen: &InspectScreen, request: HostRequest) -> Option<String> {
             gtk::glib::idle_add_local_once(crate::app::tick);
             None
         }
+        // One at a time: a second window would orphan the first, even mid-write (W32-012).
+        HostRequest::ExpandHfs(_) if screen.hfs.borrow().as_ref().is_some_and(|d| d.is_open()) => {
+            Some("Close the open Expand HFS window first.".to_string())
+        }
         HostRequest::ExpandHfs(source) => {
             let dialog = ExpandHfsDialog::open(screen.notify.clone(), screen.host.clone(), *source);
             *screen.hfs.borrow_mut() = Some(dialog);
@@ -402,11 +406,13 @@ impl InspectScreen {
     }
 
     pub fn apply(&self, action: InspectAction) {
+        self.release_disks();
         let effects = self.ctrl.borrow_mut().apply(action);
         self.after(effects);
     }
 
     pub fn tick(&self) {
+        self.release_disks();
         self.remote.tick();
         self.browse.tick();
         self.tick_dialogs();
@@ -464,6 +470,7 @@ impl InspectScreen {
         if self.resize.borrow().as_ref().is_some_and(|d| d.is_open()) {
             return;
         }
+        self.release_disks();
         // The browse view's staged edits counted first, then its close and any refusal carried out.
         self.after(Vec::new());
         let plan = self.ctrl.borrow_mut().begin_resize();
@@ -472,6 +479,18 @@ impl InspectScreen {
             let d = ResizeDialog::open(self.notify.clone(), self.host.clone(), plan);
             d.set_devices(&self.devices.borrow());
             *self.resize.borrow_mut() = Some(d);
+            // Inspect neither browses nor writes the disk while the window rewrites it (W32-003).
+            self.ctrl.borrow_mut().hold_disk();
+        }
+    }
+
+    /// Let the disk go once neither resize window is up.
+    fn release_disks(&self) {
+        let open = |d: Option<bool>| d.unwrap_or(false);
+        let up = open(self.resize.borrow().as_ref().map(|d| d.is_open()))
+            || open(self.resize_image.borrow().as_ref().map(|d| d.is_open()));
+        if !up {
+            self.ctrl.borrow_mut().release_disks();
         }
     }
 
@@ -484,11 +503,17 @@ impl InspectScreen {
         {
             return;
         }
+        self.release_disks();
+        // The browse view's staged edits counted first: they refuse the resize.
+        self.after(Vec::new());
         let source = self.ctrl.borrow_mut().resize_image_source();
         match source {
             Ok(source) => {
                 let d = ResizeImageDialog::open(self.notify.clone(), self.host.clone(), source);
                 *self.resize_image.borrow_mut() = Some(d);
+                self.ctrl.borrow_mut().hold_disk();
+                // The browse view closes before the image changes under it.
+                self.after(Vec::new());
             }
             Err(e) => crate::app::append_log(vec![(LogLevel::Error, e)]),
         }
@@ -640,6 +665,16 @@ impl InspectScreen {
     pub fn forget_recents(&self) {
         self.recent_files.borrow_mut().clear();
         self.refresh();
+    }
+
+    /// The browse view would lose a write or its edits if the window closed now.
+    pub fn quit_needs_asking(&self) -> bool {
+        self.browse.quit_needs_asking()
+    }
+
+    /// The window is closing: `true` holds it while the browse view asks.
+    pub fn hold_quit(&self) -> bool {
+        self.browse.hold_quit()
     }
 
     fn remember(&self, path: &std::path::Path) {

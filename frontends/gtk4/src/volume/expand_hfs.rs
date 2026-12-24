@@ -90,6 +90,7 @@ impl ExpandHfsDialog {
             source_head.add_css_class("heading");
             let partition = fact_line();
             let usage = PartitionBar::build(|_| {});
+            usage.root().set_widget_name(ids::USAGE);
             let facts = fact_line();
             let target_head = gtk::Label::builder().label("Target").xalign(0.0).build();
             target_head.add_css_class("heading");

@@ -307,6 +307,11 @@ impl CommanderScreen {
         self.send(A::OpenDropped(path));
     }
 
+    /// A write is in flight, which a restart would cut off.
+    pub fn writing(&self) -> bool {
+        self.ctrl.borrow().writing()
+    }
+
     /// The window is closing: `true` holds it while the controller asks about staged edits.
     pub fn hold_quit(&self) -> bool {
         // Staged edits, a write in flight or an unsaved Edit Mode, as AppKit's close asks.
