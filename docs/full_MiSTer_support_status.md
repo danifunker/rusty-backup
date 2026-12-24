@@ -39,7 +39,7 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   byte-swapped images period SGI disk controllers produce, and writes back in
   whichever orientation the image is already in), CP/M (read + edit + create +
   fsck; multi-DPB: amstrad_data / amstrad_sys / amstrad_pcw / einstein /
-  svi328_cpm / altair_8in / ibm_3740 / altair_cf / multicomp / zxplus3), Human68k,
+  svi328_cpm / altair_8in / ibm_3740 / altair_cf / multicomp / zxplus3 and 34 others, from Kaypro and Osborne to CP/M-86), Human68k,
   ADFS (read + edit [new-map + old-map D] + E-format create + new-map fsck),
   QDOS (QXL.WIN read + write + resize), QDOS Microdrive (detect-only scaffold),
   CBM DOS (1541 / 1571 / 1581 + PET 8050 / 8250 IEEE-488 read + write + fsck;
@@ -77,6 +77,10 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   big-endian; every write cross-validated against BOTH MAME's `imgtool` reader
   and an independent clean-room oracle, fsck = bitmap-vs-directory-walk
   reconciliation),
+  TRS-80 TRSDOS / LDOS / NEWDOS/80, Oric Sedoric, SAM Coupe SAMDOS / MasterDOS,
+  NEC N88-BASIC, Atari SpartaDOS / MyDOS, Coleco Adam EOS, ZX Microdrive, SCL,
+  Opus Discovery, BK MicroDOS, Sharp MZ (all read-only, synthetic disks only),
+  Thomson, VTech VZ-DOS and Intel ISIS-II (read-only),
   Oric Jasmin (read + edit + create + fsck, flat 256-byte-sector `.dsk`
   SS 178 KB / DS 356 KB; free map + chained directory + sector-list inodes;
   modeled on MAME's `fs_oric_jasmin` and cross-validated against `floptool`),
@@ -90,13 +94,24 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   PowerPC Developer Releases; read + edit + create + fsck, big-endian, no
   inodes — a file's
   metadata is its parent directory entry — with Mac-style type/creator codes),
+  OpenVMS Files-11 ODS-2 / ODS-5 on hard disks (browse + extract, ODS-2 editing
+  checked by VMS 7.3's ANALYZE/DISK_STRUCTURE on the AlphaStation core, and
+  whole-disk backup / restore; VAX / Alpha system disks such as the AlphaStation
+  200 core's), Apollo Domain/OS SR10 logical volumes (browse + edit, edits checked by SR10.4's SALVOL under MAME; the PV label's
+  logical volumes and badspot area back up and restore byte-exact), Apple Lisa
+  File System on floppies and ProFile hard disks (and the Xenix, UniPlus,
+  MacWorks and GEMDOS volumes other ProFiles hold, which edit in place with the
+  tags kept; Lisa FS itself editable on 0x0f / 0x11, checked by Workshop 3.0 on the
+  Apple-Lisa core, from raw 532-byte-block ProFile dumps and DiskCopy 4.2 with tags), System V / Xenix (read + edit; Xenix 3.0 and UniPlus
+  `fsck` pass after edits on the Apple-Lisa core),
   and the optical-disc filesystems (ISO 9660
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,
   VMS ODS-2, plus the video-game console filesystems Nintendo GameCube / Wii,
   Philips CD-i, and 3DO Opera — browse/extract, see **Optical / CD-ROM**
   below).
 - **Partition tables:** MBR, GPT, APM, Amiga RDB, Atari AHDI, Sun SMI VTOC,
-  SGI volume header, Sharp X68000, BSD disklabel (read), HP-UX LVM, AIX LVM
+  SGI volume header, Sharp X68000, BSD disklabel (read; incl. Tru64 / Digital
+  UNIX disks, whose AdvFS domains read and edit too, checked by Tru64 5.1B's verify on the AlphaStation core), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
   and Linux LVM2 (read, single-disk; LVM2 LVs also edit), the NeXT disk label (NeXTSTEP / OPENSTEP on
   both m68k and Intel) and the Solaris x86 VTOC nested inside an MBR partition
   — every one of them can now be **written** from scratch as well as parsed
@@ -110,11 +125,12 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   format; browsed as a filesystem, tars / `.Z` tars / UFS miniroots as directories,
   and editable inside them by rebuilding the tape with the original kept as
   `<name>.bak` -- **edited tapes not yet verified on Sun hardware**),
-  flux captures (KryoFlux stream sets, SCP, HFE v1 / v3; IBM MFM, IBM FM and
+  ImageDisk `.imd` sector dumps, TeleDisk `.td0`, CopyQM `.cqm`, Apple II `.nib`, PC-98 `.hdi` / `.nhd` / `.hdd` / `.fdi`, flux captures (KryoFlux stream sets, SCP, HFE v1 / v3,
+  Applesauce A2R v2 / v3; IBM MFM, IBM FM and
   AmigaDOS MFM decoded read-only, unreadable sectors zero-filled and listed;
   no GCR from flux yet) and Gesswein MFM reader `.emu` hard-disk captures
   (Intel iSBC 214 only),
-  CHD, VHD (fixed + dynamic), QCOW2, VMDK, 2MG, WOZ,
+  CHD, VHD (fixed + dynamic), QCOW2, VMDK, VDI, VHDX, Parallels, QED, 2MG, WOZ,
   DC42, HFV, IMZ (encrypted ZIP), `.zip` (a RAW disk image inside a plain
   ZIP, inflated sparsely; `--inside` picks among multiple), GHO/GHS (Ghost
   SECTOR mode), MSA (Atari ST), EDSK/DSK (Amstrad CPC / PCW / Einstein /
@@ -185,16 +201,16 @@ Legend for the **Support** column:
 | CoCo2 | Tandy CoCo 2 | Floppy | RS-DOS / DragonDOS, OS-9 (RBF) | **Yes** — `fs::rsdos` reads + writes RS-DOS / Disk BASIC (granule allocation table on track 17, 72-file directory, granule-chain files; raw 35- / 40-track `.dsk` / `.jvc`), `fs::os9` reads + writes OS-9 / NitrOS-9 RBF (hierarchical FS; `.dsk` / `.vdk`, byte-exact cross-validated against a clean-room RBF reader on real toolshed disks), and `fs::dragondos` reads + writes DragonDOS (see Dragon row). |
 | Dragon | Dragon 32/64 | Floppy | DragonDOS, OS-9 (RBF) | **Yes** — `fs::dragondos` reads + writes DragonDOS (directory track 20 + backup track 16, one's-complement geometry signature, set-bit-free sector bitmap, 25-byte header/continuation directory entries; single- / double-sided 40-track `.dsk`). Byte-exact cross-validated against an independent clean-room reader/writer AND against real third-party DragonDOS disks (rolfmichelsen/dragontools' empty volume plus a populated 9-file AGD-suite disk, all files byte-identical across both readers). `fs::os9` covers OS-9 / NitrOS-9 RBF. |
 | CoCo3 | Tandy CoCo 3 | Floppy/virtual | RS-DOS, OS-9 / NitrOS-9 (RBF) | **Yes** — `fs::rsdos` RS-DOS / Disk BASIC read + write (see CoCo2) and `fs::os9` OS-9 / NitrOS-9 RBF read + write (add/delete incl. subdirectories), the two filesystems the CoCo3 core uses. |
-| TRS-80 | Tandy TRS-80 | Floppy (JV1) | TRSDOS / LDOS / NEWDOS | **No** |
-| Atari800 | Atari 8-bit | Floppy, ltd HDD | Atari DOS (DOS 2.x) | **Yes** — `fs::atari_dos` reads + writes + creates + fscks Atari DOS 2.0S/2.5 (VTOC@360 bit-set-free bitmap, 64-file directory @361-368, linked-sector files). Single + enhanced density `.atr` / `.xfd`; `rb-cli new floppy atari` formats a blank SD disk, and fsck reconciles the VTOC bitmap + free-count against the directory chains. Read validated byte-exact against a real DOS 2.0S system disk + an independent clean-room reader; write validated the same way; fsck validated clean on the real fixture. |
+| TRS-80 | Tandy TRS-80 | Floppy (JV1) | TRSDOS / LDOS / NEWDOS | **Partial** — `fs_8bit::trsdos` reads TRSDOS 2 / 6, LDOS, LS-DOS and NEWDOS/80 from JV1, JV3 and DMK. No writes; no Model III TRSDOS 1.3. Checked on synthetic disks only. |
+| Atari800 | Atari 8-bit | Floppy, ltd HDD | Atari DOS (DOS 2.x) | **Yes** — `fs::atari_dos` reads + writes + creates + fscks Atari DOS 2.0S/2.5 (VTOC@360 bit-set-free bitmap, 64-file directory @361-368, linked-sector files). Single + enhanced density `.atr` / `.xfd`; `rb-cli new floppy atari` formats a blank SD disk, and fsck reconciles the VTOC bitmap + free-count against the directory chains. Read validated byte-exact against a real DOS 2.0S system disk + an independent clean-room reader; write validated the same way; fsck validated clean on the real fixture. SpartaDOS, MyDOS and double-density DOS 2 disks read (`fs_8bit::sparta`), checked on synthetic disks only. |
 | TI-99_4A | TI-99/4A | Floppy | TI floppy FS (VIB/FDIR) | **Yes** — full quartet on the V9T9 `.dsk` (read + edit + create + fsck) |
-| Oric | Tangerine Oric | Floppy | Jasmin (read+edit+create+fsck); Sedoric pending | **Partial** |
-| SharpMZ | Sharp MZ | Floppy, Tape | Sharp MZ FD format | **No** |
-| PC88 | NEC PC-8801 mkII SR | Floppy | N88-BASIC Disk BASIC | **No** |
-| SAM-Coupe | SAM Coupe | Floppy | SAM DOS / MasterDOS | **No** |
-| ColecoAdam | Coleco Adam | Floppy, DDP tape | EOS (read-only in core) | **No** |
-| BK0011M | Elektronika BK | Floppy, HDD (VHD) | ANDOS / CSIDOS | **Partial** — `fs::andos` ships a detect-only scaffold (boot-block signature probe surfaces "ANDOS" through `fs_type()`). Browse / extract returns `Unsupported`; CSIDOS not started. Sparse public docs limit the work to what real-disc fixtures can validate. |
-| Vector-06C | Vector-06C | Floppy | MicroDOS | **No** |
+| Oric | Tangerine Oric | Floppy | Jasmin (read+edit+create+fsck); Sedoric (read) | **Partial** — `fs_8bit::sedoric` reads Sedoric from flat and `MFM_DISK` images. Checked on synthetic disks only. |
+| SharpMZ | Sharp MZ | Floppy, Tape | Sharp MZ Disk BASIC | **Partial** — `fs_8bit::sharpmz` reads MZ-80B / 700 / 800 / 2000 disks. No writes, no CP/M disks. Checked on synthetic disks only. |
+| PC88 | NEC PC-8801 mkII SR | Floppy | N88-BASIC Disk BASIC | **Partial** — `fs_8bit::n88` reads 2D / 2DD / 2HD disks from `.d88`. No writes. Checked on synthetic disks only. |
+| SAM-Coupe | SAM Coupe | Floppy | SAM DOS / MasterDOS | **Partial** — `fs_8bit::samdos` reads both, with MasterDOS subdirectories, from `.mgt` / `.img` / `.sad`. No writes. Checked on synthetic disks only. |
+| ColecoAdam | Coleco Adam | Floppy, DDP tape | EOS (read-only in core) | **Partial** — `fs_8bit::adam` reads EOS from `.dsk` and `.ddp`. Checked on synthetic disks only. |
+| BK0011M | Elektronika BK | Floppy, HDD (VHD) | ANDOS / CSIDOS | **Partial** — `fs::andos` ships a detect-only scaffold (boot-block signature probe surfaces "ANDOS" through `fs_type()`). Browse / extract returns `Unsupported`; CSIDOS not started. Sparse public docs limit the work to what real-disc fixtures can validate. MicroDOS / MKDOS / NORD disks do read (`fs_8bit::bkdos`), checked on synthetic disks only. |
+| Vector-06C | Vector-06C | Floppy | MicroDOS | **Partial** — a CP/M relative: opens with `--fs-type cpm:vector_06c`. The parameters come from emulator tools and were never checked on a disk. |
 | Specialist | Specialist | Floppy | Specialist-MX FS | **No** |
 | ZX81 | Sinclair ZX80/ZX81 | Tape | — | **N/A** |
 | Apple-I | Apple I | ROM/program | — | **N/A** |
@@ -273,13 +289,13 @@ convert only.
 | **RS-DOS/DragonDOS + OS-9 RBF** | CoCo2, CoCo3 | M each | RS-DOS granule table (a "FAT" in name only). OS-9 RBF is a separate Unix-like FS. Needs **.jvc/.vdk handling**. |
 | **Atari DOS** | Atari800 | S-M | DOS 2.x family on .atr. |
 | **TI-99 FS** | TI-99_4A | M | VIB + FDIR sector scheme on .dsk. |
-| **TRS-80 DOS** | TRS-80 | M | TRSDOS/LDOS/NEWDOS variants on JV1 sector dumps. |
-| **Sedoric** (Oric DOS) | Oric | S-M | Jasmin DONE (`src/fs/oric.rs`); Sedoric still pending. |
-| **N88-BASIC** | PC88 | M | Needs **.d88 container** (shared with X68000). |
-| **Sharp MZ FD** | SharpMZ | S-M | Per-machine floppy format. |
-| **EOS** | ColecoAdam | S-M | Block-based, read-only in the core -> read/browse only. |
+| **TRS-80 DOS** | TRS-80 | M | Reading done (`fs_8bit::trsdos`); writing open. |
+| **Sedoric** (Oric DOS) | Oric | S-M | Reading done (`fs_8bit::sedoric`); writing open. |
+| **N88-BASIC** | PC88 | M | Reading done (`fs_8bit::n88`); writing open. |
+| **Sharp MZ FD** | SharpMZ | S-M | Reading done (`fs_8bit::sharpmz`); writing open. |
+| **EOS** | ColecoAdam | S-M | Reading done (`fs_8bit::adam`); the core itself is read-only. |
 | **Atom DOS** | AcornAtom | S-M | Niche; mostly a tape machine. |
-| **SAM DOS / MasterDOS** | SAM-Coupe | S-M | MGT 800K layout (shares family with Spectrum G+DOS). |
+| **SAM DOS / MasterDOS** | SAM-Coupe | S-M | Reading done (`fs_8bit::samdos`); writing open. |
 
 ### Low value — niche Soviet / hobby cores
 
@@ -333,7 +349,9 @@ as one **M** infrastructure piece rather than re-solving it per filesystem.
 ## Prior art: TotalImage and existing Rust crates
 
 Survey done 2026-05-31 to answer "can we reuse existing code instead of
-writing every outstanding filesystem from scratch?"
+writing every outstanding filesystem from scratch?" The TotalImage part was
+refreshed on 2026-12-21. [`format_gap_audit.md`](format_gap_audit.md) has the
+current gaps against TotalImage and Aaru, with priorities.
 
 ### TotalImage (`../TotalImage`)
 
@@ -398,14 +416,15 @@ or ported with attribution under our AGPL.
 | ADFS / FileCore | Archie, BBC/Electron ADFS | No | Ground-up; ref OpenAcornExplorer, Linux adfs |
 | QDOS | QL | No | Ground-up |
 | OS-9 RBF / RS-DOS / DragonDOS | CoCo2, CoCo3 | No | Ground-up |
-| TRS-80 (TRSDOS/LDOS) | TRS-80 | No | Ground-up |
+| TRS-80 (TRSDOS/LDOS) | TRS-80 | Yes | Read done (`fs_8bit::trsdos`) |
 | Oric Jasmin | Oric | Yes | Done (`src/fs/oric.rs`) |
-| Sedoric (Oric DOS) | Oric | No | Ground-up |
-| N88-BASIC | PC88 | No | Ground-up |
-| Sharp MZ FD | SharpMZ | No | Ground-up |
-| EOS | ColecoAdam | No | Ground-up (read-only) |
+| Sedoric (Oric DOS) | Oric | Yes | Read done (`fs_8bit::sedoric`) |
+| N88-BASIC | PC88 | Yes | Read done (`fs_8bit::n88`) |
+| Sharp MZ FD | SharpMZ | Yes | Read done (`fs_8bit::sharpmz`) |
+| EOS | ColecoAdam | Yes | Read done (`fs_8bit::adam`) |
 | TI-99 FS | TI-99_4A | No | Ground-up |
-| ANDOS/CSIDOS, MicroDOS, Specialist-MX | BK0011M, Vector-06C, Specialist | No | Ground-up (niche) |
+| MicroDOS (Vector-06C) | Vector-06C | Partial | `cpm:vector_06c` preset, never checked on a disk |
+| ANDOS/CSIDOS, Specialist-MX | BK0011M, Specialist | No | Ground-up (niche) |
 
 ### Revised takeaway
 

@@ -1,0 +1,82 @@
+# Tier 2 — EROFS, the read-only Linux filesystem of Android system images and container layers.
+#
+# The first two images come from erofs-utils mkfs.erofs run on one tree (uncompressed): inline tails, and
+# whole blocks only (-E noinline_data). A 300-entry folder spans several directory blocks.
+
+[meta]
+tier = 2
+group = "fs.erofs"
+description = "Open, list and extract EROFS images."
+
+[[case]]
+id = "read.erofs.inline"
+env = { TZ = "UTC" }
+description = "An EROFS image with inline tails lists and extracts its tree"
+fixture = "fs.erofs.plain.image"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["erofs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/sub"]
+expect_exit = 0
+stdout_contains = ["many_entries_name_300", "deeper", "text.txt"]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "0d32bad459316d125727f0100e1f22e2c2a6f8ee94cbfd2dc7900ad87d90b095" }]
+
+[[case]]
+id = "read.erofs.blocks"
+env = { TZ = "UTC" }
+description = "An EROFS image with whole-block data reads the same files"
+fixture = "fs.erofs.blocks.image"
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "0d32bad459316d125727f0100e1f22e2c2a6f8ee94cbfd2dc7900ad87d90b095" }]
+
+[[case]]
+id = "read.erofs.lz4"
+description = "A compressed EROFS file extracts exactly: LZ4"
+fixture = "fs.erofs.lz4"
+[[case.step]]
+args = ["get", "{fixture}", "/mixed.bin", "{scratch}/mixed.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/mixed.bin", sha256 = "5fff2de7955a3bddcb9d0be148776943402f2da65c56ee9f819d948c36adacad" }]
+
+[[case]]
+id = "read.erofs.lzma"
+description = "A compressed EROFS file extracts exactly: LZMA"
+fixture = "fs.erofs.lzma"
+[[case.step]]
+args = ["get", "{fixture}", "/mixed.bin", "{scratch}/mixed.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/mixed.bin", sha256 = "5fff2de7955a3bddcb9d0be148776943402f2da65c56ee9f819d948c36adacad" }]
+
+[[case]]
+id = "read.erofs.frag"
+description = "A compressed EROFS file extracts exactly: shared tails and large clusters"
+fixture = "fs.erofs.frag"
+[[case.step]]
+args = ["get", "{fixture}", "/mixed.bin", "{scratch}/mixed.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/mixed.bin", sha256 = "5fff2de7955a3bddcb9d0be148776943402f2da65c56ee9f819d948c36adacad" }]
+
+[[case]]
+id = "read.erofs.zstd"
+description = "A compressed EROFS file extracts exactly: Zstandard"
+fixture = "fs.erofs.zstd"
+[[case.step]]
+args = ["get", "{fixture}", "/mixed.bin", "{scratch}/mixed.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/mixed.bin", sha256 = "5fff2de7955a3bddcb9d0be148776943402f2da65c56ee9f819d948c36adacad" }]
+
+[[case]]
+id = "read.erofs.deflate"
+description = "A compressed EROFS file extracts exactly: Deflate and inline tails"
+fixture = "fs.erofs.deflate"
+[[case.step]]
+args = ["get", "{fixture}", "/mixed.bin", "{scratch}/mixed.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/mixed.bin", sha256 = "5fff2de7955a3bddcb9d0be148776943402f2da65c56ee9f819d948c36adacad" }]

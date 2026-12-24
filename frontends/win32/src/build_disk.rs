@@ -12,7 +12,8 @@ use std::sync::Arc;
 use rusty_backup::controller::app::{busy_elsewhere_notice, no_devices_hint, DiskDevice, Notify};
 use rusty_backup::controller::build_disk::{
     containers, hints, ids, labels, BuildDiskAction, BuildDiskController, CdLayout, CdOption,
-    CdSidecars, CdView, DiskKind, ExportFormat, FsChoice, PresetKind, PresetView, Step, CD_AUTO_SIZE,
+    CdSidecars, CdView, DiskKind, ExportFormat, FsChoice, PresetKind, PresetView, Step,
+    CD_AUTO_SIZE,
 };
 use rusty_backup::controller::commander::Tone;
 use rusty_backup::controller::partition_edit::BuildAction;
@@ -921,7 +922,9 @@ impl BuildScreen {
             return Some(BuildDiskAction::SelectDevice { row, device });
         }
         if from == d.align_pick.h {
-            return Some(BuildDiskAction::Table(BuildAction::PickAlign(d.align_pick.picked()?)));
+            return Some(BuildDiskAction::Table(BuildAction::PickAlign(
+                d.align_pick.picked()?,
+            )));
         }
         if from == d.table.h {
             let kind = *d.kinds.borrow().get(d.table.picked()?)?;
@@ -964,12 +967,12 @@ impl BuildScreen {
         if from == d.align {
             return Some(BuildDiskAction::Table(BuildAction::SetAlign(text)));
         }
+        // Past u16 still reads as out of range, which the plan refuses (W32-040).
+        let n = u16::try_from(ui::typed_number(&text)).unwrap_or(u16::MAX);
         if from == d.heads {
-            let n = text.trim().parse().ok()?;
             return Some(BuildDiskAction::Table(BuildAction::SetHeads(n)));
         }
         if from == d.sectors {
-            let n = text.trim().parse().ok()?;
             return Some(BuildDiskAction::Table(BuildAction::SetSectorsPerTrack(n)));
         }
         if from == d.x68k_parts {
@@ -1041,6 +1044,13 @@ impl BuildScreen {
 impl Handler for BuildScreen {
     fn command(&self, from: HWND, code: u32) {
         if self.sync.active() {
+            return;
+        }
+        if let Some(row) = self.rows.pick_row(from).filter(|_| code == BN_CLICKED) {
+            let kind = self.ctrl.borrow().table_view().kind;
+            if let Some(a) = self.rows.pick_type(kind, row, from) {
+                self.apply(a);
+            }
             return;
         }
         let action = {

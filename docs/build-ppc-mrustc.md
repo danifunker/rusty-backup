@@ -51,6 +51,11 @@ minicargo's dependency graph, parallelism and incremental rebuilds keep working
 across the two machines. mrustc passes its arguments in a response file
 (`cc @cmdfile`); the wrapper handles that form.
 
+The PowerPC Mac does not have to be real hardware: the G5's own Leopard install
+runs as a guest in the Ptolemy emulator on an Apple silicon Mac, compiles the
+same objects byte for byte, and is how releases are built now
+([ptolemy-ppc-build-host.md](ptolemy-ppc-build-host.md)).
+
 The wrapper also owns the platform's link line, which is not obvious:
 
 | flag | why |

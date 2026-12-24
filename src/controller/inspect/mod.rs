@@ -78,6 +78,8 @@ pub mod purpose {
     pub const DISCARD_EDITS: &str = "inspect.discard_edits";
     pub const REPAIR: &str = "inspect.repair";
     pub const DEFRAGMENT: &str = "inspect.defragment";
+    /// Which version to convert an NTFS volume to.
+    pub const NTFS_VERSION: &str = "inspect.ntfs_version";
     /// Apply Changes in the partition-table editor.
     pub const APPLY_TABLE: &str = "inspect.apply_table";
     pub const BOOT_DONOR: &str = "inspect.boot_donor";
@@ -102,6 +104,7 @@ pub mod labels {
     pub const CONNECT_REMOTE: &str = "Connect to Remote...";
     pub const ROW_EXPAND_HFS: &str = "Expand/Export...";
     pub const ROW_BROWSE: &str = "Browse";
+    pub const ROW_NTFS_VERSION: &str = "NTFS Version...";
 
     pub const TABLE: &[(&str, &str)] = &[
         (ids::EXPAND_IMAGE, EXPAND_IMAGE),
@@ -109,6 +112,7 @@ pub mod labels {
         (ids::CONNECT_REMOTE, CONNECT_REMOTE),
         (ids::ROW_EXPAND_HFS, ROW_EXPAND_HFS),
         (ids::ROW_BROWSE, ROW_BROWSE),
+        (ids::ROW_NTFS_VERSION, ROW_NTFS_VERSION),
     ];
 }
 
@@ -155,6 +159,7 @@ pub mod ids {
     pub const ROW_CHECK: &str = "inspect.row.check";
     pub const ROW_EXPAND_HFS: &str = "inspect.row.expand_hfs";
     pub const ROW_DEFRAGMENT: &str = "inspect.row.defragment";
+    pub const ROW_NTFS_VERSION: &str = "inspect.row.ntfs_version";
     pub const ROW_RESIZE_ALTO: &str = "inspect.row.resize_alto";
 }
 
@@ -239,6 +244,8 @@ pub enum InspectAction {
     ShowCheckDebug(bool),
     /// Defragment the Human68k partition with this index (asks first).
     Defragment(usize),
+    /// Convert the NTFS partition with this index to another version (asks which).
+    NtfsVersion(usize),
     /// Open Expand HFS on the partition with this index (summarised in a job first).
     ExpandHfs(usize),
     SwapWordOrder,
@@ -284,6 +291,11 @@ pub enum InspectAction {
     Confirmed {
         purpose: &'static str,
         yes: bool,
+    },
+    /// The answer to a [`Effect::Choose`]: an index into its choices.
+    Chose {
+        purpose: &'static str,
+        choice: usize,
     },
 }
 
@@ -403,6 +415,7 @@ pub struct RowActions {
     pub check: bool,
     pub expand_hfs: bool,
     pub defragment: bool,
+    pub ntfs_version: bool,
     pub resize_alto: bool,
 }
 
@@ -926,6 +939,7 @@ impl InspectController {
             expand_hfs: crate::fs::is_classic_hfs(part.partition_type_byte, ts, name)
                 && !self.is_remote(),
             defragment: ts == Some("human68k") && image && !self.tools.repacking(),
+            ntfs_version: name.contains("NTFS") && image && !self.tools.repacking(),
             resize_alto: name == "Alto BFS" && image,
         }
     }
@@ -1073,7 +1087,11 @@ impl InspectController {
 
     /// The label of a running job other tabs must wait for, if any.
     pub fn running_job(&self) -> Option<&'static str> {
-        self.export.running().or_else(|| self.tools.running())
+        let remote = self.remote_backup_running();
+        self.export
+            .running()
+            .or_else(|| remote.then_some("Inspect: Back Up Image"))
+            .or_else(|| self.tools.running())
     }
 
     /// Block until the open and its probes end; for a headless shell's worker, never a UI thread.
@@ -1302,6 +1320,13 @@ impl Controller for InspectController {
                 Vec::new()
             }
             InspectAction::Defragment(index) => self.ask_defragment(index),
+            InspectAction::NtfsVersion(index) => self.ask_ntfs_version(index),
+            InspectAction::Chose { purpose, choice } => {
+                if purpose == purpose::NTFS_VERSION {
+                    self.ntfs_version_chosen(choice);
+                }
+                Vec::new()
+            }
             InspectAction::ExpandHfs(index) => {
                 self.expand_hfs(index);
                 Vec::new()

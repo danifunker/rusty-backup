@@ -15,7 +15,7 @@ use rusty_backup::controller::app::{
     unelevated_device_note, DiskDevice, Notify, RecentHandle, RecentMode, Snapshot,
 };
 use rusty_backup::controller::inspect::{
-    format_size, ids, purpose, HostRequest, InspectAction, InspectController, InspectServices,
+    format_size, ids, labels, purpose, HostRequest, InspectAction, InspectController, InspectServices,
     InspectSource, JobRegistry, LayoutSegment, MinCell, PartitionRow,
 };
 use rusty_backup::controller::log::LogLevel;
@@ -152,6 +152,7 @@ enum Part {
     Check,
     Expand,
     Defragment,
+    NtfsVersion,
     ResizeAlto,
     /// A recent file or a device in the source pull-down.
     Recent(usize),
@@ -185,6 +186,7 @@ fn part_id(p: Part) -> Option<String> {
             Part::Check => ids::ROW_CHECK,
             Part::Expand => ids::ROW_EXPAND_HFS,
             Part::Defragment => ids::ROW_DEFRAGMENT,
+            Part::NtfsVersion => ids::ROW_NTFS_VERSION,
             Part::ResizeAlto => ids::ROW_RESIZE_ALTO,
             Part::Recent(n) => return Some(format!("{}{}", RECENT_ITEM, n)),
             Part::Device(n) => return Some(format!("{}{}", DEVICE_ITEM, n)),
@@ -307,6 +309,11 @@ impl InspectScreen {
             f.button(Part::Check, "Check", ids::ROW_CHECK);
             f.button(Part::Expand, "Expand/Export...", ids::ROW_EXPAND_HFS);
             f.button(Part::Defragment, "Defragment...", ids::ROW_DEFRAGMENT);
+            f.button(
+                Part::NtfsVersion,
+                labels::ROW_NTFS_VERSION,
+                ids::ROW_NTFS_VERSION,
+            );
             f.button(Part::ResizeAlto, "Resize...", ids::ROW_RESIZE_ALTO);
             InspectScreen {
                 ui: ui.clone(),
@@ -710,6 +717,10 @@ impl InspectScreen {
                 Some(i) => InspectAction::Defragment(i),
                 None => return,
             },
+            ids::ROW_NTFS_VERSION => match row {
+                Some(i) => InspectAction::NtfsVersion(i),
+                None => return,
+            },
             ids::ROW_EXPAND_HFS => match row {
                 Some(i) => InspectAction::ExpandHfs(i),
                 None => return,
@@ -770,7 +781,8 @@ impl InspectScreen {
             }
             Reply::Confirmed { purpose, yes } => InspectAction::Confirmed { purpose, yes },
             // Inspect asks for neither text nor a choice and has no screen to leave.
-            Reply::Answered { .. } | Reply::Chose { .. } | Reply::CloseScreen => return,
+            Reply::Chose { purpose, choice } => InspectAction::Chose { purpose, choice },
+            Reply::Answered { .. } | Reply::CloseScreen => return,
         };
         self.apply(action);
     }
@@ -1111,6 +1123,9 @@ impl InspectScreen {
             .show(Part::Defragment, acts.browse && acts.defragment);
         self.set_enabled(Part::Defragment, !locked);
         self.form
+            .show(Part::NtfsVersion, acts.browse && acts.ntfs_version);
+        self.set_enabled(Part::NtfsVersion, !locked);
+        self.form
             .show(Part::ResizeAlto, acts.browse && acts.resize_alto);
     }
 
@@ -1286,6 +1301,7 @@ impl InspectScreen {
             Node::button(p(Part::Check), 80),
             Node::button(p(Part::Expand), 140),
             Node::button(p(Part::Defragment), 120),
+            Node::button(p(Part::NtfsVersion), 130),
             Node::button(p(Part::ResizeAlto), 90),
             Node::Space(Size::Stretch(1)),
         ]));

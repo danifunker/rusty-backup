@@ -222,8 +222,8 @@ Existing read-side fixture: the Ubuntu 12.04 PowerPC live CD, via
   (`security.capability` on `ping`, `dumpcap`, …); silently dropping them
   produces an image that boots but has subtly broken binaries. This makes the
   phase-0 reader work strictly larger, and it is not optional.
-- **D5 — LZO stays refused, for write indefinitely.** Reading an LZO image is
-  a decoder away; *writing* one needs an LZO compressor, and no pure-Rust crate
+- **D5 — LZO stays refused for write, indefinitely.** Reading an LZO image
+  works (`lzo.rs`); *writing* one needs an LZO compressor, and no pure-Rust crate
   provides one at the maturity of the decoders.
 - **D6 — added files inherit their POSIX attributes; they are never defaulted
   silently.** Resolution lives in `src/fs/attrs.rs` and is shared by every

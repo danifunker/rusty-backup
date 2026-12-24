@@ -24,8 +24,8 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::{
     TaskDialogIndirect, EM_SETSEL, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDCBF_CANCEL_BUTTON,
-    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TD_INFORMATION_ICON,
-    TD_WARNING_ICON,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TDF_USE_COMMAND_LINKS_NO_ICON,
+    TD_INFORMATION_ICON, TD_WARNING_ICON,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
@@ -89,6 +89,9 @@ struct Inner {
 }
 
 /// Posted to the effects window: open the questions that waited for a message of their own.
+/// Quit was chosen in a question about edits; the main window goes on with its own.
+pub const WM_APP_QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
+
 const WM_APP_QUESTION: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 
 thread_local! {
@@ -269,9 +272,10 @@ impl EffectHost {
             }
             Effect::CopyToClipboard(text) => copy_text(owner, &ui::plain(&text)),
             Effect::CloseScreen => reply(Reply::CloseScreen),
+            // Posted: the window may have more to ask before it goes.
             Effect::Quit => {
-                // SAFETY: the owner is the main window; destroying it ends the message loop.
-                let _ = unsafe { DestroyWindow(owner) };
+                // SAFETY: posting to the main window, which owns this host.
+                let _ = unsafe { PostMessageW(Some(owner), WM_APP_QUIT, WPARAM(0), LPARAM(0)) };
             }
         }
     }
@@ -283,39 +287,29 @@ impl EffectHost {
         if let Some(answer) = picks::scripted("add_files") {
             return answer.into_iter().collect();
         }
-        // SAFETY: COM is initialised on this thread; every string outlives the call that takes it.
-        unsafe {
-            let Ok(dialog) =
-                CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-            else {
-                return Vec::new();
-            };
-            let opts = dialog.GetOptions().unwrap_or_default()
-                | FOS_FORCEFILESYSTEM
-                | FOS_ALLOWMULTISELECT;
-            let _ = dialog.SetOptions(opts);
-            let t = ui::wide(title);
-            let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
-            if dialog.Show(Some(self.inner.owner)).is_err() {
-                return Vec::new();
-            }
-            let Ok(items) = dialog.GetResults() else {
-                return Vec::new();
-            };
-            let mut out = Vec::new();
-            for i in 0..items.GetCount().unwrap_or(0) {
-                let Ok(item) = items.GetItemAt(i) else {
-                    continue;
-                };
-                if let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
-                    if let Ok(path) = name.to_string() {
-                        out.push(PathBuf::from(path));
-                    }
-                    CoTaskMemFree(Some(name.0 as *const _));
-                }
-            }
-            out
+        self.modal(|owner| pick_many(owner, title))
+    }
+
+    /// Ask with `buttons`, as the queue's own dialogs do: an effect raised meanwhile waits for it.
+    pub fn ask(&self, title: &str, message: &str, buttons: &[String]) -> Option<usize> {
+        self.modal(|owner| task_dialog(owner, title, message, buttons, false, true))
+    }
+
+    /// An information box with OK, for the About window and other plain notes; it waits its turn too.
+    pub fn note(&self, title: &str, message: &str) {
+        self.modal(|owner| task_dialog(owner, title, message, &["OK".to_string()], false, false));
+    }
+
+    /// Run a dialog outside the queue, then carry out what queued up behind it.
+    fn modal<R>(&self, run: impl FnOnce(HWND) -> R) -> R {
+        let was = self.inner.busy.replace(true);
+        let out = run(self.inner.owner);
+        self.inner.busy.set(was);
+        let waiting = !self.inner.queue.borrow().is_empty();
+        if !was && waiting && !self.inner.posted.replace(true) {
+            post_later(&self.inner);
         }
+        out
     }
 
     /// Put `text` on the clipboard.
@@ -350,6 +344,16 @@ fn pick(owner: HWND, spec: &PickSpec, folder: bool) -> Option<PathBuf> {
         let _ = dialog.SetOptions(opts);
         let title = ui::wide(&spec.title);
         let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        // Without one a name typed bare is saved bare, and the overwrite question asks about it.
+        let suggested = std::path::Path::new(&spec.file_name)
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned());
+        let first = spec.filters.iter().flat_map(|(_, exts)| exts).next();
+        let default = suggested.or_else(|| first.cloned());
+        if let Some(ext) = default.filter(|e| spec.save && !e.contains('*')) {
+            let ext = ui::wide(&ext);
+            let _ = dialog.SetDefaultExtension(PCWSTR(ext.as_ptr()));
+        }
         if !spec.file_name.is_empty() {
             let name = ui::wide(&spec.file_name);
             let _ = dialog.SetFileName(PCWSTR(name.as_ptr()));
@@ -404,7 +408,7 @@ fn task_dialog(
 ) -> Option<usize> {
     let title_w = ui::wide(title);
     let message_w = ui::wide(message);
-    let labels: Vec<Vec<u16>> = buttons.iter().map(|b| ui::wide(b)).collect();
+    let labels: Vec<Vec<u16>> = buttons.iter().map(|b| ui::caption(b)).collect();
     let specs: Vec<TASKDIALOG_BUTTON> = labels
         .iter()
         .enumerate()
@@ -413,10 +417,15 @@ fn task_dialog(
             pszButtonText: PCWSTR(l.as_ptr()),
         })
         .collect();
+    let mut flags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    // A row of long buttons outgrows the screen: list them one under the other.
+    if buttons.iter().map(String::len).sum::<usize>() > 60 {
+        flags |= TDF_USE_COMMAND_LINKS_NO_ICON;
+    }
     let mut cfg = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: owner,
-        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        dwFlags: flags,
         pszWindowTitle: PCWSTR(title_w.as_ptr()),
         pszContent: PCWSTR(message_w.as_ptr()),
         cButtons: specs.len() as u32,
@@ -459,14 +468,40 @@ fn choose(owner: HWND, spec: &ChoiceSpec) -> usize {
     task_dialog(owner, &spec.title, &spec.message, &labels, false, false).unwrap_or(spec.dismiss)
 }
 
-/// A question the shell asks itself (not the controller): the button picked, `None` for Cancel.
-pub fn ask(owner: HWND, title: &str, message: &str, buttons: &[String]) -> Option<usize> {
-    task_dialog(owner, title, message, buttons, false, true)
-}
-
-/// An information box with OK, for the About window and other plain notes.
-pub fn note(owner: HWND, title: &str, message: &str) {
-    task_dialog(owner, title, message, &["OK".to_string()], false, false);
+/// The multi-select file dialog behind `EffectHost::pick_files`.
+fn pick_many(owner: HWND, title: &str) -> Vec<PathBuf> {
+    // SAFETY: COM is initialised on this thread; every string outlives the call that takes it.
+    unsafe {
+        let Ok(dialog) =
+            CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+        else {
+            return Vec::new();
+        };
+        let opts =
+            dialog.GetOptions().unwrap_or_default() | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT;
+        let _ = dialog.SetOptions(opts);
+        let t = ui::wide(title);
+        let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
+        if dialog.Show(Some(owner)).is_err() {
+            return Vec::new();
+        }
+        let Ok(items) = dialog.GetResults() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for i in 0..items.GetCount().unwrap_or(0) {
+            let Ok(item) = items.GetItemAt(i) else {
+                continue;
+            };
+            if let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                if let Ok(path) = name.to_string() {
+                    out.push(PathBuf::from(path));
+                }
+                CoTaskMemFree(Some(name.0 as *const _));
+            }
+        }
+        out
+    }
 }
 
 fn copy_text(owner: HWND, text: &str) {
@@ -483,10 +518,10 @@ fn copy_text(owner: HWND, text: &str) {
             if !p.is_null() {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
                 let _ = GlobalUnlock(mem);
-                let _ = SetClipboardData(
-                    CF_UNICODETEXT.0 as u32,
-                    Some(windows::Win32::Foundation::HANDLE(mem.0)),
-                );
+                let block = windows::Win32::Foundation::HANDLE(mem.0);
+                if SetClipboardData(CF_UNICODETEXT.0 as u32, Some(block)).is_err() {
+                    let _ = windows::Win32::Foundation::GlobalFree(Some(mem));
+                }
             }
         }
         let _ = CloseClipboard();
@@ -673,7 +708,6 @@ impl Prompt {
                     windows::Win32::Graphics::Gdi::HGDIOBJ(font.0),
                 );
             }
-            let _ = SetFocus(Some(owner));
             answer
         }
     }

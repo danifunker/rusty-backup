@@ -165,6 +165,8 @@ pub trait Host {
     }
     /// An entry failed and was skipped ([`OnError::SkipEntry`] or an [`ErrorChoice`] skip).
     fn failed(&mut self, _entry: &FileEntry, _err: &anyhow::Error) {}
+    /// A special entry (a device, or one its reader could not read) was left out; `special_type` says why.
+    fn special(&mut self, _entry: &FileEntry) {}
     /// A file was left because its output exists ([`Existing::Skip`]).
     fn exists(&mut self, _path: &Path) {}
     /// A name collided by case on a case-insensitive host.
@@ -541,6 +543,10 @@ impl Walker<'_> {
         top: bool,
     ) -> Result<()> {
         self.cancel_point()?;
+        if entry.is_special() {
+            self.host.special(entry);
+            return Ok(());
+        }
         let base = sanitize_filename(entry.name.as_str());
         let name = self.host.host_name(entry, base);
         let Some(name) = self.resolve_case(entry, dest, name, used) else {

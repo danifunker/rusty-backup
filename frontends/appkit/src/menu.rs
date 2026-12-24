@@ -241,6 +241,7 @@ pub fn build(mtm: MainThreadMarker) {
             ours(mtm, "Check", inspect_ids::ROW_CHECK),
             ours(mtm, "Expand/Export...", inspect_ids::ROW_EXPAND_HFS),
             ours(mtm, "Defragment...", inspect_ids::ROW_DEFRAGMENT),
+            ours(mtm, "NTFS Version...", inspect_ids::ROW_NTFS_VERSION),
             ours(mtm, "Resize...", inspect_ids::ROW_RESIZE_ALTO),
         ],
         false,

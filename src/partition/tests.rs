@@ -1069,3 +1069,24 @@ fn human68k_floppy_be_bpb_detected_as_superfloppy() {
     assert_eq!(parts[0].type_name, "Human68k (FAT)");
     assert_eq!(parts[0].partition_type_string.as_deref(), Some("human68k"));
 }
+
+#[test]
+fn bpbless_dos1_floppy_is_a_fat_superfloppy() {
+    // A DOS 1.1 320K disk: boot code with no BPB, two FATs headed FF FF FF at sectors 1 and 2.
+    let mut img = vec![0u8; 640 * 512];
+    img[..11].copy_from_slice(&[0xEB, 0x2F, 0x14, 0, 0, 0, 0x60, 0, 0x20, 0x37, 0x2D]);
+    for at in [512, 1024] {
+        img[at..at + 3].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
+    }
+    let mut first = [0u8; 512];
+    first.copy_from_slice(&img[..512]);
+    let got = detect_superfloppy(&first, &mut std::io::Cursor::new(img.clone()));
+    assert_eq!(got.as_deref(), Some("FAT"));
+    let table = PartitionTable::detect(&mut std::io::Cursor::new(img.clone())).unwrap();
+    assert!(matches!(table, PartitionTable::None { ref fs_hint, .. } if fs_hint == "FAT"));
+    // Nothing on the disk records its size, so a resize would only cut or pad the image.
+    let resize = crate::fs::in_place_resize_support(&mut std::io::Cursor::new(&img), 0, None);
+    assert!(matches!(resize, crate::fs::InPlaceResize::Unsupported(_)));
+    let fs = crate::fs::open_filesystem(std::io::Cursor::new(img), 0, 0, None).unwrap();
+    assert_eq!(fs.fs_type(), "FAT12");
+}

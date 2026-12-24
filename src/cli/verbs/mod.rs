@@ -20,6 +20,7 @@ pub mod chmod;
 pub mod completions;
 pub mod config;
 pub mod convert;
+pub mod convert_ntfs;
 pub mod cp;
 pub mod du;
 pub mod edit;

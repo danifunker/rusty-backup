@@ -1,0 +1,54 @@
+# Tier 2 - disks behind a drive overlay (OnTrack Disk Manager, EZ-Drive): list, read, edit, back up.
+
+[meta]
+tier = 2
+group = "partition.overlay"
+description = "Partitions hidden behind an overlay's decoy table."
+
+[[case]]
+id = "partition.overlay.ontrack"
+description = "OnTrack Disk Manager: the primary and the logical partition open, and a file edit sticks"
+fixture = "disk.overlay.ontrack"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["OnTrack Disk Manager"]
+[[case.step]]
+args = ["get", "{fixture}@s1", "/text.txt", "{scratch}/one.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/one.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}@s5", "/second.txt", "{scratch}/two.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/two.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["put", "{fixture_copy}@s5", "{scratch}/one.txt", "/added.txt"]
+expect_exit = 0
+[[case.step]]
+args = ["get", "{fixture_copy}@s5", "/added.txt", "{scratch}/three.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/three.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+
+[[case]]
+id = "partition.overlay.ez-drive"
+description = "EZ-Drive: the primary and the logical partition open, and a file edit sticks"
+fixture = "disk.overlay.ez-drive"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["EZ-Drive"]
+[[case.step]]
+args = ["get", "{fixture}@s1", "/text.txt", "{scratch}/one.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/one.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["get", "{fixture}@s5", "/second.txt", "{scratch}/two.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/two.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]
+[[case.step]]
+args = ["put", "{fixture_copy}@s5", "{scratch}/one.txt", "/added.txt"]
+expect_exit = 0
+[[case.step]]
+args = ["get", "{fixture_copy}@s5", "/added.txt", "{scratch}/three.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/three.txt", sha256 = "af078c41c82045e89c68db1042ab8746343482777a85d11e1317bd7d20b38b74" }]

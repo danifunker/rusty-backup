@@ -309,11 +309,43 @@ probe pick it, checked against `gw convert` output as the others were.
 ### 3.6 Tapes — a general tape layer
 
 Sun QIC tapes (SUN2TAPE `.qic`) browse and edit (see §10; hardware check in
-§7.0). Next is a general tape layer for the other vendors' tape images: DEC
-(SIMH `.tap` / AWS / HET, ANSI labels, VMS BACKUP), HP 9000, SGI and IBM, and a
-folder of tape files.
+§7.0). SIMH `.tap` images browse too (`dsk_tape::simh`): tape files, tar
+archives, ANSI and IBM labels. Next for the other vendors' tape images: AWS / HET
+framing, VMS BACKUP savesets, dumps inside a tape, writing, and a folder of tape
+files. An NTBackup (MTF) reader is format-gap item P3 (§3.8).
 
 ---
+
+### 3.7 NTFS fsck — from v1 to Windows-written volumes
+
+All phases of [`ntfs_fsck_plan.md`](ntfs_fsck_plan.md) are done; it lists the fixtures
+and chkdsk's verdicts. Still open there: the optional Windows 7 fixture. 2000, Server 2003 and Windows 7 were
+tested live ([results](ntfs_format_cleanroom_notes.md#ntfs-30-and-31-by-windows-version)), and
+volumes convert between versions ([how](ntfs_format_cleanroom_notes.md#converting-between-versions)).
+Phase 0 (2026-12-17): `scripts/ntfs-chkdsk.ps1` (host chkdsk, read-only attach) and
+`scripts/ntfs-fixtures.ps1` (Windows 11 fixtures with verdicts, now in the corpus).
+Phase 1 (fs-pc 0.2.3): the volume-level checks and the refusal to repair an unclean volume.
+Phase 2 (fs-pc 0.2.4): per-record checks and
+`$MFT:$BITMAP` repair, clean on every real disk. The 3.1 formatter now lays out
+records 12-23 as Server 2003 does (fs-pc 0.2.5). Phase 3 (fs-pc 0.2.6): index checks,
+report-only; chkdsk accepts what `LinkCount` warns of.
+Phase 4 (fs-pc 0.2.8): system-file checks, report-only, matched against chkdsk on a set
+of damaged volumes. chkdsk calls new 3.1 volumes clean at every cluster size and volume size
+tried. New 1.2 volumes draw the two complaints a genuine NT 4.0 volume does (`$UpCase`,
+`$AttrDef`) and no others. NT 4.0's own chkdsk finds them clean, and NT 3.51
+writes to them ([results](ntfs_format_cleanroom_notes.md#on-real-windows-nt-2026-12-18)).
+Open: a directory or hard-linked file spread over several MFT records (`$ATTRIBUTE_LIST`)
+reads, but adding to, renaming in or unlinking from it is refused.
+
+The edit-mode collation bug Phase 3 found is fixed (fs-pc 0.2.7: entries collate
+through the volume's `$UpCase`); chkdsk finds a `win11-basic` copy with `st.txt`
+and `ßa.txt` added clean.
+
+### 3.8 Format gaps vs TotalImage and Aaru
+
+[`format_gap_audit.md`](format_gap_audit.md) (2026-12-21) ranks what TotalImage
+and Aaru open and we don't. Its P1 items have shipped. P2 covers Lisa BLU
+and PCjs. Work top-down.
 
 ## 4. Clonezilla import — remaining gaps
 
@@ -346,6 +378,10 @@ Reference: Clonezilla `ocs-functions` LVM block + `lvmdump` output
 format.
 
 ### 4.2 RAID (mdadm / Linux software RAID)
+
+Disk images are done: a single member is recognised by its superblock (`part_tables::md`), a mirror
+reads from one disk and the other levels name their missing disks. What remains is putting a striped
+array together from several images, and the Clonezilla sidecars below.
 
 Clonezilla images of Linux software RAID arrays write the array members
 as separate partitions with type byte `0xFD` (Linux RAID Autodetect) and
@@ -386,7 +422,8 @@ Gaps to reconcile back into the plan when it gets picked up:
   byte-exact against an independent clean-room reader/writer. Remaining:
   double-sided `.dsd` (track-interleaved) and ADFS-on-floppy.
 - **AcornAtom** (Atom DOS) — niche, omitted from §1 + §5 of the plan.
-- **SAM-Coupe** (SAM DOS / MasterDOS) — omitted.
+- **SAM-Coupe**, **TRS-80**, **PC88**, Oric **Sedoric** — reading shipped 2026-12-22, never tried on a real
+  disk; writing is open.
 - **ZX-Spectrum native FS** (TR-DOS / G+DOS) — only FAT + +3DOS are
   covered. The native floppy FS isn't in scope yet.
 - **PET2001 D80/D82** — DONE (2026-06-11). `fs::cbm` reads + writes the
@@ -482,6 +519,21 @@ the same `run` functions the TUI wizard calls.
 ---
 
 ## 7. User-side verification (not coding)
+
+### 7.0 Editing a physical disk (2026-12-22)
+
+Edit and Repair on a device now go through `os::device_rw::DeviceRw` (the first authorization is
+reused, volumes are unmounted, writes are whole sectors, the system disk is refused). Tested only
+against a simulated sector-only disk. Still to try on real hardware: Inspect a USB stick on macOS,
+Edit Mode, add and delete a file, Apply, and read it back on another computer; the same on Windows
+and Linux. On an ext volume pulled from a running Linux machine, Repair must recover the journal
+first (tested against six images Linux left unclean, not yet on a real disk).
+
+### 7.0b ext backups made before 2026-12-23
+
+A backup of an ext volume with 1 KiB blocks that could not be packed left out the boot block, so it
+restores 1 KiB too early and doesn't open. Its data is intact: put 1024 zero bytes in front of the
+restored volume. Backups of an ext volume that was not unmounted cleanly could lose new files.
 
 ### 7.NH — Need help (user research blocking, surfaced 2026-06-05 MiSTer session)
 
@@ -1166,6 +1218,15 @@ Out, not parked. Listed so the question doesn't get re-litigated.
 ---
 
 ## 10. Recently closed (2026-06-02 sweep + follow-ups)
+
+- **Three bugs the format sprint met** (closed 2026-12-22).
+  - XFS bulk deletes: listing a directory with index blocks walked the 32 GiB gap before them, 27 ms a
+    time, and `rm` lists before each delete. The walk stops at the last data block, and
+    `EditableFilesystem::child_by_name` answers from the hash index (fs-xfs 0.2.5, disk-core 0.3.7).
+  - `convert --format chd-cd` on an SGI disc: a raw `.iso` or `.toast` with no PC or Amiga disk table
+    counts as a disc, and a disc format asked of anything else is refused.
+  - Alto saves under Rust 1.73 on Windows: not an app bug. The two tests held the image open
+    themselves; the app closes it before saving.
 
 Audit trail. Each was either shipped, closed-by-design, or moved into
 the structure above before its source plan doc was deleted in the

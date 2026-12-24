@@ -14,8 +14,7 @@ use clap::Args;
 pub struct UpdateArgs {
     /// After checking, download the newer release and replace this binary in
     /// place (requires `--features tui-update`). Without it, `update` only
-    /// reports what's available. On macOS/Linux this swaps the running `rb-cli`
-    /// via a temp-file + rename; on Windows it uses the self-replace path.
+    /// reports what's available.
     #[arg(long)]
     pub apply: bool,
 }
@@ -63,7 +62,7 @@ fn run_check_and_report(apply: bool) -> Result<()> {
         info.latest_version
     ));
     crate::cli::logging::out_stdout(format!("Release page: {}", info.releases_url));
-    if let Some(url) = info.cli_asset_url.clone().or(info.asset_url.clone()) {
+    if let Some(url) = &info.cli_asset_url {
         crate::cli::logging::out_stdout(format!("Download this platform's build: {url}"));
     }
     if !apply {
@@ -75,36 +74,18 @@ fn run_check_and_report(apply: bool) -> Result<()> {
     apply_update(&info)
 }
 
-/// Perform the in-place self-update after a `--apply`. Unix swaps the running
-/// `rb-cli` via temp-file + rename; Windows uses the self-replace path.
+/// Perform the in-place self-update after a `--apply`.
 #[cfg(feature = "tui-update")]
 fn apply_update(info: &crate::update::UpdateInfo) -> Result<()> {
-    crate::cli::logging::out_stdout("Downloading and applying update...");
-    let progress = |_downloaded: u64, _total: Option<u64>| {};
-
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
-        match crate::update::download_and_apply_cli_update_unix(info, &progress) {
+        crate::cli::logging::out_stdout("Downloading and applying update...");
+        match crate::update::download_and_apply_cli_update(info, &|_, _| {}) {
             Ok(path) => {
                 crate::cli::logging::out_stdout(format!(
                     "Updated {} in place. Re-run rb-cli to use the new version.",
                     path.display()
                 ));
-                Ok(())
-            }
-            Err(e) => anyhow::bail!(
-                "update download/apply failed: {e}\nDownload it manually: {}",
-                info.releases_url
-            ),
-        }
-    }
-    #[cfg(windows)]
-    {
-        match crate::update::download_and_apply_update(info, &progress) {
-            Ok(()) => {
-                crate::cli::logging::out_stdout(
-                    "Update applied. Restart rb-cli to use the new version.",
-                );
                 Ok(())
             }
             Err(e) => anyhow::bail!(

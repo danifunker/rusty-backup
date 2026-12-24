@@ -1,0 +1,26 @@
+# Tier 2 — Linux romfs (-rom1fs-), the uncompressed read-only filesystem of boot ROMs and initrds.
+#
+# Made by genromfs from a tree with a hard link and a symlink.
+
+[meta]
+tier = 2
+group = "fs.romfs"
+description = "Open, list and extract a genromfs image."
+
+[[case]]
+id = "read.romfs.genromfs"
+env = { TZ = "UTC" }
+description = "A genromfs image lists without . and .., resolves its hard link, extracts byte for byte"
+fixture = "fs.romfs.genromfs.image"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["romfs"]
+[[case.step]]
+args = ["ls", "{fixture}", "/"]
+expect_exit = 0
+stdout_contains = ["hardlink.txt", "link-to-text -> sub/text.txt", "emptydir"]
+[[case.step]]
+args = ["get", "{fixture}", "/rand.bin", "{scratch}/rand.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/rand.bin", sha256 = "a80a7b031fd53a091d2195f63f698ad5bcf49f73ff985699b6bf286c15da6834" }]

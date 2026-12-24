@@ -82,16 +82,19 @@ pub const LVM2_INDEX_BASE: usize = 1000;
 /// Type-name prefix of a Linux LVM2 LV row, which views a PV partition and is never backed up.
 pub const LVM2_ROW: &str = "LVM2 ";
 
-fn is_lvm_type(ts: &str) -> bool {
-    ts.starts_with(LVM_UNAVAILABLE) || ts.starts_with(lvm::LVM_RUNS)
+/// Type-name prefix of a row for a Linux RAID member's data, also a view of a partition.
+pub const MD_ROW: &str = "Linux md ";
+
+pub(crate) fn is_lvm_type(ts: &str) -> bool {
+    ts.starts_with(LVM_UNAVAILABLE) || ts.starts_with(lvm::LVM_RUNS) || ts.starts_with(lvm::MD_RUNS)
 }
 
-/// True for a row [`partitions_with_volumes`] added: an LV inside another row's PV.
+/// True for a row [`partitions_with_volumes`] added: an LV or RAID volume inside another row.
 pub fn is_volume_view(p: &PartitionInfo) -> bool {
-    p.type_name.starts_with(LVM2_ROW)
+    p.type_name.starts_with(LVM2_ROW) || p.type_name.starts_with(MD_ROW)
 }
 
-/// The table's rows, then one per Linux LVM2 LV found in a PV partition. Browse and the CLI
+/// The table's rows, then one per Linux LVM2 LV or RAID volume found in a partition. Browse and the CLI
 /// list these; backup, restore, resize and the editor use [`PartitionTable::partitions`].
 pub fn partitions_with_volumes<R: Read + Seek>(
     reader: &mut R,
@@ -103,7 +106,7 @@ pub fn partitions_with_volumes<R: Read + Seek>(
     rows
 }
 
-/// The LVM2 LV rows for the PVs among `rows`, numbered after them.
+/// The LVM2 LV and Linux RAID rows for what is inside `rows`, numbered after them.
 pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Vec<PartitionInfo> {
     let mut out = Vec::new();
     let mut next = rows
@@ -112,15 +115,42 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
         .max()
         .unwrap_or(0)
         .max(LVM2_INDEX_BASE);
-    let pvs: Vec<(u64, u64)> = rows
+    let mut pvs: Vec<(u64, u64)> = rows
         .iter()
         .filter(|p| {
             !p.is_extended_container && !p.partition_type_string.as_deref().is_some_and(is_lvm_type)
         })
         .map(|p| (p.byte_offset(), p.size_bytes))
         .collect();
+    // mdadm leaves an old table on a disk it takes whole, so a member behind one is listed beside it.
+    if !rows.is_empty() && pvs.iter().all(|p| p.0 != 0) {
+        let size = reader.seek(SeekFrom::End(0)).unwrap_or(0);
+        if part_tables::md::detect(reader, 0, size).is_some_and(|m| m.data_offset > 0) {
+            pvs.push((0, size));
+        }
+    }
     for (start, len) in pvs {
+        let raid = part_tables::md::detect(reader, start, len);
+        let raid_name = raid
+            .as_ref()
+            .map(|m| format!("{MD_ROW}{} ({})", m.name, m.level_name()));
+        if let (Some(m), Some(name)) = (&raid, &raid_name) {
+            if let Some(why) = m.unreadable() {
+                let ts = Some(format!("{LVM_UNAVAILABLE}{why}"));
+                out.push(lvm_row(next, name.clone(), start, len, ts));
+                next += 1;
+                continue;
+            }
+        }
+        // A whole disk whose data starts at 0 already opens as itself.
+        let moved = raid.as_ref().filter(|m| start + m.data_offset > 0);
+        let (start, len) = moved.map_or((start, len), |m| (start + m.data_offset, m.data_size));
         let Some(found) = lvm::linux::detect(reader, start, len) else {
+            if let (Some(_), Some(name)) = (moved, raid_name) {
+                let ts = lvm::encode_runs_as(lvm::MD_RUNS, &[(start, len)]);
+                out.push(lvm_row(next, name, start, len, Some(ts)));
+                next += 1;
+            }
             continue;
         };
         let vg = match found {
@@ -136,6 +166,7 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
             let v = &lv.volume;
             let type_string = match (&lv.unsupported, v.contiguous_start()) {
                 (Some(why), _) => Some(format!("{LVM_UNAVAILABLE}{why}")),
+                (None, _) if raid.is_some() => Some(lvm::encode_runs_as(lvm::MD_RUNS, &v.runs)),
                 (None, Some(_)) => None,
                 (None, None) => Some(lvm::encode_runs(&v.runs)),
             };
@@ -150,6 +181,106 @@ pub fn volume_rows<R: Read + Seek>(reader: &mut R, rows: &[PartitionInfo]) -> Ve
 
 /// Slot index given to the LIF boot-area row, past any real BSD slot letter.
 pub const BSD_LIF_ROW_INDEX: usize = 26;
+
+/// Row index of the area after the last Domain/OS logical volume (LVs use 0..9).
+pub const APOLLO_RESERVED_ROW_INDEX: usize = 10;
+
+/// One row per PC-98 entry; volumes open by detection, as their sectors run to 2048 bytes.
+pub(super) fn pc98_partitions(table: &part_tables::pc98::Pc98Table) -> Vec<PartitionInfo> {
+    table
+        .partitions
+        .iter()
+        .map(|p| PartitionInfo {
+            index: p.index as usize,
+            type_name: format!("{} ({})", p.type_name(), p.name),
+            partition_type_byte: 0,
+            start_lba: p.start_lba,
+            start_byte: None,
+            size_bytes: p.sectors * 512,
+            bootable: p.bootable(),
+            is_logical: false,
+            is_extended_container: false,
+            partition_type_string: None,
+            hfs_block_size: None,
+            rdb_part_block: None,
+            drv_name: None,
+        })
+        .collect()
+}
+
+/// One row per fixed Xbox partition; each opens by FATX auto-detection at its start.
+pub(super) fn xbox_partitions(layout: &XboxDiskLayout) -> Vec<PartitionInfo> {
+    layout
+        .partitions
+        .iter()
+        .map(|p| PartitionInfo {
+            index: p.index as usize,
+            type_name: if p.formatted {
+                format!("{} {}", layout.kind_name(), p.name)
+            } else {
+                format!("{} {} (unformatted)", layout.kind_name(), p.name)
+            },
+            partition_type_byte: 0,
+            start_lba: p.start / 512,
+            start_byte: Some(p.start),
+            size_bytes: p.size,
+            bootable: false,
+            is_logical: false,
+            is_extended_container: false,
+            partition_type_string: None,
+            hfs_block_size: None,
+            rdb_part_block: None,
+            drv_name: None,
+        })
+        .collect()
+}
+
+/// One row per Domain/OS logical volume (the type string routes it to the Domain/OS reader),
+/// then the badspot / diagnostic area so a whole-disk copy keeps it.
+pub(super) fn apollo_partitions(label: &ApolloDiskLabel) -> Vec<PartitionInfo> {
+    label
+        .volumes
+        .iter()
+        .map(|lv| {
+            let start = label.start_byte(lv);
+            let name = if lv.name.is_empty() {
+                format!("Domain/OS LV {}", lv.index)
+            } else {
+                format!("Domain/OS LV {} ({})", lv.index, lv.name)
+            };
+            PartitionInfo {
+                index: lv.index,
+                type_name: name,
+                partition_type_byte: 0,
+                start_lba: start / 512,
+                start_byte: Some(start),
+                size_bytes: label.size_bytes(lv),
+                bootable: lv.index == 0,
+                is_logical: false,
+                is_extended_container: false,
+                partition_type_string: Some(APOLLO_LV_TYPE.to_string()),
+                hfs_block_size: None,
+                rdb_part_block: None,
+                drv_name: None,
+            }
+        })
+        .chain(label.reserved_tail().map(|(start, size)| PartitionInfo {
+            index: APOLLO_RESERVED_ROW_INDEX,
+            type_name: "Domain/OS badspot / diagnostic area".to_string(),
+            partition_type_byte: 0,
+            start_lba: start / 512,
+            start_byte: Some(start),
+            size_bytes: size,
+            bootable: false,
+            is_logical: false,
+            is_extended_container: false,
+            partition_type_string: Some("apollo-reserved".to_string()),
+            hfs_block_size: None,
+            rdb_part_block: None,
+            drv_name: None,
+        }))
+        .collect()
+}
 
 /// BSD label slots, then the LIF boot volume ahead of them when the disk has one.
 pub(super) fn bsd_partitions(label: &BsdDiskLabel) -> Vec<PartitionInfo> {
@@ -174,7 +305,7 @@ pub(super) fn bsd_partitions(label: &BsdDiskLabel) -> Vec<PartitionInfo> {
         .browsable_partitions()
         .map(|(i, p)| {
             // Type byte 0: the UFS superblock is found by content, so swap simply won't open.
-            let name = format!("BSD {} ({})", p.letter, p.fstype_name());
+            let name = format!("BSD {} ({})", p.letter, label.slot_fstype_name(p));
             row(i, name, label.start_byte(p), label.size_bytes(p), None)
         })
         .collect();

@@ -64,3 +64,24 @@ The reader probes a BSD label at bytes 1024, 512, 64 and 128 before any other ta
 valid label (both magics and the checksum) wins over the UFS at sector 0 and every slice
 browses. Editing an existing BSD label is not implemented; the partition editor treats one as
 read-only.
+
+## Tru64 UNIX / Digital UNIX disks
+
+Tru64 (and Digital UNIX before it) labels a disk the same way: the little-endian
+`struct disklabel` at byte 64 of sector 0, `d_typename` the DEC drive model (`RZ28`), slot *a*
+the root UFS from sector 0, *b* swap, *g* `/usr`, *c* the whole disk. Its UFS is the 4.3BSD-Reno
+layout `fs-unix` already reads, so slices browse, extract and fsck. Checked on two AlphaStation
+200 system disks: Digital UNIX 4.0G (2 GB, RZ28 default layout) and Tru64 5.1B-4 (4 GB, UFS
+layout).
+
+OSF/1's `sys/disklabel.h` numbers `p_fstype` 16 as `FS_ADVFS`, where NetBSD has `FS_FILECORE`; on
+an Alpha label the row reads *AdvFS* (`BsdDiskLabel::slot_fstype_name`), and the slot opens with
+`fs_dec::advfs` (single-volume domains, versions 3 and 4).
+
+The AdvFS fixture was made on the AlphaStation 200 core (2026-12-15): Tru64 5.1B-4 booted
+single-user from a copy of its system disk, with a kernel rebuilt with `options MSFS` (a UFS-only
+install leaves AdvFS out: `mkfdmn` fails with `E_ADVFS_NOT_INSTALLED`), and a blank 512 MB disk as
+SCSI ID 1. `mkfdmn -V3` on slot *b* and `mkfdmn` on slot *g* give one domain of each on-disk version;
+filesets `small` (v3) and `data` / `extra` (v4) hold copies of `/usr/include`, `/etc`, two kernels,
+symlinks short and long, a hard link, a sparse file and a uid 12 / gid 34 file. Tru64's own `cksum`
+uses a CRC this reader can't reproduce, so the check was a byte comparison with the UFS originals.

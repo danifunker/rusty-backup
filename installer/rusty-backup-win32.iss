@@ -26,7 +26,7 @@
   #define AssetsDir "..\assets\icons"
 #endif
 
-#define MyAppName "Rusty Backup (Win32)"
+#define MyAppName "Rusty Backup"
 #define MyAppPublisher "Dani"
 #define MyAppURL "https://github.com/danifunker/rusty-backup"
 #define MyAppExeName "rusty-backup-win32.exe"
@@ -46,9 +46,13 @@ AppUpdatesURL={#MyAppURL}/releases
 ; updater can overwrite files without admin.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-DefaultDirName={localappdata}\Programs\Rusty Backup Win32
+DefaultDirName={localappdata}\Programs\Rusty Backup
 DisableProgramGroupPage=yes
 DefaultGroupName={#MyAppName}
+; Upgrades from "Rusty Backup (Win32)" (before 2026-12) move to the new group; [InstallDelete]
+; clears the old one. An existing install keeps its folder (UsePreviousAppDir).
+UsePreviousGroup=no
+UninstallDisplayName={#MyAppName}
 ; Let the user pick a different install location.
 DisableDirPage=no
 AllowNoIcons=yes
@@ -79,6 +83,11 @@ Source: "{#SourceDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 ; a missing CLI should fail the installer build loudly, not ship a broken PATH.
 Source: "{#SourceDir}\{#MyCliExeName}"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#AssetsDir}\icon.ico"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[InstallDelete]
+; The app was "Rusty Backup (Win32)" before 2026-12: drop its Start-menu folder and desktop shortcut.
+Type: filesandordirs; Name: "{autoprograms}\Rusty Backup (Win32)"
+Type: files; Name: "{autodesktop}\Rusty Backup (Win32).lnk"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

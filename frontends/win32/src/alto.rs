@@ -107,6 +107,10 @@ impl AltoWindow {
         self.ctrl.borrow().is_open()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.ctrl.borrow().is_writing()
+    }
+
     fn reply(&self) -> ReplyFn {
         let me = self.me.clone();
         Rc::new(move |reply| {

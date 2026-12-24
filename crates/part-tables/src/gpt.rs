@@ -101,6 +101,12 @@ impl Guid {
             "55465300-0000-11AA-AA11-00306543ECAC" => "Apple UFS",
             "516E7CB4-6ECF-11D6-8FF8-00022D09712B" => "FreeBSD Data",
             "83BD6B9D-7F41-11DC-BE0B-001560B84F0F" => "FreeBSD Boot",
+            "516E7CB5-6ECF-11D6-8FF8-00022D09712B" => "FreeBSD Swap",
+            "516E7CB6-6ECF-11D6-8FF8-00022D09712B" => "FreeBSD UFS",
+            "516E7CBA-6ECF-11D6-8FF8-00022D09712B" => "FreeBSD ZFS",
+            // OpenZFS uses Solaris's /usr type on every system.
+            "6A898CC3-1DD2-11B2-99A6-080020736631" => "Solaris /usr or ZFS",
+            "6A945A3B-1DD2-11B2-99A6-080020736631" => "Solaris Reserved",
             _ => "Unknown",
         }
     }

@@ -652,20 +652,23 @@ expect_exit = 0
 # assert the intended behaviour and are on the bug list until it is fixed.
 
 [[case]]
-id = "edit.readonly.lisa-refuses-a-write"
-description = "Lisa is read-only in formats.toml; a put must be refused, name the filesystem, and exit 4"
+id = "edit.lisa.put-reads-back"
+description = "A file put on a Lisa floppy reads back exactly"
 fixture = "fs.lisa.los31-blank.floppy"
 [[case.step]]
 args = ["ls", "{fixture_copy}", "/"]
 expect_exit = 0
 [[case.step]]
 args = ["put", "{fixture_copy}", "{cases}/tier3/payload.bin", "/PAYLOAD"]
-expect_exit = 4
-stderr_contains = ["Lisa"]
+expect_exit = 0
+[[case.step]]
+args = ["get", "{fixture_copy}", "/PAYLOAD", "{scratch}/back.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/back.bin", sha256 = "6b1ece11ac7cd6607d7ab0fed1ffb54b44d53b7f1089a051d0db95f64b2561b8" }]
 
 [[case]]
 id = "edit.readonly.alto-refuses-a-write"
-description = "Same contract on Alto BFS, the other filesystem the registry marks read-only and we have a fixture for"
+description = "Alto BFS is read-only in formats.toml; a put must be refused, name the filesystem, and exit 4"
 fixture = "fs.alto-bfs.mesa5.hd"
 [[case.step]]
 args = ["ls", "{fixture_copy}", "/"]

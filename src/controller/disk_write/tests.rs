@@ -265,3 +265,30 @@ fn write_image_file_finds_a_superfloppy_and_leaves_the_table_unticked() {
     c.wait_idle();
     assert!(c.can_synthesize() && !c.form().synthesize);
 }
+
+#[test]
+fn a_blank_type_or_alignment_is_refused_not_guessed() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = source(dir.path(), 2 << 20);
+    let mut c = ctl();
+    c.apply(DiskWriteAction::Open(WriteOpen {
+        path: src,
+        size_bytes: None,
+        fs_hint: "FAT16".into(),
+        has_partition_table: false,
+        superfloppy: true,
+        synthesize: true,
+    }));
+    c.wait_idle();
+    c.apply(DiskWriteAction::SetTargetImage(dir.path().join("out.img")));
+    c.apply(DiskWriteAction::SetTypeByte(0));
+    assert!(c.apply(DiskWriteAction::Write).is_empty());
+    assert!(c.error().is_some_and(|e| e.contains("partition type")));
+    c.apply(DiskWriteAction::SetTypeByte(0x06));
+    c.apply(DiskWriteAction::SetAlignment(WrapAlign::Custom));
+    c.apply(DiskWriteAction::SetCustomAlignment(0));
+    assert!(c.apply(DiskWriteAction::Write).is_empty());
+    assert!(c.error().is_some_and(|e| e.contains("alignment")));
+    c.apply(DiskWriteAction::SetCustomAlignment(2048));
+    assert_eq!(c.apply(DiskWriteAction::Write).len(), 1);
+}

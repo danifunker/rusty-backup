@@ -97,8 +97,9 @@ impl RemoteTarget {
         ui::shown(self.address)
     }
 
-    /// Run inside the screen's `SyncGuard`; `full` is the full-disk mode, the only one offering it.
-    pub fn show(&self, c: &RestoreController, full: bool) {
+    /// Run inside the screen's `SyncGuard`; `full` is the full-disk mode, the only one offering it,
+    /// and `free` the form lock, folded into the buttons' own rules so they do not flicker on.
+    pub fn show(&self, c: &RestoreController, full: bool, free: bool) {
         let on = full && c.remote_active();
         ui::set_visible(self.switch, full);
         set_check(self.switch, on);
@@ -106,7 +107,7 @@ impl RemoteTarget {
             ui::set_visible(h, on);
         }
         set_field(self.address, c.remote_address());
-        ui::set_enabled(self.connect, !c.remote_busy());
+        ui::set_enabled(self.connect, free && !c.remote_busy());
         let label = if c.remote_connected() {
             "Reconnect"
         } else {
@@ -140,7 +141,10 @@ impl RemoteTarget {
             ui::set_visible(h, linked);
         }
         set_field(self.image, c.remote_image_name());
-        ui::set_enabled(self.use_image, !c.remote_image_name().trim().is_empty());
+        ui::set_enabled(
+            self.use_image,
+            free && !c.remote_image_name().trim().is_empty(),
+        );
         let chosen = c
             .remote_target_label()
             .filter(|_| linked)
@@ -235,16 +239,9 @@ impl RemoteTarget {
         col
     }
 
-    /// The controls a running restore locks.
-    pub fn controls(&self) -> [HWND; 6] {
-        [
-            self.switch,
-            self.address,
-            self.connect,
-            self.list,
-            self.image,
-            self.use_image,
-        ]
+    /// The controls the form lock turns off; Connect and Use file also have their own rule.
+    pub fn controls(&self) -> [HWND; 4] {
+        [self.switch, self.address, self.list, self.image]
     }
 
     pub fn command(&self, from: HWND, code: u32) -> Option<RestoreAction> {

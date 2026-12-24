@@ -90,8 +90,11 @@ fn icon_px(dpi: u32) -> i32 {
 
 /// A toolbar on `parent` with one button per `(id, label, icon)`; `check` makes them a group.
 pub fn build(parent: HWND, id: &str, buttons: &[(i32, &str, &str)], check: bool) -> HWND {
-    let style =
-        TBSTYLE_FLAT | CCS_NODIVIDER as u32 | CCS_NORESIZE as u32 | CCS_NOPARENTALIGN as u32;
+    let style = TBSTYLE_FLAT
+        | CCS_NODIVIDER as u32
+        | CCS_NORESIZE as u32
+        | CCS_NOPARENTALIGN as u32
+        | windows::Win32::UI::WindowsAndMessaging::WS_TABSTOP.0;
     let tb = ui::child(
         parent,
         w!("ToolbarWindow32"),

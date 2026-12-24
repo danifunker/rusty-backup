@@ -23,13 +23,12 @@ on:
         options: [none, i586, i686, both]
         default: both
       runner_image:
-        # macOS runner image for the build-macos legs. Pinned (not
-        # `macos-latest`) so a run is deterministic during GitHub's
-        # macos-15 -> macos-26 migration, where `macos-latest` resolves to
-        # either image unpredictably. Override here to test another image.
-        description: "macOS runner image (default macos-26; override with macos-latest/macos-15)"
+        # macOS runner image for the macOS legs. Pinned (not `macos-latest`,
+        # which is still macOS 26) so a run is deterministic. macOS 27 is
+        # GitHub's `xcode-27` label (arm64); override here to test another image.
+        description: "macOS runner image (default xcode-27 = macOS 27; override with macos-26/macos-latest)"
         required: false
-        default: macos-26
+        default: xcode-27
 
 permissions:
   contents: write
@@ -302,9 +301,9 @@ jobs:
     # `actions/cache` step routinely hung on Intel's slow I/O (the recent flaky
     # x64 build failures). The arm64 leg runs the test suite on its own
     # hardware; the x64 leg is build-only (no native x86_64 execution here).
-    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner_image || 'xcode-27' }}
     # Guard against a hung `actions/cache` sitting for the default 6 hours.
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       HAS_SIGNING_CERT: ${{ secrets.MACOS_CERTIFICATE != '' }}
       # See build-windows: keep APP_VERSION consistent across Test and Build.
@@ -409,12 +408,7 @@ jobs:
           MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: |
           ZIP_NAME="rb-cli-macos-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}.zip"
-          echo "Submitting CLI zip for notarization..."
-          xcrun notarytool submit "$ZIP_NAME" \
-            --apple-id "$MACOS_NOTARIZE_APPLE_ID" \
-            --password "$MACOS_NOTARIZE_PASSWORD" \
-            --team-id "$MACOS_TEAM_ID" \
-            --wait
+          scripts/notarize-retry.sh "$ZIP_NAME"
           # Stapler can't attach a ticket to a bare binary inside a zip;
           # Gatekeeper performs an online check on first launch instead.
 
@@ -1162,14 +1156,15 @@ jobs:
       # then execs the binary while the first is still linking it, before the linker has
       # set the executable bit. That surfaces as "Unable to run process ... Permission
       # denied" partway through the graph. The build is incremental, so a retry resumes
-      # from the completed crates and gets past it. This is a mitigation, not a cure: the
-      # race is upstream, and docs/solaris9-open-items.md tracks it.
+      # from the completed crates; it runs one job at a time, because a parallel retry can
+      # lose the same race again. This is a mitigation, not a cure: the race is upstream,
+      # and docs/solaris9-open-items.md tracks it.
       - name: Build rb-cli for ${{ matrix.target }}
         if: steps.gate.outputs.run == 'true'
         run: |
           RELEASE_VERSION="$VER" scripts/build-sol9.sh vendor
           if ! RELEASE_VERSION="$VER" scripts/build-sol9.sh sol9; then
-            echo "::warning::sol9 stage failed; retrying once (minicargo build-script race)"
+            echo "::warning::sol9 stage failed; retrying once, one job at a time (minicargo build-script race)"
             # The losing worker leaves the build-script marker behind with an
             # empty OUT_DIR, so a bare retry trusts the marker, skips re-running
             # the script and dies on output that was never written ("Unable to
@@ -1177,7 +1172,7 @@ jobs:
             # retrying. Drop every build-script artifact so they genuinely re-run;
             # they are seconds each, and the expensive crate compiles stay.
             rm -rf "$SOL9_OUT"/build_* "$SOL9_OUT"/host/build_*
-            RELEASE_VERSION="$VER" scripts/build-sol9.sh sol9
+            JOBS=1 RELEASE_VERSION="$VER" scripts/build-sol9.sh sol9
           fi
           RELEASE_VERSION="$VER" scripts/build-sol9.sh dist
           ls -lh dist/rb-cli-sol9.tar.gz
@@ -1288,16 +1283,16 @@ jobs:
       - name: Upload the exe
         uses: actions/upload-artifact@v7
         with:
-          name: Rusty-Backup-Win32-preview-x64-${{ needs.generate-version.outputs.version }}
+          name: Rusty-Backup-Win32-ci-x64-${{ needs.generate-version.outputs.version }}
           path: frontends/win32/target/release/rusty-backup-win32.exe
 
-  # The AppKit shell (docs/appkit_shell_plan.md), a preview: its own signed DMG per arch, published
+  # The AppKit shell (docs/appkit_shell_plan.md), the Mac app: its own signed DMG per arch, published
   # beside egui's. Its tier 8 flows run over AX where the runner grants it (Gate 0, probed below).
   build-appkit:
     name: Build AppKit shell (${{ matrix.arch }})
     needs: [generate-version, plan]
     if: needs.plan.outputs.appkit == 'true'
-    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner_image || 'xcode-27' }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1408,12 +1403,7 @@ jobs:
           MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: |
           DMG_FILE="Rusty-Backup-AppKit-macos-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}.dmg"
-          xcrun notarytool submit "$DMG_FILE" \
-            --apple-id "$MACOS_NOTARIZE_APPLE_ID" \
-            --password "$MACOS_NOTARIZE_PASSWORD" \
-            --team-id "$MACOS_TEAM_ID" \
-            --wait
-          xcrun stapler staple "$DMG_FILE"
+          scripts/notarize-retry.sh "$DMG_FILE" --staple
       - name: Upload the DMG
         uses: actions/upload-artifact@v7
         with:
@@ -1493,7 +1483,7 @@ jobs:
           [ "$(rpm -qp --qf '%{VERSION}' "../../${OUT}.rpm")" = "$PKG_VERSION" ] || { echo "::error::rpm version"; exit 1; }
           case "${{ matrix.arch }}" in x64) A=x86_64 ;; arm64) A=aarch64 ;; esac
           ../../scripts/ci/build-arch-package.sh "../../${OUT}.deb" "../../${OUT}.pkg.tar.zst" \
-            rusty-backup-gtk "$A" "$PKG_VERSION" "Rusty Backup's GTK4 / libadwaita front end" \
+            rusty-backup-gtk "$A" "$PKG_VERSION" "Rusty Backup: back up, restore and inspect vintage disk images" \
             gtk4 libadwaita alsa-lib cairo glib2 graphene pango glibc gcc-libs
           ls -l ../../"${OUT}".*
       - name: Upload packages
@@ -1871,10 +1861,10 @@ jobs:
     # Runs when the plan job selects its target.
     if: needs.plan.outputs.macos-vintage == 'true'
     needs: [generate-version, plan]
-    # Pinned like build-macos (not `macos-latest`) for a deterministic image
-    # during GitHub's macos-15 -> macos-26 migration. Any modern image works —
+    # Pinned like build-macos (not `macos-latest`) for a deterministic image.
+    # Any modern image works —
     # MACOSX_DEPLOYMENT_TARGET forces the 10.7 floor regardless of the host SDK.
-    runs-on: ${{ github.event.inputs.runner_image || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner_image || 'xcode-27' }}
     # Non-fatal: a broken vintage build must not hold up the desktop release.
     continue-on-error: true
     env:
@@ -1980,7 +1970,7 @@ jobs:
       - name: Package the Cocoa app (HFS+ DMG, readable on 10.7)
         run: |
           DMG="Rusty-Backup-Cocoa-macos-vintage-x64-${{ needs.generate-version.outputs.version }}.dmg"
-          hdiutil create -volname "Rusty Backup" -fs HFS+ -format UDZO -ov \
+          scripts/hdiutil-retry.sh create -volname "Rusty Backup" -fs HFS+ -format UDZO -ov \
             -srcfolder "frontends-vintage/cocoa/build/x86_64/Rusty Backup.app" "$DMG"
           ls -lh "$DMG"
 
@@ -2386,8 +2376,8 @@ jobs:
           # Downloader assets (no extension / *.sh) are named explicitly so they
           # ship as standalone, un-versioned release assets the database can hit
           # via `releases/latest/download/`.
-          # The Win32 preview is CI's bare test exe; the release ships the Win32 zips and installers.
-          find artifacts -type f -not -path "*Win32-preview*" \( -name "*.zip" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.AppImage.zsync" -o -name "*.deb" -o -name "*.rpm" -o -name "*.pkg.tar.zst" -o -name "*.exe" -o -name "*.tar.gz" -o -name "*.iso" -o -name "*.img" -o -name "rb-cli-mini-armv7" -o -name "rb-daemon.sh" \) -exec cp {} release-files/ \;
+          # The Win32-ci artifact is CI's bare test exe; the release ships the Win32 zips and installers.
+          find artifacts -type f -not -path "*Win32-ci*" \( -name "*.zip" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.AppImage.zsync" -o -name "*.deb" -o -name "*.rpm" -o -name "*.pkg.tar.zst" -o -name "*.exe" -o -name "*.tar.gz" -o -name "*.iso" -o -name "*.img" -o -name "rb-cli-mini-armv7" -o -name "rb-daemon.sh" \) -exec cp {} release-files/ \;
           ls -lh release-files/
       
       # Build a download-picker table from the (fixed) build matrix. Links

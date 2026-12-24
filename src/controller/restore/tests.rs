@@ -235,19 +235,26 @@ fn size_rows_offer_their_modes_and_clamp_a_custom_size() {
 }
 
 #[test]
-fn alignment_and_free_space_fields_are_clamped() {
+fn typed_alignment_out_of_range_is_refused_and_free_space_clamped() {
     let dir = tempfile::tempdir().unwrap();
     let (_, folder) = backup_of(dir.path());
     let mut ctl = controller();
     open(&mut ctl, folder.clone());
+    ctl.apply(RestoreAction::SetAlignment(AlignmentChoice::Custom));
     ctl.apply(RestoreAction::SetCustomAlignment(1_000_000));
-    assert_eq!(ctl.alignment().1, ALIGN_SECTORS_MAX);
+    assert_eq!(ctl.alignment().1, 1_000_000);
+    assert!(ctl.validate().unwrap_err().contains("Custom alignment"));
+    ctl.apply(RestoreAction::SetCustomAlignment(0));
+    assert!(ctl.validate().unwrap_err().contains("Custom alignment"));
+    ctl.apply(RestoreAction::SetCustomAlignment(ALIGN_SECTORS_MAX));
+    assert!(!ctl.validate().unwrap_err().contains("Custom alignment"));
     ctl.apply(RestoreAction::SetExpandMib(u32::MAX));
     assert_eq!(ctl.expand().free_mib, ctl.expand_cap_mib());
     let mut nd = ctl.new_disk();
+    nd.alignment = AlignmentChoice::Custom;
     nd.custom_alignment = 99_999;
     ctl.apply(RestoreAction::SetNewDisk(nd));
-    assert_eq!(ctl.new_disk().custom_alignment, ALIGN_SECTORS_MAX);
+    assert_eq!(ctl.new_disk().custom_alignment, 99_999);
     // The default image target sits beside the backup.
     let name = folder.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(
@@ -795,4 +802,66 @@ fn an_images_pagefile_is_offered_then_dropped_after_a_yes() {
         "{:?}",
         ctl.size_rows()[0]
     );
+}
+
+#[cfg(feature = "chd")]
+#[test]
+fn a_disk_image_opened_as_a_backup_is_never_its_own_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("two.img");
+    two_fat_disk(&img);
+    let mut ctl = controller();
+    open(&mut ctl, img.clone());
+    assert!(ctl.has_backup(), "{:?}", ctl.load_error());
+    ctl.apply(RestoreAction::SetTargetIsDevice(
+        TargetSlot::FullDisk,
+        false,
+    ));
+    let target = |ctl: &mut RestoreController, p: PathBuf| {
+        ctl.apply(RestoreAction::SetTargetImage(TargetSlot::FullDisk, Some(p)))
+    };
+    target(&mut ctl, img.clone());
+    assert!(ctl.validate().unwrap_err().contains("source image"));
+    target(&mut ctl, dir.path().join("other.img"));
+    assert_eq!(ctl.validate(), Ok(()));
+    // The question names the file picked, not the temporary folder it was loaded from.
+    let asked = ctl.apply(RestoreAction::Start);
+    let from = format!("From: {}", img.display());
+    assert!(
+        matches!(&asked[..], [Effect::Confirm(c)] if c.message.starts_with(&from)),
+        "{asked:?}"
+    );
+}
+
+#[cfg(feature = "chd")]
+#[test]
+fn a_recent_disk_image_opens_as_the_whole_disk_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("two.img");
+    two_fat_disk(&img);
+    let mut ctl = controller();
+    ctl.apply(RestoreAction::SetMode(RestoreMode::SinglePartition));
+    ctl.apply(RestoreAction::OpenRecent(img));
+    ctl.wait_idle();
+    assert_eq!(ctl.mode(), RestoreMode::FullDisk);
+    assert!(ctl.has_backup());
+}
+
+#[test]
+fn a_new_disk_is_never_written_over_a_file_of_its_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, folder) = backup_of(dir.path());
+    let member = folder.join("metadata.json");
+    let mut ctl = controller();
+    open(&mut ctl, folder);
+    ctl.apply(RestoreAction::SetMode(RestoreMode::NewDisk));
+    ctl.apply(RestoreAction::SetSourcePartition(Some(0)));
+    ctl.apply(RestoreAction::SetTargetIsDevice(TargetSlot::NewDisk, false));
+    let target = |ctl: &mut RestoreController, p: PathBuf| {
+        ctl.apply(RestoreAction::SetTargetImage(TargetSlot::NewDisk, Some(p)))
+    };
+    target(&mut ctl, member);
+    assert!(ctl.validate().unwrap_err().contains("source image"));
+    target(&mut ctl, dir.path().join("new.img"));
+    assert!(!ctl.validate().is_err_and(|e| e.contains("source image")));
 }

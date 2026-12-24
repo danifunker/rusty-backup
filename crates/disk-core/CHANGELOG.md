@@ -3,6 +3,14 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.7
+
+### Added
+- `EditableFilesystem::child_by_name`: look one name up without listing the folder. The default
+  still lists it; a driver with a directory index can override it.
+- `EditableFilesystem::edit_status` and `EditStatus`: whether a volume that opened takes edits, needs
+  a repair first or takes neither, so a front end can say so before anything is staged.
+
 ## 0.3.6
 
 ### Fixed

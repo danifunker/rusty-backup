@@ -1548,6 +1548,10 @@ impl rb_fsexporter::Host for CopyHost<'_> {
         self.asker.skipped(entry.path.as_str(), err);
     }
 
+    fn special(&mut self, entry: &FileEntry) {
+        self.asker.special(entry);
+    }
+
     fn exists(&mut self, path: &Path) {
         note_skipped(self.status, path, "already exists");
     }
@@ -1968,7 +1972,7 @@ fn job_progress<'a>(
     }
 }
 
-/// Upload a remote image's staged copies as a job; the daemon applies all of them or none.
+/// Send a remote image's staged edits as a job; the daemon keeps what landed if one fails.
 #[cfg(feature = "remote")]
 pub fn remote_apply_in_job(
     addr: &str,
@@ -1994,14 +1998,14 @@ fn os4_to_string(code: &[u8; 4]) -> String {
     String::from_utf8_lossy(code).into_owned()
 }
 
-/// Apply a remote destination pane's staged **copy** edits over the Family-F
-/// write path (`OpenSession` → `StageUpload` / `StageMkdir` → `Apply`).
+/// Apply a remote destination pane's staged edits over the Family-F
+/// write path (`OpenSession` → `StageUpload` / `StageMkdir` / `StageDelete` → `Apply`).
 ///
 /// A remote pane has no local [`BrowseSession`]: the daemon holds the image open
 /// and resolves the partition server-side, so this connects a fresh
 /// `RemoteSession` bound to the same `(image_path, partition)` the pane is
-/// browsing. Only `AddFile` / `CreateDirectory` are carried — the protocol has
-/// no delete / rename / metadata verbs yet. Each carries its source's metadata
+/// browsing. Copies, new folders and deletes are carried — the protocol has no
+/// rename / metadata verbs yet. Each carries its source's metadata
 /// ([`WireMeta`](crate::remote::protocol::WireMeta)); a daemon too old to read
 /// it still takes the data, and the returned note says what was lost.
 /// The caller rejects a queue containing any other edit before spawning; this
@@ -2023,6 +2027,10 @@ fn remote_apply(
         .context("opening a remote write session")?;
     let mut carries_meta = false;
     let staged = (|| -> Result<()> {
+        // Before any upload, so an old daemon costs nothing.
+        if edits.iter().any(is_delete) {
+            session.require_delete()?;
+        }
         for (index, edit) in edits.iter().enumerate() {
             match edit {
                 StagedEdit::AddFile {
@@ -2092,10 +2100,16 @@ fn remote_apply(
                         .stage_mkdir(sid, &wire_parent_path(&parent.path), name, meta)
                         .with_context(|| format!("creating directory {name}"))?;
                 }
+                StagedEdit::DeleteEntry { parent, entry }
+                | StagedEdit::DeleteRecursive { parent, entry } => {
+                    let recursive = matches!(edit, StagedEdit::DeleteRecursive { .. });
+                    session
+                        .stage_delete(sid, &wire_parent_path(&parent.path), &entry.name, recursive)
+                        .with_context(|| format!("deleting {}", entry.name))?;
+                }
                 _ => {
                     return Err(anyhow::anyhow!(
-                        "remote copy carries files and folders only; other edits \
-                         (delete / rename / metadata) can't be applied over the wire yet"
+                        "renames and metadata changes can't be applied to a remote image yet"
                     ));
                 }
             }
@@ -2113,13 +2127,28 @@ fn remote_apply(
     }))
 }
 
+/// True for the edits [`remote_apply`] can send.
+pub fn remote_carries(edit: &StagedEdit) -> bool {
+    matches!(
+        edit,
+        StagedEdit::AddFile { .. } | StagedEdit::CreateDirectory { .. }
+    ) || is_delete(edit)
+}
+
+fn is_delete(edit: &StagedEdit) -> bool {
+    matches!(
+        edit,
+        StagedEdit::DeleteEntry { .. } | StagedEdit::DeleteRecursive { .. }
+    )
+}
+
 /// The daemon parses `\` as an escape, so a literal backslash in a Mac name must be doubled.
 #[cfg(feature = "remote")]
 fn wire_parent_path(path: &str) -> String {
     path.replace('\\', "\\\\")
 }
 
-/// Synchronously apply `edits` (AddFile / CreateDirectory) to the remote image
+/// Synchronously apply `edits` ([`remote_carries`]) to the remote image
 /// at `(image_path, partition)` on the daemon at `addr`, over the Family-F
 /// stage->apply path. The blocking entry point the TUI uses; the GUI drives the
 /// [`remote_apply_in_job`] instead.

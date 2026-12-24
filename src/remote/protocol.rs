@@ -80,6 +80,10 @@ pub const CAP_RESIZE: u16 = 1 << 3;
 /// it ignores the field, so the copy still works and the client says what was not kept.
 pub const CAP_METADATA: u16 = 1 << 4;
 
+/// [`Request::StageDelete`]. A client checks this before staging anything: an older daemon
+/// cannot read the request and would drop the connection.
+pub const CAP_DELETE: u16 = 1 << 5;
+
 /// Largest control-frame body we'll accept — guards against a hostile or
 /// corrupt length prefix. Control frames are small JSON; 8 MiB is generous.
 const MAX_CONTROL_FRAME: usize = 8 * 1024 * 1024;
@@ -174,8 +178,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         meta: Option<Box<WireMeta>>,
     },
+    /// Stage the delete of `name` in folder `parent` (needs [`CAP_DELETE`]); a folder goes with
+    /// its contents and needs `recursive`. One already gone when applied is not an error.
+    StageDelete {
+        session: u64,
+        parent: String,
+        /// The entry's own name, not a path: a Mac name may hold a `/`.
+        name: String,
+        recursive: bool,
+    },
     /// Replay the session's staged edits onto the image: open editable once,
-    /// mutate, `sync_metadata`, commit.
+    /// mutate, `sync_metadata`, commit. If one fails, those before it are kept.
     Apply { session: u64 },
     /// Discard a session and its staging blobs (also serves as abort).
     CloseSession { session: u64 },

@@ -118,6 +118,7 @@ fn container_refuses(fmt: ExportFormat, size: u64) -> Option<String> {
 pub fn cpm_presets() -> Vec<&'static str> {
     fs_cpm::cpm_diskdefs::ALL_PRESETS
         .iter()
+        .filter(|d| d.read_only_reason().is_none())
         .map(|d| d.name)
         .collect()
 }
@@ -2100,6 +2101,15 @@ impl Controller for BuildDiskController {
             }
             BuildDiskAction::PickOutputImage => return self.pick_output(),
             BuildDiskAction::SetSize(t) => self.size_text = t,
+            // The image or folder being measured goes to its row by number (W32-010).
+            BuildDiskAction::Table(
+                BuildAction::MoveRow { .. } | BuildAction::RemoveRow(_) | BuildAction::AddRow,
+            ) if self.probing() => {
+                self.push(
+                    LogLevel::Warning,
+                    "Wait for the row's image or folder to be measured.",
+                );
+            }
             BuildDiskAction::Table(a) => return self.table_edit(a),
             BuildDiskAction::SetRowFs { row, fs } => {
                 self.set_row_fs(row, fs);

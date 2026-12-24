@@ -123,6 +123,27 @@ pub fn run(args: ConvertArgs) -> Result<()> {
             ctl.apply(ConvertAction::TreatAsHardDisk(0));
         }
     }
+    // A disc format that can't apply to the one source is refused, not swapped for another.
+    let takes = |k| crate::controller::convert::formats_for(k).contains(&format);
+    let disc_only =
+        takes(ImageKind::Disc) && !takes(ImageKind::HardDisk) && !takes(ImageKind::Floppy);
+    if explicit && disc_only && !ctl.source_is_folder() {
+        if let Some(Ok(c)) = ctl.items().first().map(|i| &i.found) {
+            let redirected = c.kind == ImageKind::Floppy && floppy_to.is_some();
+            if c.kind != ImageKind::Disc && !redirected {
+                let hint = match c.by_extension {
+                    Some(ImageKind::Disc) => "",
+                    _ => "; if it is a raw disc image, name it .iso",
+                };
+                bail!(
+                    "{} looks like a {}, so it can't be made into a {}{hint}",
+                    args.source.display(),
+                    c.kind.label().to_ascii_lowercase(),
+                    format.label()
+                );
+            }
+        }
+    }
     for kind in ImageKind::ALL {
         let chosen = match kind {
             ImageKind::Floppy => floppy_to,
@@ -138,7 +159,13 @@ pub fn run(args: ConvertArgs) -> Result<()> {
             .items()
             .iter()
             .any(|i| matches!(&i.found, Ok(c) if c.kind == kind));
-        if explicit && pick.is_none() && present && kind != ImageKind::HardDisk {
+        if explicit && pick.is_none() && present && kind == ImageKind::HardDisk {
+            log_stderr(format!(
+                "Warning: {} is not a hard disk format; those go to {}",
+                format.label(),
+                kind.default_format().label()
+            ));
+        } else if explicit && pick.is_none() && present {
             log_stderr(format!(
                 "Warning: {} is not a {} format; those go to {} (choose with --{}-to)",
                 format.label(),

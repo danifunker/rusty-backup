@@ -12,8 +12,8 @@ use std::sync::Arc;
 use rusty_backup::controller::app::{RecentHandle, RecentMode};
 use rusty_backup::controller::inspect::{
     after_caption, chd_estimate_line, expand_image_bytes, format_size, format_size_exact, hints,
-    max_size_hint, per_partition_refusal, pfs3_affected, purpose, BackupSummary, ChdProfile,
-    ClonezillaSummary, ExportFormat, ExportFormatChoice, HostRequest, InspectAction,
+    labels, max_size_hint, per_partition_refusal, pfs3_affected, purpose, BackupSummary,
+    ChdProfile, ClonezillaSummary, ExportFormat, ExportFormatChoice, HostRequest, InspectAction,
     InspectController, InspectServices, InspectSource, LayoutBar, MinCell, CHD_REFUSAL,
     EXPAND_IMAGE_MIB_MAX, EXPORT_INTRO, HFV_WHOLE_REFUSAL, PFS3_SHRINK_LINES, PFS3_SHRINK_TITLE,
     PHYSICAL_REFUSAL, SECTOR_BY_SECTOR_WARNING, SIZES_HINT,
@@ -222,7 +222,8 @@ impl InspectTab {
                     InspectAction::Picked { purpose, path }
                 }
                 Reply::Confirmed { purpose, yes } => InspectAction::Confirmed { purpose, yes },
-                Reply::Answered { .. } | Reply::Chose { .. } | Reply::CloseScreen => continue,
+                Reply::Chose { purpose, choice } => InspectAction::Chose { purpose, choice },
+                Reply::Answered { .. } | Reply::CloseScreen => continue,
             };
             self.act(action);
         }
@@ -1055,6 +1056,14 @@ impl InspectTab {
                                 .clicked()
                         {
                             action = Some(InspectAction::Defragment(row.index));
+                        }
+                        if acts.ntfs_version
+                            && ui
+                                .small_button(labels::ROW_NTFS_VERSION)
+                                .on_hover_text(hints::NTFS_VERSION)
+                                .clicked()
+                        {
+                            action = Some(InspectAction::NtfsVersion(row.index));
                         }
                         if acts.resize_alto
                             && ui

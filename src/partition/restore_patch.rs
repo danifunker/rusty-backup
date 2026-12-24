@@ -34,6 +34,21 @@ pub fn can_patch(table_type: &str) -> bool {
     )
 }
 
+/// Label schemes backed up with their head verbatim but no patcher: they restore only as they were.
+pub fn restores_as_is_only(table_type: &str) -> bool {
+    matches!(
+        table_type,
+        "BSD"
+            | "Apollo"
+            | "HP-UX LVM"
+            | "AIX LVM"
+            | "Xbox"
+            | "OnTrack Disk Manager"
+            | "EZ-Drive"
+            | "PC-98"
+    )
+}
+
 /// Rewrite the label in `head` for `overrides`; the disk will be `target_size`.
 pub fn patch_head_for_restore(
     table_type: &str,

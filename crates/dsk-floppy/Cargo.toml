@@ -1,11 +1,11 @@
 [package]
 name = "dsk-floppy"
-version = "0.2.0"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Vintage floppy and emulator disk-image wrappers: Atari ATR and MSA, Commodore G64, Amstrad EDSK, Sharp D88 / DIM / XDF, PC-98 HDM, Acorn HDF"
+description = "Vintage floppy and emulator disk-image wrappers: Atari ATR and MSA, Commodore G64, Amstrad EDSK, Sharp D88 / DIM / XDF, PC-98 HDM, Acorn HDF, ImageDisk IMD, TeleDisk TD0, CopyQM CQM"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["floppy", "emulator", "disk-image", "retro", "atari"]
@@ -20,3 +20,6 @@ disk-core = { path = "../disk-core", version = "0.3", default-features = false }
 anyhow = "1"
 byteorder = "1"
 log = "0.4"
+
+[dev-dependencies]
+zstd = ">=0.13, <0.15"

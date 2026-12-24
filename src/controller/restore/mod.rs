@@ -23,10 +23,11 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::controller::log::LogLevel;
+use crate::controller::path_check::PathCheck;
 use crate::controller::{Controller, Effect, PickSpec};
 use crate::device::DiskDevice;
 use crate::model::job::{Job, Notify};
@@ -248,6 +249,8 @@ pub enum RestoreAction {
     DropSwapFiles,
     /// A dropped or recent path: a folder restores in full, a file is a partition image.
     OpenDropped(PathBuf),
+    /// An entry of the recent list: every one was opened as a whole backup, so it opens as one.
+    OpenRecent(PathBuf),
     /// Forget the backup (the top bar's Close Backup).
     ClearBackup,
     SetSourcePartition(Option<usize>),
@@ -418,6 +421,8 @@ pub struct RestoreController {
     targets: target::TargetState,
     remote: remote::RemoteState,
     run: run::RunState,
+    /// Whether the target image is the source, asked once per set of paths (W32-041).
+    into_source: PathCheck,
 }
 
 impl RestoreController {
@@ -431,6 +436,7 @@ impl RestoreController {
             targets: target::TargetState::default(),
             remote: remote::RemoteState::default(),
             run: run::RunState::default(),
+            into_source: PathCheck::default(),
         }
     }
 
@@ -536,6 +542,20 @@ impl RestoreController {
         if self.src.busy() || self.targets.scanning() || self.remote.busy() {
             return Err("Wait for the source and target to be read.".into());
         }
+        // A typed alignment out of range is refused, not clamped to a value the field does not show.
+        let (align, custom) = match self.mode {
+            RestoreMode::FullDisk => (self.targets.alignment, self.targets.custom_alignment),
+            RestoreMode::NewDisk => {
+                let c = &self.targets.new_disk_choice;
+                (c.alignment, c.custom_alignment)
+            }
+            _ => (AlignmentChoice::Original, 0),
+        };
+        if align == AlignmentChoice::Custom && !(1..=ALIGN_SECTORS_MAX).contains(&custom) {
+            return Err(format!(
+                "Custom alignment must be 1 to {ALIGN_SECTORS_MAX} sectors."
+            ));
+        }
         match self.mode {
             RestoreMode::FullDisk => {
                 if !self.has_backup() {
@@ -589,8 +609,15 @@ impl RestoreController {
                 self.target_image(slot)
                     .filter(|_| !self.target_is_device(slot))
             })
-            .zip(src_image)
-            .is_some_and(|(dst, src)| crate::model::same_file(dst, src));
+            .is_some_and(|dst| {
+                let mut key = vec![dst.to_path_buf()];
+                key.extend(self.src.folder.clone());
+                key.extend(src_image.map(Path::to_path_buf));
+                self.into_source.answer(key, || {
+                    self.src.holds(dst)
+                        || src_image.is_some_and(|src| crate::model::same_file(dst, src))
+                })
+            });
         if into_source {
             return Err("The target image is the source image; choose another file.".into());
         }
@@ -663,6 +690,10 @@ impl Controller for RestoreController {
             }
             RestoreAction::OpenSourceImage(path) => self.open_source_image(path),
             RestoreAction::OpenDropped(path) => self.open_dropped(path),
+            RestoreAction::OpenRecent(path) => {
+                self.mode = RestoreMode::FullDisk;
+                self.open_backup(path);
+            }
             RestoreAction::ClearBackup => self.clear_backup(),
             RestoreAction::SetSourcePartition(idx) => self.src.source_partition = idx,
             RestoreAction::SelectDevice { slot, row, device } => {
@@ -691,9 +722,7 @@ impl Controller for RestoreController {
             }
             RestoreAction::SetTargetImage(slot, path) => self.targets.target_mut(slot).image = path,
             RestoreAction::SetAlignment(a) => self.targets.alignment = a,
-            RestoreAction::SetCustomAlignment(n) => {
-                self.targets.custom_alignment = n.min(ALIGN_SECTORS_MAX)
-            }
+            RestoreAction::SetCustomAlignment(n) => self.targets.custom_alignment = n,
             RestoreAction::SetPartitionSize {
                 index,
                 mode,
@@ -707,10 +736,7 @@ impl Controller for RestoreController {
             RestoreAction::SetInstallMacDriver(on) => self.targets.install_mac_driver = on,
             RestoreAction::ScanTarget => self.scan_target(),
             RestoreAction::SetTargetPartition(idx) => self.targets.sp_part = Some(idx),
-            RestoreAction::SetNewDisk(mut choice) => {
-                choice.custom_alignment = choice.custom_alignment.min(ALIGN_SECTORS_MAX);
-                self.targets.new_disk_choice = choice;
-            }
+            RestoreAction::SetNewDisk(choice) => self.targets.new_disk_choice = choice,
             RestoreAction::PickWriteImage => {
                 return vec![Effect::PickFile(Self::picker(
                     purpose::WRITE_IMAGE,

@@ -1,0 +1,41 @@
+# Tier 2 — Xbox FATX volumes and the Xbox 360 memory-unit layout.
+#
+# Both fixtures are synthetic, from tests/fixtures/xbox/mkfatx.py (no Xbox tool runs on the host):
+# a little-endian FATX volume, and a big-endian XTAF volume placed at a memory unit's 0x7FF000.
+
+[meta]
+tier = 2
+group = "fs.fatx"
+description = "Open FATX volumes, bare and through the fixed Xbox layout."
+
+[[case]]
+id = "read.fatx.volume"
+env = { TZ = "UTC" }
+description = "A bare FATX partition dump lists and extracts"
+fixture = "fs.fatx.xbox.volume"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["fatx"]
+[[case.step]]
+args = ["ls", "{fixture}", "/UDATA"]
+expect_exit = 0
+stdout_contains = ["TitleMeta.xbx"]
+[[case.step]]
+args = ["get", "{fixture}", "/save.bin", "{scratch}/save.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/save.bin", sha256 = "93a6015a3874a774dd59fdd5db19414b301525381eb5ddcc265cdcc68bb9d350" }]
+
+[[case]]
+id = "read.fatx.x360-memory-unit"
+env = { TZ = "UTC" }
+description = "A 360 memory unit shows its fixed layout and the XTAF data volume opens"
+fixture = "part.xbox.x360-memory-unit"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["Partition table: Xbox", "Xbox 360 memory unit Data"]
+[[case.step]]
+args = ["get", "{fixture}@2", "/save.bin", "{scratch}/save.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/save.bin", sha256 = "93a6015a3874a774dd59fdd5db19414b301525381eb5ddcc265cdcc68bb9d350" }]

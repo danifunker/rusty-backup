@@ -618,3 +618,177 @@ mod lvm_linux {
         );
     }
 }
+
+mod md_linux {
+    use crate::partition::{partitions_with_volumes, PartitionTable, LVM_UNAVAILABLE};
+    use part_tables::md;
+    use std::io::Cursor;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let packed = std::fs::read(format!("tests/fixtures/md/{name}.img.zst")).unwrap();
+        zstd::decode_all(&packed[..]).unwrap()
+    }
+
+    /// Made by mdadm: RAID-1, RAID-5, near-2 RAID-10 and RAID-0 members; see the fixture's README.
+    #[test]
+    fn one_member_reads_when_it_is_a_mirror_and_explains_itself_when_not() {
+        let mut disk = Cursor::new(fixture("parts"));
+        let table = PartitionTable::detect(&mut disk).unwrap();
+        let rows = partitions_with_volumes(&mut disk, &table);
+        let names: Vec<&str> = rows[4..].iter().map(|p| p.type_name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Linux md mirror (RAID-1)",
+                "Linux md parity (RAID-5)",
+                "Linux md ten (RAID-10)",
+                "Linux md md4 (RAID-0)"
+            ]
+        );
+        let numbers: String = (1..=60_000).map(|i| format!("{i}\n")).collect();
+        for row in &rows[4..] {
+            let ts = row.partition_type_string.clone().unwrap();
+            let mirror = row.type_name.contains("RAID-1");
+            assert_eq!(!ts.starts_with(LVM_UNAVAILABLE), mirror, "{ts}");
+            if !mirror {
+                continue;
+            }
+            let mut fs = crate::fs::open_filesystem(disk.clone(), 0, 0, Some(&ts)).unwrap();
+            let root = fs.root().unwrap();
+            let list = fs.list_directory(&root).unwrap();
+            let file = list.iter().find(|e| e.name == "numbers.txt").unwrap();
+            assert!(fs.read_file(file, usize::MAX).unwrap() == numbers.as_bytes());
+            // Writing to one side would split the mirror.
+            assert!(crate::fs::open_editable_filesystem(disk.clone(), 0, 0, Some(&ts)).is_err());
+        }
+    }
+
+    #[test]
+    fn damaged_and_big_endian_superblocks() {
+        let disk = fixture("parts");
+        let member = |n: usize| disk[(2048 + n * 16384) * 512..][..16384 * 512].to_vec();
+        let look = |m: &[u8]| md::detect(&mut Cursor::new(m), 0, m.len() as u64);
+        let mut first = member(0);
+        assert_eq!(look(&first).unwrap().version, "1.2");
+        first[4096 + 80] ^= 1;
+        assert_eq!(look(&first), None, "the checksum must hold");
+        // The old format is in the machine's byte order.
+        let mut old = member(3);
+        let want = look(&old).unwrap();
+        assert_eq!((want.version, want.level), ("0.90", 0));
+        let at = old.len() - 65_536;
+        old[at..at + 4096]
+            .chunks_exact_mut(4)
+            .for_each(<[u8]>::reverse);
+        assert_eq!(look(&old), Some(want));
+    }
+
+    /// A version 1.x superblock's checksum, over the header and its role list.
+    fn seal(sb: &mut [u8]) {
+        let roles = u32::from_le_bytes(sb[220..224].try_into().unwrap()) as usize;
+        sb[216..220].fill(0);
+        let sum: u64 = sb[..256 + roles * 2]
+            .chunks(4)
+            .map(|c| c.iter().rev().fold(0, |v, &b| v << 8 | u64::from(b)))
+            .sum();
+        let sum = (sum as u32).wrapping_add((sum >> 32) as u32);
+        sb[216..220].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    /// The fixture's mirror rewritten with a 1.0 superblock: at the end, with the data at the start.
+    fn mirror_with_data_first(sectors: usize) -> Vec<u8> {
+        let disk = fixture("parts");
+        let old = &disk[2048 * 512..][..16384 * 512];
+        let m = md::detect(&mut Cursor::new(old), 0, old.len() as u64).unwrap();
+        let mut new = old[m.data_offset as usize..].to_vec();
+        new.resize(sectors * 512, 0);
+        let mut sb = old[4096..8192].to_vec();
+        let at = (sectors - 16) & !7;
+        sb[128..136].fill(0);
+        sb[144..152].copy_from_slice(&(at as u64).to_le_bytes());
+        seal(&mut sb);
+        new[at * 512..at * 512 + 4096].copy_from_slice(&sb);
+        new
+    }
+
+    #[test]
+    fn a_mirror_whose_data_comes_first_is_not_edited() {
+        let member = mirror_with_data_first(16384);
+        let len = member.len() as u64;
+        let found = md::detect(&mut Cursor::new(&member), 0, len).unwrap();
+        assert_eq!((found.version, found.data_offset), ("1.0", 0));
+        let ctx = |len| crate::fs::EditContext {
+            partition_len: Some(len),
+            ..Default::default()
+        };
+        let refused = |disk: &[u8], at: u64, len: Option<u64>| {
+            let disk = Cursor::new(disk.to_vec());
+            crate::fs::open_filesystem(disk.clone(), at, 0x83, None).unwrap();
+            let r = match len {
+                Some(len) => {
+                    crate::fs::open_editable_filesystem_with(disk, at, ctx(len), 0x83, None)
+                }
+                None => crate::fs::open_editable_filesystem(disk, at, 0x83, None),
+            };
+            r.err().is_some_and(|e| e.to_string().contains("RAID"))
+        };
+        // The whole disk, then a partition whose length comes from the caller or the table.
+        assert!(refused(&member, 0, None));
+        let mut disk = fixture("parts");
+        disk[2048 * 512..][..16384 * 512].copy_from_slice(&member);
+        assert!(refused(&disk, 2048 * 512, Some(len)));
+        assert!(refused(&disk, 2048 * 512, None));
+        // A partition inside a whole disk that is a member is part of the array too.
+        let mut disk = mirror_with_data_first(65_536);
+        disk.copy_within(..16384 * 512, 2048 * 512);
+        disk[..2048 * 512].fill(0);
+        disk[446 + 4] = 0x83;
+        disk[446 + 8..446 + 12].copy_from_slice(&2048u32.to_le_bytes());
+        disk[446 + 12..446 + 16].copy_from_slice(&16384u32.to_le_bytes());
+        disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+        disk[(2048 + 16384 - 16) * 512..][..4096].fill(0);
+        assert!(refused(&disk, 2048 * 512, Some(len)));
+        // Without the superblock it is an ordinary volume, whatever the last partition holds.
+        let mut disk = fixture("parts");
+        disk[2048 * 512..][..16384 * 512].copy_from_slice(&member);
+        let at = (2048 + 16384 - 16) * 512;
+        disk[at..at + 4096].fill(0);
+        assert!(!refused(&disk, 2048 * 512, Some(len)));
+    }
+
+    #[test]
+    fn a_table_wins_over_an_older_whole_disk_member() {
+        // A 1.2 member leaves sector 0 free: it gets a table with one partition over its second half.
+        let mut disk = fixture("parts")[2048 * 512..][..16384 * 512].to_vec();
+        let total = (disk.len() / 512) as u32;
+        disk[446 + 4] = 0x83;
+        disk[446 + 8..446 + 12].copy_from_slice(&(total / 2).to_le_bytes());
+        disk[446 + 12..446 + 16].copy_from_slice(&(total / 4).to_le_bytes());
+        disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+        let mut cur = Cursor::new(disk);
+        let table = PartitionTable::detect(&mut cur).unwrap();
+        assert!(matches!(table, PartitionTable::Mbr(_)));
+        let rows = partitions_with_volumes(&mut cur, &table);
+        assert_eq!(rows[0].start_lba, u64::from(total / 2));
+        // The member may be the newer of the two, so what it holds is still listed.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].type_name, "Linux md mirror (RAID-1)");
+        // A table that points past the disk is not one.
+        cur.get_mut()[446 + 12..446 + 16].copy_from_slice(&total.to_le_bytes());
+        let table = PartitionTable::detect(&mut cur).unwrap();
+        assert!(matches!(table, PartitionTable::None { .. }));
+    }
+
+    #[test]
+    fn lvm_inside_a_whole_disk_member_is_read_only() {
+        let mut disk = Cursor::new(fixture("whole-lvm"));
+        let table = PartitionTable::detect(&mut disk).unwrap();
+        let rows = partitions_with_volumes(&mut disk, &table);
+        assert_eq!(rows[0].type_name, "Linux RAID");
+        assert_eq!(rows[1].type_name, "LVM2 fixvg/root");
+        let ts = rows[1].partition_type_string.clone().unwrap();
+        let fs = crate::fs::open_filesystem(disk.clone(), 0, 0, Some(&ts)).unwrap();
+        assert_eq!(fs.volume_label(), Some("fixroot"));
+        assert!(crate::fs::open_editable_filesystem(disk, 0, 0, Some(&ts)).is_err());
+    }
+}

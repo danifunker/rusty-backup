@@ -110,6 +110,16 @@ fn streaming_label(ext: Option<&str>) -> &'static str {
         Some("msa") => "Atari ST MSA floppy",
         Some("dsk") => "CPCEMU DSK/EDSK floppy",
         Some("d88") => "Sharp .d88 floppy",
+        Some("imd") => "ImageDisk (IMD) floppy",
+        Some("td0") => "TeleDisk (TD0) floppy",
+        Some("cqm") => "CopyQM (CQM) floppy",
+        Some("jv3") => "TRS-80 JV3 floppy",
+        Some("dmk") => "TRS-80 DMK floppy",
+        Some("sad") => "SAM Coupe SAD floppy",
+        Some("nib") | Some("nb2") => "Apple II nibble image",
+        Some("a2r") => "Applesauce A2R flux capture",
+        Some("scp") => "SuperCard Pro flux capture",
+        Some("hfe") => "HxC HFE floppy",
         Some("dim") => "DiskExplorer DIM floppy",
         Some("xdf") => "X68000 XDF floppy",
         Some("hdm") => "PC-98 HDM floppy",
@@ -189,7 +199,16 @@ pub fn inspect_source(
             }
             job.set_phase("Reconstructing partitions from Ghost image...");
         }
-        format_label = Some(label.to_string());
+        // The decode already ran when the reader opened; name what it had to work around.
+        let notes = dsk_flux::flux::recorded_notes(path);
+        for note in &notes {
+            log(format!("Info: {note}"));
+        }
+        format_label = Some(if notes.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} ({})", notes.join("; "))
+        });
         PartitionTable::detect(&mut reader)
     } else {
         let handle = device_file
@@ -307,7 +326,7 @@ pub fn inspect_source(
         .map(|mut r| crate::partition::volume_rows(&mut r, &partitions))
         .unwrap_or_default();
     if !volumes.is_empty() {
-        log(format!("Found {} LVM2 logical volume(s)", volumes.len()));
+        log(format!("Found {} LVM2 or RAID volume(s)", volumes.len()));
     }
     let listed: Vec<PartitionInfo> = partitions.iter().chain(&volumes).cloned().collect();
     let volume_labels = probe_volume_labels(&listed, &table, &probe);

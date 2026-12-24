@@ -214,13 +214,19 @@ impl EffectHost {
                 ui.set_max_width(520.0);
                 ui.label(&spec.message);
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                let mut buttons = |ui: &mut egui::Ui| {
                     for (i, c) in spec.choices.iter().enumerate() {
                         if ui.button(c.label.as_str()).clicked() {
                             answer = Some(i);
                         }
                     }
-                });
+                };
+                // A list of long answers reads better one under the other.
+                if spec.choices.iter().map(|c| c.label.len()).sum::<usize>() > 60 {
+                    ui.vertical(&mut buttons);
+                } else {
+                    ui.horizontal(&mut buttons);
+                }
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     answer = Some(spec.dismiss);
                 }

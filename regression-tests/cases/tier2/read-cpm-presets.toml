@@ -1,0 +1,303 @@
+# Tier 2 - one CP/M disk per machine preset, written by cpmtools (see tests/fixtures/cpm/README.md).
+
+[meta]
+tier = 2
+group = "fs.cpm-presets"
+description = "Extract from a CP/M disk of each machine."
+
+[[case]]
+id = "read.cpm.preset.kaypro-ii"
+description = "A fragmented file on a kaypro_ii disk extracts exactly"
+fixture = "fs.cpm.preset.kaypro-ii"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:kaypro_ii"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.kaypro-4"
+description = "A fragmented file on a kaypro_4 disk extracts exactly"
+fixture = "fs.cpm.preset.kaypro-4"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:kaypro_4"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.osborne-1"
+description = "A fragmented file on a osborne_1 disk extracts exactly"
+fixture = "fs.cpm.preset.osborne-1"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:osborne_1"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.osborne-1-sd"
+description = "A fragmented file on a osborne_1_sd disk extracts exactly"
+fixture = "fs.cpm.preset.osborne-1-sd"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:osborne_1_sd"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.osborne-4"
+description = "A fragmented file on a osborne_4 disk extracts exactly"
+fixture = "fs.cpm.preset.osborne-4"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:osborne_4"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.epson-qx10"
+description = "A fragmented file on a epson_qx10 disk extracts exactly"
+fixture = "fs.cpm.preset.epson-qx10"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:epson_qx10"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.dec-rx50"
+description = "A fragmented file on a dec_rx50 disk extracts exactly"
+fixture = "fs.cpm.preset.dec-rx50"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:dec_rx50"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.cpm86-160k"
+description = "A fragmented file on a cpm86_160k disk extracts exactly"
+fixture = "fs.cpm.preset.cpm86-160k"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:cpm86_160k"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.cpm86-320k"
+description = "A fragmented file on a cpm86_320k disk extracts exactly"
+fixture = "fs.cpm.preset.cpm86-320k"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:cpm86_320k"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.cpm86-720k"
+description = "A fragmented file on a cpm86_720k disk extracts exactly"
+fixture = "fs.cpm.preset.cpm86-720k"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:cpm86_720k"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.cpm86-1440k"
+description = "A fragmented file on a cpm86_1440k disk extracts exactly"
+fixture = "fs.cpm.preset.cpm86-1440k"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:cpm86_1440k"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.pcw-720k"
+description = "A fragmented file on a pcw_720k disk extracts exactly"
+fixture = "fs.cpm.preset.pcw-720k"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:pcw_720k"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.microbee-40"
+description = "A fragmented file on a microbee_40 disk extracts exactly"
+fixture = "fs.cpm.preset.microbee-40"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:microbee_40"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.dreamdisk-80"
+description = "A fragmented file on a dreamdisk_80 disk extracts exactly"
+fixture = "fs.cpm.preset.dreamdisk-80"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:dreamdisk_80"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.northstar-ssdd"
+description = "A fragmented file on a northstar_ssdd disk extracts exactly"
+fixture = "fs.cpm.preset.northstar-ssdd"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:northstar_ssdd"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.northstar-dsdd"
+description = "A fragmented file on a northstar_dsdd disk extracts exactly"
+fixture = "fs.cpm.preset.northstar-dsdd"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:northstar_dsdd"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.z100-ssdd"
+description = "A fragmented file on a z100_ssdd disk extracts exactly"
+fixture = "fs.cpm.preset.z100-ssdd"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:z100_ssdd"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.z100-dsdd"
+description = "A fragmented file on a z100_dsdd disk extracts exactly"
+fixture = "fs.cpm.preset.z100-dsdd"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:z100_dsdd"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.robotron-1715"
+description = "A fragmented file on a robotron_1715 disk extracts exactly"
+fixture = "fs.cpm.preset.robotron-1715"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:robotron_1715"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.bondwell-12"
+description = "A fragmented file on a bondwell_12 disk extracts exactly"
+fixture = "fs.cpm.preset.bondwell-12"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:bondwell_12"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.bondwell-14"
+description = "A fragmented file on a bondwell_14 disk extracts exactly"
+fixture = "fs.cpm.preset.bondwell-14"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:bondwell_14"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.ampro-400k"
+description = "A fragmented file on a ampro_400k disk extracts exactly"
+fixture = "fs.cpm.preset.ampro-400k"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:ampro_400k"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.ampro-800k"
+description = "A fragmented file on a ampro_800k disk extracts exactly"
+fixture = "fs.cpm.preset.ampro-800k"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:ampro_800k"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.morrow-md3"
+description = "A fragmented file on a morrow_md3 disk extracts exactly"
+fixture = "fs.cpm.preset.morrow-md3"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:morrow_md3"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.visual-1050"
+description = "A fragmented file on a visual_1050 disk extracts exactly"
+fixture = "fs.cpm.preset.visual-1050"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:visual_1050"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.memotech-03"
+description = "A fragmented file on a memotech_03 disk extracts exactly"
+fixture = "fs.cpm.preset.memotech-03"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:memotech_03"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.memotech-07"
+description = "A fragmented file on a memotech_07 disk extracts exactly"
+fixture = "fs.cpm.preset.memotech-07"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:memotech_07"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.rml-380z"
+description = "A fragmented file on a rml_380z disk extracts exactly"
+fixture = "fs.cpm.preset.rml-380z"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:rml_380z"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.svi-707"
+description = "A fragmented file on a svi_707 disk extracts exactly"
+fixture = "fs.cpm.preset.svi-707"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:svi_707"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.nc200"
+description = "A fragmented file on a nc200 disk extracts exactly"
+fixture = "fs.cpm.preset.nc200"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:nc200"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.p112"
+description = "A fragmented file on a p112 disk extracts exactly"
+fixture = "fs.cpm.preset.p112"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:p112"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.timex-fdd3000"
+description = "A fragmented file on a timex_fdd3000 disk extracts exactly"
+fixture = "fs.cpm.preset.timex-fdd3000"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:timex_fdd3000"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]
+
+[[case]]
+id = "read.cpm.preset.intel-mds-dd"
+description = "A fragmented file on a intel_mds_dd disk extracts exactly"
+fixture = "fs.cpm.preset.intel-mds-dd"
+[[case.step]]
+args = ["get", "{fixture}", "/BIG.DAT", "{scratch}/out.bin", "--fs-type", "cpm:intel_mds_dd"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "f5acb5758f88e620546c233576ded5bdf61632d6d622efe43ab7813aed0fb9a0" }]

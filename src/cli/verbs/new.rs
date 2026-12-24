@@ -278,7 +278,7 @@ pub enum FloppyFs {
     /// Apple DOS 3.3 (Apple II) - 140 KB 5.25".
     #[value(alias = "appledos", alias = "dos33")]
     AppleDos,
-    /// CP/M (Amstrad / PCW, Einstein, SV-328, Altair, MultiComp, ZX +3) -
+    /// CP/M (Amstrad / PCW, Einstein, SV-328, Altair, MultiComp, ZX +3, Kaypro, Osborne and more) -
     /// geometry from `--cpm-preset`.
     Cpm,
     /// OS-9 / NitrOS-9 RBF (Tandy CoCo, Dragon) - 35-track floppy.
@@ -464,7 +464,12 @@ pub struct FloppyArgs {
 
     /// CP/M disk-parameter-block preset (required with `cpm`). One of:
     /// amstrad_data, amstrad_sys, amstrad_pcw, einstein, svi328_cpm,
-    /// altair_8in, ibm_3740, altair_cf, multicomp, zxplus3.
+    /// altair_8in, ibm_3740, altair_cf, multicomp, zxplus3, kaypro_ii, kaypro_4, osborne_1,
+    /// osborne_1_sd, osborne_4, epson_qx10, dec_rx50, cpm86_160k,
+    /// pcw_720k, microbee_40, dreamdisk_80, northstar_ssdd, northstar_dsdd,
+    /// z100_ssdd, z100_dsdd, robotron_1715, bondwell_12, bondwell_14, ampro_400k,
+    /// ampro_800k, morrow_md3, visual_1050, memotech_03, memotech_07, rml_380z, svi_707,
+    /// nc200, p112, timex_fdd3000, intel_mds_dd, vector_06c.
     #[arg(long = "cpm-preset")]
     pub cpm_preset: Option<String>,
 
@@ -578,7 +583,9 @@ pub struct VolumeArgs {
     pub sector_size: Option<u32>,
 
     /// NTFS only: on-disk version. `1.2` (alias `nt4`) mounts on Windows NT 3.5 / 3.51 / 4.0
-    /// and every later Windows; `3.1` (alias `xp`, the default) needs Windows XP or later.
+    /// and every later Windows. `3.0` (alias `2000`), `xp` (3.1 as XP and Server 2003 make it)
+    /// and `3.1` (as Windows 7 and later make it, the default) mount on Windows 2000 and later;
+    /// pick the Windows it is for, whose chkdsk then finds the volume clean.
     #[arg(long = "ntfs-version", value_enum)]
     pub ntfs_version: Option<NtfsVersionArg>,
 }
@@ -588,14 +595,30 @@ pub struct VolumeArgs {
 pub enum NtfsVersionArg {
     #[value(name = "1.2", alias = "nt4", alias = "nt35")]
     V1_2,
-    #[value(name = "3.1", alias = "xp")]
+    #[value(name = "3.0", alias = "2000", alias = "w2k")]
+    V3_0,
+    #[value(name = "xp", alias = "2003", alias = "3.1-xp")]
+    Xp,
+    #[value(name = "3.1", alias = "win7")]
     V3_1,
 }
 
 impl NtfsVersionArg {
+    /// The value as typed.
+    pub fn name(self) -> &'static str {
+        match self {
+            NtfsVersionArg::V1_2 => "1.2",
+            NtfsVersionArg::V3_0 => "3.0",
+            NtfsVersionArg::Xp => "xp",
+            NtfsVersionArg::V3_1 => "3.1",
+        }
+    }
+
     pub fn version(self) -> crate::model::format::NtfsVersion {
         match self {
             NtfsVersionArg::V1_2 => crate::model::format::NtfsVersion::V1_2,
+            NtfsVersionArg::V3_0 => crate::model::format::NtfsVersion::V3_0,
+            NtfsVersionArg::Xp => crate::model::format::NtfsVersion::V3_1Xp,
             NtfsVersionArg::V3_1 => crate::model::format::NtfsVersion::V3_1,
         }
     }

@@ -289,7 +289,15 @@ impl Catalog {
         use sha2::{Digest, Sha256};
         let mut file = fs::File::open(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
         let mut h = Sha256::new();
-        std::io::copy(&mut file, &mut h).map_err(|e| format!("{}: {}", path.display(), e))?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf)
+                .map_err(|e| format!("{}: {}", path.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
         let got: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
         if got.eq_ignore_ascii_case(&row.sha256) {
             Ok(true)

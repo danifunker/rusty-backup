@@ -618,3 +618,96 @@ fn a_volume_in_a_partition_stops_at_the_partition_end() {
     // Block 1, the one-block bitmap and the root are in use.
     assert_eq!(vol.free_blocks(), 17);
 }
+
+/// A freshly formatted 70,000-block (35 MB) volume with blocks up to 65,600 taken, so the next
+/// directory lands past block 65535.
+fn big_volume() -> Volume<Cursor<Vec<u8>>> {
+    let mut img = Cursor::new(vec![0u8; 70_000 * 512]);
+    format(&mut img, 0, 70_000).unwrap();
+    let mut vol = Volume::open(img, 0).unwrap();
+    let from = vol.root_first as u64 + 1;
+    vol.mark(from, 65_600 - from + 1, true).unwrap();
+    vol
+}
+
+#[test]
+fn folders_past_block_65535_take_the_long_header() {
+    let mut vol = big_volume();
+    assert_eq!(vol.total_blocks(), 70_000);
+    let root = vol.root();
+    let opts = NewEntry::default();
+    let outer = vol.create_dir(&root, "outer", &opts).unwrap();
+    assert!(outer.first > 0xFFFF, "outer landed at {}", outer.first);
+    // Its parent (the root, block 2) is below 65536: the short header still.
+    assert_eq!(vol.header_len(outer.first).unwrap(), 4);
+
+    let inner = vol.create_dir(&outer, "inner", &opts).unwrap();
+    let mut h = [0u8; 6];
+    vol.read_stream(inner.first, 0, &mut h).unwrap();
+    let p = outer.first;
+    assert_eq!(u16::from_le_bytes([h[0], h[1]]), (p & 0xFFFF) as u16);
+    assert_eq!(u16::from_le_bytes([h[2], h[3]]), 0x8000);
+    assert_eq!(u16::from_le_bytes([h[4], h[5]]), (p >> 16) as u16);
+    assert_eq!(vol.header_len(inner.first).unwrap(), 6);
+    let xs = vol.extents(inner.first).unwrap();
+    assert_eq!((xs.len(), xs[0].size), (1, 6 + 10 * ENTRY as u64));
+    let loc = vol.self_loc(inner.first).unwrap();
+    assert_eq!((loc.dir, loc.slot), (p, 0));
+
+    let f = vol
+        .create_file(&inner, "f0", &mut &b"zero"[..], 4, &opts)
+        .unwrap();
+    assert_eq!(vol.read_file(&f, usize::MAX).unwrap(), b"zero");
+    let names = |vol: &mut Volume<Cursor<Vec<u8>>>, d: &Entry| -> Vec<String> {
+        vol.list_dir(d, false)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect()
+    };
+    assert_eq!(names(&mut vol, &inner), ["f0"]);
+    assert_eq!(names(&mut vol, &outer), ["inner"]);
+    assert_eq!(vol.lookup("/outer/inner/f0").unwrap().first, f.first);
+
+    // Ten slots fill the first block (6 + 480 of its 496 bytes); the eleventh straddles into a
+    // new extent, and the parent's entry for `inner` (found through the long header) gains it.
+    for i in 1..11 {
+        let name = format!("f{i}");
+        vol.create_file(
+            &inner,
+            &name,
+            &mut name.as_bytes(),
+            name.len() as u64,
+            &opts,
+        )
+        .unwrap();
+    }
+    let xs = vol.extents(inner.first).unwrap();
+    assert_eq!(xs.len(), 2);
+    assert_eq!(xs[0].size, 496);
+    assert_eq!(xs[0].size + xs[1].size, 6 + 11 * ENTRY as u64);
+    let loc = vol.self_loc(inner.first).unwrap();
+    let e = vol.read_entry(loc).unwrap();
+    let w = |o: usize| u32::from_le_bytes([e[o], e[o + 1], e[o + 2], e[o + 3]]);
+    assert_eq!(
+        w(1),
+        inner.first,
+        "the entry in `outer` is the one for `inner`"
+    );
+    assert_eq!(
+        (w(5), w(9)),
+        (xs[1].block as u32, 1),
+        "last extent, blocks less one"
+    );
+    assert_eq!(u16::from_le_bytes([e[13], e[14]]), 2, "extent count");
+    let listed = names(&mut vol, &inner);
+    assert_eq!(listed.len(), 11);
+    let f10 = vol.lookup("/outer/inner/f10").unwrap();
+    assert_eq!(vol.read_file(&f10, usize::MAX).unwrap(), b"f10");
+
+    // Deleting inside the long-header folder, then the folder itself, works too.
+    vol.delete(&inner, &f10).unwrap();
+    assert_eq!(names(&mut vol, &inner).len(), 10);
+    let r = vol.check().unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+}

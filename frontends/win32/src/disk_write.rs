@@ -625,19 +625,15 @@ impl DiskWriteWindow {
         let text = ui::text(from);
         let text = text.trim();
         if from == self.custom_align {
-            return text
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0)
-                .map(DiskWriteAction::SetCustomAlignment);
+            let sectors = text.parse().unwrap_or(0);
+            return Some(DiskWriteAction::SetCustomAlignment(sectors));
         }
         if from == self.type_hex {
-            return u8::from_str_radix(text, 16)
-                .ok()
-                .map(DiskWriteAction::SetTypeByte);
+            let byte = u8::from_str_radix(text, 16).unwrap_or(0);
+            return Some(DiskWriteAction::SetTypeByte(byte));
         }
         if from == self.size_mib {
-            let custom_mib = text.parse::<u32>().ok()?;
+            let custom_mib = text.parse().unwrap_or(0);
             let custom = self.ctrl.borrow().form().size_mode == SizeMode::Custom;
             return custom.then_some(DiskWriteAction::SetSize {
                 mode: SizeMode::Custom,

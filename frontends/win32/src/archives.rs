@@ -237,6 +237,12 @@ impl ArchivesScreen {
         self.after(effects);
     }
 
+    /// An extraction or a mount is writing files.
+    pub fn is_running(&self) -> bool {
+        let c = self.ctrl.borrow();
+        c.is_extracting() || c.is_mounting()
+    }
+
     pub fn tick(&self) {
         let effects = self.ctrl.borrow_mut().tick();
         self.after(effects);
@@ -397,7 +403,7 @@ impl ArchivesScreen {
         set_line(self.busy_note, notice.as_deref(), Some(Tone::Warning));
         let extracting = ctrl.is_extracting();
         let path = ctrl.path().map(|p| p.display().to_string());
-        ui::set_text(
+        ui::set_caption(
             self.source,
             path.as_deref().unwrap_or("No archive selected"),
         );

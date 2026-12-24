@@ -238,6 +238,10 @@ pub enum Command {
     /// holes the in-place resizer can't (it keeps cluster byte-offsets).
     Repack(verbs::repack::RepackArgs),
 
+    /// Convert an NTFS volume to the version another Windows uses: NT 4.0, 2000, XP / Server
+    /// 2003, or Windows 7 and later. Writes a copy unless `--in-place`.
+    ConvertNtfs(verbs::convert_ntfs::ConvertNtfsArgs),
+
     /// Expand a classic-HFS volume to a new size + allocation block size
     /// by cloning into a fresh APM disk image (default) or a bare HFS
     /// image (`--to-hfv`). Accepts APM-wrapped sources or raw single-
@@ -371,7 +375,7 @@ pub enum Command {
     /// download and replace this binary in place.
     Update(verbs::update::UpdateArgs),
 
-    /// Launch the full-screen terminal UI (preview): a menu-driven ratatui
+    /// Launch the full-screen terminal UI: a menu-driven ratatui
     /// app that runs anywhere rusty-backup does, including serial consoles and
     /// vintage terminals. Needs an interactive terminal.
     #[cfg(feature = "tui")]
@@ -541,6 +545,7 @@ pub fn dispatch(command: Command) -> Result<()> {
         Command::GetBinHex(args) => verbs::binhex::run_get(args),
         Command::Resize(args) => verbs::resize::run(args),
         Command::Repack(args) => verbs::repack::run(args),
+        Command::ConvertNtfs(args) => verbs::convert_ntfs::run(args),
         Command::Expand(args) => verbs::expand::run(args),
         Command::Grow(args) => verbs::grow::run(args),
         Command::ResizeImage(args) => verbs::resize_image::run(args),

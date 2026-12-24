@@ -68,6 +68,12 @@ fn start_is_refused_until_the_form_is_complete() {
     );
     ctl.apply(BackupAction::SelectAll);
     assert!(ctl.can_start());
+    // A split size typed out of range is refused, not replaced by the last good one (W32-040).
+    ctl.apply(BackupAction::SetSplit(true));
+    ctl.apply(BackupAction::SetSplitMib(50));
+    assert!(ctl.validate().unwrap_err().contains("Split size"));
+    ctl.apply(BackupAction::SetSplitMib(SPLIT_MIB_MIN));
+    assert!(ctl.can_start());
 }
 
 #[test]
@@ -78,7 +84,8 @@ fn a_missing_image_is_not_found() {
         PathBuf::from("/nonexistent/rb-backup-test/missing.img"),
     );
     assert!(ctl.load_error().is_some());
-    // Asked at Start, not by `validate`, which every refresh calls.
+    assert_eq!(ctl.validate(), Err("Source not found.".to_string()));
+    // Start asks again rather than trust the remembered answer (W32-041).
     ctl.apply(BackupAction::Start(None));
     assert_eq!(
         ctl.last_result(),
@@ -249,4 +256,27 @@ fn remote_drive_opens_only_when_built() {
     if !BackupController::remote_available() {
         assert!(ctl.take_log().iter().any(|(_, m)| m == REMOTE_NOT_BUILT));
     }
+}
+
+#[test]
+fn a_name_taken_while_the_vhd_window_is_up_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctl = controller();
+    open(&mut ctl, blank_fat(dir.path()));
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("old.vhd"), b"an earlier backup").unwrap();
+    ctl.apply(BackupAction::SetDestination(Some(out.clone())));
+    ctl.apply(BackupAction::SetName("new".into()));
+    ctl.apply(BackupAction::SetFormat(CompressionType::Vhd));
+    ctl.apply(BackupAction::Start(None));
+    assert!(ctl.vhd_open());
+    ctl.apply(BackupAction::SetName("old".into()));
+    ctl.apply(BackupAction::VhdStart);
+    assert!(!ctl.is_running());
+    assert!(matches!(ctl.last_result(), Some(Err(e)) if e.contains("already exists")));
+    assert_eq!(
+        std::fs::read(out.join("old.vhd")).unwrap(),
+        b"an earlier backup"
+    );
 }

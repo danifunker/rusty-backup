@@ -12,8 +12,8 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
     FrameRect, InvalidateRect, LineTo, MoveToEx, SelectObject, SetBkMode, SetTextColor, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, PAINTSTRUCT, PS_SOLID,
-    TRANSPARENT,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, PAINTSTRUCT,
+    PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -230,7 +230,7 @@ fn paint(hwnd: HWND, s: &State) {
                     hdc,
                     &mut t,
                     &mut tr,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                 );
             }
             if seg.partition.is_some() && seg.partition == s.selected {
@@ -281,13 +281,17 @@ fn paint(hwnd: HWND, s: &State) {
                 hdc,
                 &mut t,
                 &mut measure,
-                DT_LEFT | DT_SINGLELINE | DT_VCENTER | windows::Win32::Graphics::Gdi::DT_CALCRECT,
+                DT_LEFT
+                    | DT_SINGLELINE
+                    | DT_VCENTER
+                    | windows::Win32::Graphics::Gdi::DT_CALCRECT
+                    | DT_NOPREFIX,
             );
             DrawTextW(
                 hdc,
                 &mut t,
                 &mut tr,
-                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             lx = measure.right + layout::scale(16, dpi);
             if lx >= rc.right {

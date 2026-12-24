@@ -72,6 +72,10 @@ filesystem-*aware* value-adds (browse, edit, shrink, fsck) on top of that.
 | XFS (v4 / v5) | Auto | Yes (v4 edit) | Yes (v4) | No | Grow only (disk-layout + `xfs_growfs`) | check+repair | SGI IRIX 6.x, Linux |
 | JFS (JFS2) | Auto | Yes | **No** (read-only) | No | compaction | check+repair | IBM OS/2 Warp Server, AIX 5+, Linux JFS2 |
 | ReiserFS (v3.5 / v3.6) | Auto | Yes | **No** (read-only) | No | compaction | No | Linux, late-1990s → mid-2000s |
+| UnixWare BFS | Auto | Yes | No (read-only) | No | No | No | UnixWare, SCO OpenServer 5 `/stand` |
+| OCFS2 | Auto | Yes | No (read-only) | No | No | No | Oracle cluster storage |
+| ZFS | Auto | Yes | No (read-only) | No | No | No | One disk or one side of a mirror; no snapshots |
+| OMFS | Auto | Yes | No (read-only) | No | No | No | Rio Karma, ReplayTV |
 | Minix (V1 / V2 / V3) | Auto | Yes | Yes | Yes | — | check+repair | Minix, early Linux (pre-ext); full quartet, fsck.minix-validated |
 | UFS / FFS (UFS1 / UFS2) | Auto | Yes | Yes | No | compaction | check+repair | 4.2/4.4BSD, FreeBSD, SunOS / Solaris, NeXTSTEP |
 
@@ -100,6 +104,20 @@ filesystem-*aware* value-adds (browse, edit, shrink, fsck) on top of that.
 |---|---|---|---|---|---|---|---|
 | CBM DOS (1541 / 1571 / 1581 / 8050 / 8250) | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Commodore C64 / 128 / VIC-20 / C16 / PET. fsck = VALIDATE (BAM reconciliation), rewrite byte-verified vs `c1541 validate` |
 | Atari DOS 2 (2.0S / 2.5) | Auto | Yes | Yes | Yes (`--fs atari`, SD) | — (fixed geometry) | check+repair | Atari 8-bit (400/800/XL/XE) |
+| SpartaDOS, MyDOS, double-density DOS 2 | Auto | Yes | No (read-only) | No | No | No | Atari 8-bit |
+| TRSDOS 2 / 6, LDOS, LS-DOS, NEWDOS/80 | Auto | Yes | No (read-only) | No | No | No | TRS-80 Model I / III / 4 |
+| Oric Sedoric | Auto | Yes | No (read-only) | No | No | No | Oric Atmos / Telestrat |
+| SAMDOS / MasterDOS, +D | Auto | Yes | No (read-only) | No | No | No | SAM Coupe, ZX Spectrum |
+| N88-BASIC | Auto | Yes | No (read-only) | No | No | No | NEC PC-8801 / PC-9801 |
+| Adam EOS | Auto | Yes | No (read-only) | No | No | No | Coleco Adam |
+| ZX Microdrive (`.mdr`) | Auto | Yes | No (read-only) | No | No | No | ZX Spectrum Interface 1 |
+| Opus Discovery | Auto | Yes | No (read-only) | No | No | No | ZX Spectrum |
+| TR-DOS SCL archive | Auto | Yes | No (read-only) | No | No | No | ZX Spectrum |
+| Thomson DOS | Auto | Yes | No (read-only) | No | No | No | Thomson TO / MO |
+| MicroDOS / MKDOS / NORD | Auto | Yes | No (read-only) | No | No | No | Elektronika BK |
+| Sharp MZ Disk BASIC | Auto | Yes | No (read-only) | No | No | No | MZ-80B / 700 / 800 / 2000 |
+| VZ-DOS | Auto | Yes | No (read-only) | No | No | No | VTech Laser 200 / 310, VZ-200 / 300 |
+| ISIS-II | Auto | Yes | No (read-only) | No | No | No | Intel MDS / Intellec |
 | RS-DOS / Disk BASIC | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Tandy CoCo 1 / 2 / 3. fsck = granule-table reconciliation vs the directory file chains (VALIDATE model): reclaims leaked granules, surfaces cross-links / broken chains |
 | OS-9 / NitrOS-9 RBF | Auto | Yes | Yes | Yes (`--fs os9`) | — (fixed geometry) | check+repair | Tandy CoCo, Dragon, 6809 systems |
 | DragonDOS | Auto | Yes | Yes | Yes | — (fixed geometry) | Yes | Dragon 32 / 64. fsck = bitmap reconciliation vs the directory extent chains (VALIDATE model), rewrites both dir-track copies |
@@ -150,7 +168,7 @@ JFS and Minix repair by adopting orphaned inodes into `/lost+found`),
 ## 2. CP/M disk-parameter blocks (DPBs)
 
 CP/M has no on-disk signature, so the format is declared explicitly
-(`--fs cpm:<preset>`). Nine presets ship (`src/fs/cpm_diskdefs.rs`):
+(`--fs cpm:<preset>`). 44 presets ship (`crates/fs-cpm/src/cpm_diskdefs.rs`):
 
 | Preset | Machine / format |
 |---|---|
@@ -160,12 +178,47 @@ CP/M has no on-disk signature, so the format is declared explicitly
 | `einstein` | Tatung Einstein 80T DS 10×512 |
 | `svi328_cpm` | Spectravideo SV-328 CP/M (80 KB SS, 40-track) |
 | `altair_8in` | MITS Altair 8800 8" SSSD (26×128, 77 track) |
+| `ibm_3740` | IBM 3740 8" SSSD, skew 6 |
 | `altair_cf` | Altair-Z80 CF / IDE image (8 MB chunks) |
 | `multicomp` | Grant Searle MultiComp SD (80×10×512 SS) |
 | `zxplus3` | ZX Spectrum +3 / +3DOS (Amstrad-data compatible) |
+| `kaypro_ii` | Kaypro II (and 2): 5.25" single-sided |
+| `kaypro_4` | Kaypro 4 / IV: 5.25" double-sided |
+| `osborne_1` | Osborne 1, double density |
+| `osborne_1_sd` | Osborne 1, single density |
+| `osborne_4` | Osborne 4 / Vixen |
+| `epson_qx10` | Epson QX-10, 400 KB |
+| `dec_rx50` | DEC Rainbow and Professional, RX50 |
+| `cpm86_160k` | IBM PC CP/M-86, 160 KB |
+| `cpm86_320k` | IBM PC CP/M-86, 320 KB |
+| `cpm86_720k` | CP/M-86, 720 KB |
+| `cpm86_1440k` | CP/M-86, 1.44 MB |
+| `pcw_720k` | Amstrad PCW 8512 / 9512 drive B, CF2DD |
+| `microbee_40` | Microbee and Dreamdisk, 40-track |
+| `dreamdisk_80` | Microbee Dreamdisk, 80-track |
+| `northstar_ssdd` | North Star Horizon, single-sided double density |
+| `northstar_dsdd` | North Star Horizon, double-sided double density |
+| `z100_ssdd` | Zenith Z-100, 160 KB |
+| `z100_dsdd` | Zenith Z-100, 320 KB |
+| `robotron_1715` | Robotron 1715 |
+| `bondwell_12` | Bondwell 12 |
+| `bondwell_14` | Bondwell 14 |
+| `ampro_400k` | Ampro Little Board, 48 tpi double-sided |
+| `ampro_800k` | Ampro Little Board, 96 tpi double-sided |
+| `morrow_md3` | Morrow Micro Decision MD3 |
+| `visual_1050` | Visual 1050 |
+| `memotech_03` | Memotech MTX, type 03 |
+| `memotech_07` | Memotech MTX, type 07 |
+| `rml_380z` | Research Machines 380Z, single density |
+| `svi_707` | Spectravideo SVI-707 drive |
+| `nc200` | Amstrad NC200 running cpmish |
+| `p112` | P112 single-board computer |
+| `timex_fdd3000` | Timex FDD 3000 |
+| `intel_mds_dd` | Intel MDS, 8-inch double density |
+| `vector_06c` | Vector-06C MicroDOS (parameters from its emulator community, no disk checked) |
 
 The DPB registry is the extension point for **any** other CP/M machine
-(Kaypro, Osborne, Epson, TRS-80 CP/M, …) — a new format is a table entry, not
+(TRS-80 CP/M, Televideo, Xerox 820, …) — a new format is a table entry, not
 a new driver.
 
 ---
@@ -208,6 +261,7 @@ Gap: UDF 2.50+ metadata-partition discs (Blu-ray) are **detected only**.
 | VHD fixed / dynamic | Yes | Yes | + VHD export |
 | QCOW2 v2/v3 | Yes | Yes | + in-place edit; `qemu-img`-clean |
 | VMDK flat / sparse | Yes | Yes | Allocate-on-write edit |
+| VDI / VHDX / Parallels / QED | Yes | No | `dsk_vm::mapped`; no snapshots or parents |
 | MAME CHD (disk + CD-cooked) | Yes | Yes | In-process libchdman-rs; expand |
 | 2MG | Yes | Yes | Apple II |
 | DiskCopy 4.2 (+ Twiggy) | Yes | Yes | Twiggy read-only |
@@ -225,10 +279,19 @@ Gap: UDF 2.50+ metadata-partition discs (Blu-ray) are **detected only**.
 |---|:---:|:---:|---|
 | MSA | Yes | Yes | Atari ST |
 | D88 | Yes | Yes | X68000, PC-88/98, MSX, FM-7 |
+| JV1 / JV3 / DMK | Yes | No | TRS-80 |
+| Oric `MFM_DISK` | Yes | No | Oric |
+| SAM Coupe SAD | Yes | No | SAM Coupe |
 | XDF / HDM / DIM | Yes | Yes | X68000 / PC-98 / DiskExplorer |
 | ATR | Yes | Yes | Atari 8-bit |
 | G64 / G71 | Yes | Yes (from d64) | Commodore GCR |
 | EDSK / DSK (CPCEMU) | Yes | **No** | Amstrad CPC/PCW, Einstein, Oric |
+| ImageDisk (`.imd`) | Yes | No | Dunfield's per-track sector dumps, all record types; placed by physical side and the sector map (never the head map, which ICON fills with F0h / F2h); unavailable and data-error sectors join the flux fault report |
+| TeleDisk (`.td0`) / CopyQM (`.cqm`) | Yes | No | `dsk_floppy::{td0, cqm}`; TeleDisk 1.x compression refused |
+| PC-98 `.hdi` / `.nhd` / `.hdd` / `.fdi` | Yes | In place | `dsk_vm::pc98`, a window past the header |
+| EnCase `.E01` | Yes | No | `dsk_vm::ewf`; split images too |
+| AFF `.aff` | Yes | No | `dsk_vm::aff`; version 3 |
+| Apple II `.nib` / `.nb2` | Yes | No | `dsk_apple::nib`, through the WOZ sector decoder |
 
 **Flux / low-level captures** (`src/rbformats/flux/`, all read-only; decoded to
 a flat sector image):
@@ -237,6 +300,7 @@ a flat sector image):
 |---|:---:|:---:|---|
 | KryoFlux stream set (`NN.S.raw`) | Yes | No | Open any one stream, the whole set opens |
 | SCP (`.scp`) | Yes | No | SuperCard Pro / Greaseweazle native capture |
+| A2R v2 / v3 (`.a2r`) | Yes | No | Applesauce raw captures (`STRM` / `RWCP`), every timing capture and revolution; IBM-format disks only (no GCR from flux) |
 | HFE v1 / v3 (`.hfe`) | Yes | No | HxC; v3 rate / skip-bits / weak-bit opcodes |
 | MFM reader capture (`.emu`) | Yes | No | Gesswein MFM reader, ST-506 hard disks; Intel iSBC 214 (ICON / LEXICON) only, other sector formats refused by name |
 
@@ -244,12 +308,17 @@ Floppy flux decodes as IBM MFM, IBM FM (incl. Acorn DFS records from 0) or
 AmigaDOS MFM, picked by probing tracks; a phase-tracking PLL follows the bit
 cell, and when no copy of a sector passes CRC a byte vote of 3+ copies is kept
 only if its CRC holds. Unreadable sectors are zero-filled, named in a CLI
-warning and listed in the GUI Inspect tab. SCP / HFE checked byte-identical
+warning and listed in the GUI Inspect tab. Sectors are placed by the ID's
+cylinder and record and the side the capture read them from, so ICON (QNX 2)
+disks, whose IDs say head F0h / F2h, decode as two sides; Inspect notes the
+odd head bytes. SCP / HFE checked byte-identical
 against Greaseweazle `gw convert` output of ICON, Amiga ADF and Acorn DFS disks;
-the `.emu` ST-251 capture decodes byte-identical to its sector dump.
+the `.emu` ST-251 capture decodes byte-identical to its sector dump. Applesauce
+A2R v3 captures of two ICON diskettes (640K and 800K) read every sector, and one
+disk's A2R and IMD decode to identical images.
 
 Gaps here: **EDSK write**; **GCR (Apple / Commodore) from flux**; and the
-track-container family still unread (TD0, IMD, 86F, IPF, NIB) — the
+track-container family still unread (TD0, 86F, IPF, NIB) — the
 [fluxfox](https://github.com/dbalsom/fluxfox) crate is the candidate
 infrastructure (see MiSTer status doc §"Prior art").
 
@@ -288,13 +357,9 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 | **HPFS** | OS/2 | The defining OS/2 filesystem; PC-preservation gap | TotalImage (C#, portable) |
 | **Minix FS** | Minix, early Linux | Small, well-documented; the FS Linux booted on in 1991 | Linux kernel `fs/minix` |
 | ~~**TR-DOS**~~ (done) | ZX Spectrum (Beta Disk) | MiSTer **ZX-Spectrum** core; native Spectrum disk FS | full quartet shipped — see §1 |
-| **TRSDOS / LDOS / NEWDOS** | TRS-80 | MiSTer **TRS-80** core | — |
 | ~~**TI-99 FS (VIB / FDIR)**~~ (done) | TI-99/4A | MiSTer **TI-99_4A** core | full quartet shipped — see §1 |
-| **Sedoric / Oric DOS** | Oric | MiSTer **Oric** core | — |
-| **N88-BASIC** | NEC PC-8801 | MiSTer **PC88** core | — |
-| **SpartaDOS / MyDOS / DOS 3** | Atari 8-bit | Alternative Atari DOSes beyond the supported DOS 2 | — |
+| **Atari DOS 3** | Atari 8-bit | SpartaDOS and MyDOS shipped; DOS 3 is another format | — |
 | **APFS** (read) | Modern macOS | Rising relevance for later Mac SSD images | Apple spec public |
-| **ZFS** (read) | Solaris, FreeBSD, Linux | Workstation & NAS preservation | OpenZFS |
 
 ### Medium value (niche machine or workstation)
 
@@ -305,10 +370,9 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
   edit, which is rebuild-only by construction — read the scoping note below
   before planning it, the caveats are not the usual ones
 - **ADFS write completion + double-sided `.dsd`** (upgrade the existing Partial)
-- **SAM DOS / MasterDOS** (SAM Coupé), **Sharp MZ FD**, **Coleco EOS**,
-  **Atom DOS** — each a MiSTer core in the floppy long-tail
+-   **Atom DOS** — each a MiSTer core in the floppy long-tail
 - **AIX JFS1** — the pre-JFS2 format; currently detected then rejected
-- **Veritas VxFS**, **Tru64 AdvFS**, **Solaris QFS/ZFS** — commercial-Unix
+- **Veritas VxFS**, **Tru64 AdvFS**, **Solaris QFS** — commercial-Unix
   workstation filesystems (we cover SGI EFS/XFS; the rest are gaps)
 - **OpenVMS ODS-2 on a raw disk** — we read ODS-2 on *optical* only
 - **Apple SOS** (Apple III), **Apple DOS 3.2** (13-sector), **Apple Pascal**
@@ -317,9 +381,9 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 
 ### Low value (Soviet / hobby / research)
 
-- Finish the **ANDOS** and **QL Microdrive** scaffolds; **CSIDOS**,
-  **MicroDOS** (Vector-06C), **Specialist-MX**
-- **Reiser4**, **NILFS**, **F2FS**, **bcachefs**, **HAMMER/HAMMER2**
+- Finish the **QL Microdrive** scaffold; **CSIDOS**, **Specialist-MX**. **ANDOS** stays detect-only
+  (`docs/OPEN-WORK.md`)
+- **Reiser4**, **bcachefs**, **HAMMER/HAMMER2**
   (modern/experimental Linux & BSD — detected-not-read where they collide with
   supported magics)
 
@@ -327,14 +391,14 @@ images, with a MiSTer-FPGA lean** — the gaps sort into four bands.
 
 Not disk images of vintage machines — no plan to support:
 
-- **Modern flash translation FS** — JFFS2, YAFFS, UBIFS, F2FS
-- **cramfs** — superseded by SquashFS everywhere it mattered; no demand.
-  (**SquashFS itself is no longer in this list** — the Buildroot-appliance
-  exception it anticipated. Read-only support shipped: see `src/fs/squashfs.rs`
-  — v4.0, gzip/XZ/LZMA/LZ4/zstd, browse + read; LZO images are refused by name.
-  Write is not in-place under any implementation — see the scoping note below.)
+- **Modern flash translation FS** — YAFFS (JFFS2, UBIFS, F2FS and cramfs are read; see
+  `docs/format_gap_audit.md`)
+- **SquashFS itself is no longer in this list** — the Buildroot-appliance
+  exception it anticipated. Read-only support shipped: see
+  `crates/fs-squashfs/src/squashfs.rs` — v4.0, every compressor, browse + read.
+  Write is not in-place under any implementation — see the scoping note below.
 - **Network / distributed / clustered** — NFS, SMB/CIFS, AFS, Ceph, Lustre,
-  GlusterFS, GFS2, OCFS2, ZFS-as-pool
+  GlusterFS, ZFS pools over several disks
 - **Pseudo / virtual** — procfs, sysfs, tmpfs, overlayfs, FUSE shims
 - **Mainframe** — z/OS VTOC/VSAM, VM/CMS, and other non-sector-image stores
 - **Windows Server modern** — ReFS
@@ -348,10 +412,9 @@ every other driver in the tree, so the four README columns are answered
 separately here.
 
 **Browse / extract / backup — shipped.** v4.0, stable since 2009 and completely
-specified. Four of the five compressors were already in-tree deps: gzip
-(`flate2`), zstd, lz4 (`lz4_flex`), xz/lzma (`lzma-rs`). **LZO** is the gap —
-rare outside old OpenWrt firmware, refused by name; `lzokay` (MIT, Rust 1.81)
-or `lzo` (MIT, 1.85) would close it. Backup works via the raw whole-partition
+specified. gzip (`flate2`), zstd, lz4 (`lz4_flex`) and xz/lzma (`lzma-rs`) come
+from dependencies; LZO has a small decoder of our own
+(`crates/fs-squashfs/src/lzo.rs`). Backup works via the raw whole-partition
 path; smart compaction is a no-op win (the image is already compressed).
 
 **Edit — rebuild-only, never in place.** This is inherent to the format, not an

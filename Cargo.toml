@@ -187,7 +187,7 @@ windows-legacy = []
 # Do NOT enable on a modern toolchain: std's inherent is_multiple_of would then
 # collide with the polyfill trait. See crates/disk-core. Forwarded to every
 # extracted crate under crates/ (docs/crate_split_plan.md).
-rust173-polyfill = ["disk-core/rust173-polyfill", "fs-8bit/rust173-polyfill", "fs-cpm/rust173-polyfill", "fs-apple2/rust173-polyfill", "fs-qnx/rust173-polyfill", "fs-xerox/rust173-polyfill", "dsk-clonezilla/rust173-polyfill", "fs-amiga/rust173-polyfill", "fs-unix/rust173-polyfill", "fs-xfs/rust173-polyfill", "fs-squashfs/rust173-polyfill", "fs-pc/rust173-polyfill", "fs-hpfs/rust173-polyfill", "fs-apfs/rust173-polyfill", "fs-mac-unicode/rust173-polyfill", "fs-mac/rust173-polyfill", "part-tables/rust173-polyfill", "dsk-flux/rust173-polyfill", "dsk-apple/rust173-polyfill", "dsk-dmg/rust173-polyfill", "dsk-floppy/rust173-polyfill", "dsk-vm/rust173-polyfill", "dsk-ghost/rust173-polyfill", "fs-adfs/rust173-polyfill", "fs-tar/rust173-polyfill", "rb-fsexporter/rust173-polyfill", "arc-mac/rust173-polyfill", "dsk-imz/rust173-polyfill", "dsk-tape/rust173-polyfill", "qnx2fs/rust173-polyfill", "sgi-disk/rust173-polyfill", "rb-fsimporter/rust173-polyfill"]
+rust173-polyfill = ["disk-core/rust173-polyfill", "fs-8bit/rust173-polyfill", "fs-cpm/rust173-polyfill", "fs-apple2/rust173-polyfill", "fs-qnx/rust173-polyfill", "fs-xerox/rust173-polyfill", "dsk-clonezilla/rust173-polyfill", "fs-amiga/rust173-polyfill", "fs-unix/rust173-polyfill", "fs-xfs/rust173-polyfill", "fs-squashfs/rust173-polyfill", "fs-pc/rust173-polyfill", "fs-hpfs/rust173-polyfill", "fs-dec/rust173-polyfill", "fs-apollo/rust173-polyfill", "fs-apfs/rust173-polyfill", "fs-mac-unicode/rust173-polyfill", "fs-mac/rust173-polyfill", "part-tables/rust173-polyfill", "dsk-flux/rust173-polyfill", "dsk-apple/rust173-polyfill", "dsk-dmg/rust173-polyfill", "dsk-floppy/rust173-polyfill", "dsk-vm/rust173-polyfill", "dsk-ghost/rust173-polyfill", "fs-adfs/rust173-polyfill", "fs-tar/rust173-polyfill", "rb-fsexporter/rust173-polyfill", "arc-mac/rust173-polyfill", "dsk-imz/rust173-polyfill", "dsk-tape/rust173-polyfill", "qnx2fs/rust173-polyfill", "sgi-disk/rust173-polyfill", "rb-fsimporter/rust173-polyfill"]
 # In-app self-update for `rb-cli update` (CLI + TUI). Pulls the reqwest client
 # (rustls, no OpenSSL). In `default` (it replaced `gui` there, which used to bring
 # reqwest in); left OUT of the slim / appliance / MiSTer builds so they link no
@@ -202,7 +202,7 @@ fs-cpm = { path = "crates/fs-cpm" }
 fs-apple2 = { path = "crates/fs-apple2" }
 fs-qnx = { path = "crates/fs-qnx" }
 fs-xerox = { path = "crates/fs-xerox" }
-dsk-tape = { path = "crates/dsk-tape", default-features = false, features = ["sun2tape"] }
+dsk-tape = { path = "crates/dsk-tape", default-features = false, features = ["dump", "simh", "sun2tape"] }
 dsk-imz = { path = "crates/dsk-imz", default-features = false }
 arc-mac = { path = "crates/arc-mac" }
 fs-tar = { path = "crates/fs-tar", default-features = false, features = ["appledouble", "zip"] }
@@ -220,6 +220,8 @@ fs-mac = { path = "crates/fs-mac" }
 fs-mac-unicode = { path = "crates/fs-mac-unicode" }
 fs-apfs = { path = "crates/fs-apfs", default-features = false }
 fs-hpfs = { path = "crates/fs-hpfs" }
+fs-dec = { path = "crates/fs-dec" }
+fs-apollo = { path = "crates/fs-apollo" }
 fs-pc = { path = "crates/fs-pc" }
 fs-squashfs = { path = "crates/fs-squashfs", default-features = false }
 fs-xfs = { path = "crates/fs-xfs" }
@@ -231,9 +233,9 @@ dsk-clonezilla = { path = "crates/dsk-clonezilla", default-features = false }
 # already a non-optional dependency below, so this adds no new C/native code.
 ratatui = { version = "0.30", optional = true }
 # Optional, gated behind feature flags. See [features] above.
-eframe = { version = "0.37", features = ["glow"], optional = true }
-egui = { version = "0.37", optional = true }
-rfd = { version = "0.17", default-features = false, features = ["gtk3"], optional = true }
+eframe = { version = "0.38", features = ["glow"], optional = true }
+egui = { version = "0.38", optional = true }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"], optional = true }
 libchdman-rs = { version = "0.289.7", features = ["prebuilt"], optional = true }
 # rustls-tls keeps reqwest off openssl-sys so the gui-feature build doesn't drag
 # in OpenSSL native libs; the cross/armv7 path doesn't need reqwest at all
@@ -331,7 +333,7 @@ des = { version = "0.9.0", optional = true }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31", features = ["fs", "mount", "user"] }
+nix = { version = "0.32", features = ["fs", "mount", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-io-kit = { version = "0.3", default-features = false, features = ["libc", "pwr_mgt"] }
@@ -346,7 +348,7 @@ objc2-foundation = { version = "0.3", features = ["NSBundle", "NSString"] }
 self-replace = "1"
 # Per-user file-association registration (HKCU\Software\Classes).
 winreg = "0.56"
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Ioctl",
     "Win32_System_IO",
@@ -366,7 +368,7 @@ cargo-husky = { version = "1.5.0", features = ["user-hooks"] }
 # Verify the bundled CJK font actually covers Japanese (same parser egui uses).
 ab_glyph = "0.2"
 # UI scenario files (tests/ui_scenarios.rs); 0.5 builds on Rust 1.73.
-toml = "0.5"
+toml = "1"
 
 # Debian package metadata
 [package.metadata.deb]

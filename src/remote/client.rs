@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::remote::protocol::{
     read_chunks, read_control, write_control, ChunkWriter, Request, Response, WireEntry, WireMeta,
     WireOpticalDrive, WireResizeJob, WireResizeOp, WireRetryConfig, WireSectorMode, WireToc,
-    CAP_FAMILY_F, PROTOCOL_VERSION, RB_HELLO_MAGIC,
+    CAP_DELETE, CAP_FAMILY_F, PROTOCOL_VERSION, RB_HELLO_MAGIC,
 };
 
 /// Result of opening a remote image: a handle + the filesystem's display
@@ -435,6 +435,35 @@ impl RemoteSession {
             },
         )?;
         self.expect_ok("StageMkdir")
+    }
+
+    /// Stage the delete of `name` in `parent`; refused here when the daemon predates deletes.
+    pub fn stage_delete(
+        &mut self,
+        session: u64,
+        parent: &str,
+        name: &str,
+        recursive: bool,
+    ) -> Result<()> {
+        self.require_delete()?;
+        write_control(
+            &mut self.writer,
+            &Request::StageDelete {
+                session,
+                parent: parent.to_string(),
+                name: name.to_string(),
+                recursive,
+            },
+        )?;
+        self.expect_ok("StageDelete")
+    }
+
+    /// An error saying what to update, when the daemon cannot delete.
+    pub fn require_delete(&self) -> Result<()> {
+        if !self.offers(CAP_DELETE) {
+            bail!("rb-cli on the remote computer is too old to delete files; update it there");
+        }
+        Ok(())
     }
 
     /// Stage an **on-device** copy: the daemon reads `src_path` from

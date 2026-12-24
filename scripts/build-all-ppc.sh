@@ -25,6 +25,9 @@ export MINICARGO_NO_DEBUG_ASSERTIONS=1
 
 if [ "$#" -gt 0 ]; then FAMILIES=("$@"); else FAMILIES=(750 7400 970); fi
 mkdir -p "$LOGDIR"
+# GNU stat on Linux, BSD stat on a Mac (where the transpile host usually is).
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+fsize() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
 cd "$RB_DIR"
 
 run_stage() {  # $1 = cpu, $2 = label, $3.. = stage + args
@@ -39,8 +42,24 @@ run_stage() {  # $1 = cpu, $2 = label, $3.. = stage + args
   fi
 }
 
+# The ppc stage also links the Cocoa app, rb-cli-ppc's second bin, against this family's
+# librbcocoahost.a on the Mac (scripts/build-ppc-cocoa.sh). Build that archive here rather
+# than trust one left in the Mac's home folder, and put its folder on the link line.
+REMOTE_HOME="$(ssh "$PPC_HOST" 'echo $HOME')"
+BASE_LDFLAGS="${PPC_LDFLAGS:--L/opt/local/lib -latomic -lMacportsLegacySupport -lgcc_s.1}"
+cocoa_host() {  # $1 = cpu, $2 = label
+  echo "--- $2/cocoa-host $(date -u +%H:%M:%SZ) ---"
+  if PPC_CPU="$1" ./scripts/build-ppc-cocoa.sh host > "$LOGDIR/$2-cocoa-host.log" 2>&1; then
+    echo "    $2/cocoa-host OK"
+  else
+    echo "    $2/cocoa-host FAILED -- see $LOGDIR/$2-cocoa-host.log"
+    return 1
+  fi
+}
+
 echo "=== started $(date -u +%H:%M:%SZ), families: ${FAMILIES[*]} ==="
-first_label=""
+# PPC_SEED_FROM=<label> seeds the first family too, from a family completed by an earlier run.
+first_label="${PPC_SEED_FROM:-}"
 for cpu in "${FAMILIES[@]}"; do
   label="$(PPC_CPU="$cpu" ./scripts/build-ppc.sh label)"
   echo ""
@@ -51,22 +70,24 @@ for cpu in "${FAMILIES[@]}"; do
     run_stage "$cpu" "$label" seed "$first_label" || ok=0
     engine_c="$(ls "$MRUSTC_DIR/output-rb-ppc-$label"/librusty_backup-*.rlib.c 2>/dev/null | head -1)"
   fi
-  mtime_before="$([ -n "$engine_c" ] && stat -c %Y "$engine_c" || echo "")"
+  mtime_before="$([ -n "$engine_c" ] && mtime "$engine_c" || echo "")"
   if [ "$ok" = 1 ]; then
+    export PPC_LDFLAGS="$BASE_LDFLAGS -L$REMOTE_HOME/rb-cocoa-$label"
     for stage in ppclibs ppc dist; do
+      if [ "$stage" = ppc ]; then cocoa_host "$cpu" "$label" || { ok=0; break; }; fi
       run_stage "$cpu" "$label" "$stage" || { ok=0; break; }
     done
   fi
   # A seeded family must never re-transpile the engine; if the .c moved, the
   # seed failed to convince minicargo and an hour was silently spent.
   if [ -n "$engine_c" ] && [ -n "$mtime_before" ] && [ -e "$engine_c" ]; then
-    if [ "$(stat -c %Y "$engine_c")" != "$mtime_before" ]; then
+    if [ "$(mtime "$engine_c")" != "$mtime_before" ]; then
       echo "    WARNING: $label re-transpiled the engine despite seeding -- the"
       echo "    build is still correct, but check the seed exclusions/mtimes."
     fi
   fi
   if [ "$ok" = 1 ] && [ -f "$RB_DIR/dist/rb-cli-ppc-$label.tar.gz" ]; then
-    echo "########## $label DONE -> dist/rb-cli-ppc-$label.tar.gz ($(stat -c%s "$RB_DIR/dist/rb-cli-ppc-$label.tar.gz") bytes) ##########"
+    echo "########## $label DONE -> dist/rb-cli-ppc-$label.tar.gz ($(fsize "$RB_DIR/dist/rb-cli-ppc-$label.tar.gz") bytes) ##########"
     [ -z "$first_label" ] && first_label="$label"
   else
     echo "########## $label INCOMPLETE ##########"

@@ -39,6 +39,8 @@ pub mod hints {
     pub const DEFRAGMENT: &str = "Repack this Human68k volume so its files are stored \
                                   contiguously, reclaiming holes left by deleted files. \
                                   Rewrites the partition in place - back up first.";
+    pub const NTFS_VERSION: &str = "Convert this NTFS volume to the version another Windows \
+                                    uses: NT 4.0, 2000, XP / Server 2003, or 7 and later.";
 }
 
 /// One segment of a disk-layout bar; the view picks the colours.
@@ -116,7 +118,10 @@ pub fn segment_widths(segments: &[LayoutSegment], total_width: f32, min_px: f32)
     if n == 0 {
         return Vec::new();
     }
-    let total_bytes: u64 = segments.iter().map(|s| s.size_bytes).sum();
+    // A hostile table can name sizes past what a u64 sum holds.
+    let total_bytes = segments
+        .iter()
+        .fold(0u64, |n, s| n.saturating_add(s.size_bytes));
     if total_bytes == 0 || min_px * n as f32 > total_width {
         return vec![total_width / n as f32; n];
     }
@@ -258,7 +263,9 @@ impl InspectController {
         let locked = self.rows_locked();
         let rows = self.listed().enumerate().map(|(pos, part)| {
             let container = part.is_extended_container;
-            let number = if crate::partition::is_volume_view(part) {
+            let number = if part.type_name.starts_with(crate::partition::MD_ROW) {
+                format!("  {} (RAID)", pos + 1)
+            } else if crate::partition::is_volume_view(part) {
                 format!("  {} (LV)", pos + 1)
             } else if part.is_logical {
                 format!("  {} (logical)", pos + 1)

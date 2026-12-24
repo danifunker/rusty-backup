@@ -62,14 +62,14 @@ pub fn show(
         ui.horizontal_wrapped(|ui| {
             ui.label("Codecs:");
             let choices = codec_choices(profile);
-            for slot in 0..4 {
-                let current = opts.codecs[slot];
+            for (slot, codec) in opts.codecs[..4].iter_mut().enumerate() {
+                let current = *codec;
                 let combo_id = format!("{id_prefix}_codec_{slot}");
                 egui::ComboBox::from_id_salt(combo_id)
                     .selected_text(codec_label(current))
                     .show_ui(ui, |ui| {
                         for &c in &choices {
-                            ui.selectable_value(&mut opts.codecs[slot], c, codec_long_name(c));
+                            ui.selectable_value(&mut *codec, c, codec_long_name(c));
                         }
                     });
             }

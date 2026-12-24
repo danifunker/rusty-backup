@@ -1,0 +1,45 @@
+# Tier 2 - SIMH .tap tape images: a Unix tape of tar archives, and labelled tapes in ASCII and EBCDIC.
+
+[meta]
+tier = 2
+group = "fs.simh-tape"
+description = "Open, list and extract SIMH tape images."
+
+[[case]]
+id = "read.tap.unix"
+description = "A SIMH tape is recognised and a file on it extracts exactly"
+fixture = "fs.tap.unix"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["SIMH tape"]
+[[case.step]]
+args = ["get", "{fixture}", "/file-2.tar/usr/big.txt", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "0d163c1211207be3742615e2f2f623e10eac5dc0f2e23316e600604b2151010d" }]
+
+[[case]]
+id = "read.tap.ansi"
+description = "A SIMH tape is recognised and a file on it extracts exactly"
+fixture = "fs.tap.ansi"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["SIMH tape"]
+[[case.step]]
+args = ["get", "{fixture}", "/SOURCE.DAT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "4dd9b07522b8d5d82bd8abbce2fc3eb16ffea9fe829099c2702058f39c300908" }]
+
+[[case]]
+id = "read.tap.ibm"
+description = "A SIMH tape is recognised and a file on it extracts exactly"
+fixture = "fs.tap.ibm"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["SIMH tape"]
+[[case.step]]
+args = ["get", "{fixture}", "/SOURCE.DAT", "{scratch}/out.bin"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/out.bin", sha256 = "4dd9b07522b8d5d82bd8abbce2fc3eb16ffea9fe829099c2702058f39c300908" }]

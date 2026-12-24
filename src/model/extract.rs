@@ -299,6 +299,14 @@ impl<'a> ErrorAsker<'a> {
             .push(format!("{path} ({err:#})"));
     }
 
+    /// A special entry left out: one that could not be read joins the skipped list.
+    pub(crate) fn special(&self, entry: &FileEntry) {
+        match crate::fs::export_selection::unreadable_reason(entry) {
+            Some(why) => self.skipped(&entry.path, &anyhow::anyhow!("{why}")),
+            None => log::info!("Skipped special file {}", entry.path),
+        }
+    }
+
     /// Whether the user chose Stop.
     pub(crate) fn stopped(&self) -> bool {
         crate::model::worker::lock_status(self.status)
@@ -335,6 +343,10 @@ impl Host for StatusHost<'_> {
     // Skipped by the user's answer, or (with no one to ask) an unreadable entry skipped.
     fn failed(&mut self, entry: &FileEntry, err: &anyhow::Error) {
         self.asker.skipped(entry.path.as_str(), err);
+    }
+
+    fn special(&mut self, entry: &FileEntry) {
+        self.asker.special(entry);
     }
 
     fn host_name(&self, entry: &FileEntry, base: String) -> String {

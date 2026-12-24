@@ -322,6 +322,8 @@ pub struct DiskBuilder {
     pub align_custom: bool,
     /// Only consulted for SGI, whose partitions are cylinder-aligned.
     pub geometry: Geometry,
+    /// Heads and sectors as typed, while out of range: `plan` refuses them and keeps `geometry`.
+    pub typed_geometry: Option<Geometry>,
     pub rows: Vec<BuilderRow>,
     pub errors: Vec<String>,
     pub status: Option<String>,
@@ -337,6 +339,7 @@ impl Default for DiskBuilder {
             align_text: String::new(),
             align_custom: false,
             geometry: Geometry::default(),
+            typed_geometry: None,
             rows: Vec::new(),
             errors: Vec::new(),
             status: None,
@@ -344,7 +347,29 @@ impl Default for DiskBuilder {
     }
 }
 
+/// The most heads a built table can record.
+pub const GEOMETRY_MAX_HEADS: u16 = 255;
+/// The most sectors per track a built table can record.
+pub const GEOMETRY_MAX_SECTORS: u16 = 1024;
+
 impl DiskBuilder {
+    /// Take typed heads and sectors: in range they become the geometry, otherwise `plan` refuses.
+    pub fn set_geometry(&mut self, g: Geometry) {
+        let ok = (1..=GEOMETRY_MAX_HEADS).contains(&g.heads)
+            && (1..=GEOMETRY_MAX_SECTORS).contains(&g.sectors_per_track);
+        if ok {
+            self.geometry = g;
+            self.typed_geometry = None;
+        } else {
+            self.typed_geometry = Some(g);
+        }
+    }
+
+    /// The geometry as the form shows it: what was typed, valid or not.
+    pub fn shown_geometry(&self) -> Geometry {
+        self.typed_geometry.unwrap_or(self.geometry)
+    }
+
     /// A builder seeded with one partition spanning the whole disk.
     pub fn new(kind: TableKind, disk_size: u64) -> Self {
         Self {
@@ -574,6 +599,11 @@ impl DiskBuilder {
         }
         if let Some((_, placed)) = self.patched_head()? {
             return Ok(placed);
+        }
+        if self.typed_geometry.is_some() && provision::records_geometry(self.kind) {
+            anyhow::bail!(
+                "heads must be 1 to {GEOMETRY_MAX_HEADS} and sectors per track 1 to {GEOMETRY_MAX_SECTORS}"
+            );
         }
         if let Err(e) = provision::parse_align(&self.align_text) {
             if !self.align_text.trim().is_empty() {

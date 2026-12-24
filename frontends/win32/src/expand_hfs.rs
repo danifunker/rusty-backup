@@ -15,8 +15,8 @@ use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, SendMessageW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
     BS_AUTORADIOBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_RESETCONTENT, CB_SETCURSEL, EN_CHANGE, ES_NUMBER, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WS_EX_CLIENTEDGE, WS_GROUP, WS_TABSTOP, WS_VSCROLL,
+    CB_RESETCONTENT, CB_SETCURSEL, EN_CHANGE, EN_KILLFOCUS, ES_NUMBER, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WS_EX_CLIENTEDGE, WS_GROUP, WS_TABSTOP, WS_VSCROLL,
 };
 
 use crate::effects::{EffectHost, Reply, ReplyFn};
@@ -265,7 +265,7 @@ impl ExpandHfsWindow {
         }
         // The field keeps the user's words while they mean the controller's value.
         let typed: Option<u32> = ui::text(self.size).trim().parse().ok();
-        if typed != Some(c.size_mib()) {
+        if typed != Some(c.size_mib()) && !ui::focused(self.size) {
             ui::set_text(self.size, &c.size_mib().to_string());
         }
         let (lo, hi) = c.size_bounds();
@@ -393,6 +393,9 @@ impl Handler for ExpandHfsWindow {
                 return;
             };
             ExpandHfsAction::SetBlockSize(b)
+        } else if code == EN_KILLFOCUS && from == self.size {
+            self.refresh();
+            return;
         } else if code == EN_CHANGE && from == self.size {
             let Ok(mib) = ui::text(self.size).trim().parse::<u32>() else {
                 return;

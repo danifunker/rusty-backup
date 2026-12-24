@@ -106,6 +106,18 @@ fn kinds_come_from_the_contents_first() {
 
     let hd = mbr_disk(dir.path(), 8, 6);
     assert_eq!(classify(&hd).unwrap().kind, ImageKind::HardDisk);
+
+    // With no ISO 9660 the name decides, unless there is a hard-disk table.
+    let renamed = dir.path().join("really-a-disk.iso");
+    std::fs::rename(&hd, &renamed).unwrap();
+    assert_eq!(classify(&renamed).unwrap().kind, ImageKind::HardDisk);
+    let other = dir.path().join("irix.iso");
+    std::fs::write(&other, vec![0u8; 4 << 20]).unwrap();
+    let found = classify(&other).unwrap();
+    assert_eq!(
+        (found.kind, found.disc),
+        (ImageKind::Disc, Some(DiscSource::Iso))
+    );
 }
 
 #[test]

@@ -18,7 +18,7 @@ use rusty_backup::controller::app::{
 use rusty_backup::controller::backup::{
     format_size, hints, ids, labels, BackupAction, BackupController, BackupServices, ChdChoice,
     ChdProfile, CompactCell, CompressionType, HostRequest, JobRegistry, MinCell, PartitionRow,
-    CHECKSUMS, FORMATS, SPLIT_MIB_MAX, SPLIT_MIB_MIN,
+    CHECKSUMS, FORMATS,
 };
 use rusty_backup::controller::{Controller, Effect};
 use windows::core::w;
@@ -383,8 +383,10 @@ impl BackupScreen {
         self.recent_files.borrow_mut().clear();
     }
 
+    /// Running, or started and waiting for the minimum sizes: the disk is spoken for either way.
     pub fn is_running(&self) -> bool {
-        self.ctrl.borrow().is_running()
+        let c = self.ctrl.borrow();
+        c.is_running() || c.start_pending()
     }
 
     pub fn apply(&self, action: BackupAction) {
@@ -572,9 +574,15 @@ impl BackupScreen {
                 rename: true,
             }
         } else if let Some(device) = i.checked_sub(devices_at).and_then(|d| devices.get(d)) {
+            // A refresh may have ended while the menu was up: the row is found again by identity.
+            let want = device.identity();
+            let now = self.devices.borrow();
+            let Some(slot) = now.iter().position(|d| d.identity() == want) else {
+                return;
+            };
             BackupAction::SelectDevice {
-                slot: i - devices_at,
-                device: device.clone(),
+                slot,
+                device: now[slot].clone(),
             }
         } else if i == entries.len() - 2 {
             BackupAction::PickImage
@@ -664,7 +672,7 @@ impl BackupScreen {
     }
 
     fn show(&self, s: Shown) {
-        ui::set_text(self.source, &s.source);
+        ui::set_caption(self.source, &s.source);
         let notice = self.busy.get().map(busy_elsewhere_notice);
         ui::set_text(self.busy_note, notice.as_deref().unwrap_or(""));
         ui::set_visible(self.busy_note, notice.is_some());
@@ -985,12 +993,7 @@ impl Handler for BackupScreen {
             } else if from == self.name {
                 BackupAction::SetName(text)
             } else if from == self.split_mib {
-                match text.trim().parse::<u32>() {
-                    Ok(n) if (SPLIT_MIB_MIN..=SPLIT_MIB_MAX).contains(&n) => {
-                        BackupAction::SetSplitMib(n)
-                    }
-                    _ => return,
-                }
+                BackupAction::SetSplitMib(ui::typed_number(&text))
             } else {
                 return;
             };

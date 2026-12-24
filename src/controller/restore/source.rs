@@ -64,6 +64,27 @@ impl SourceState {
         self.image.as_ref().map(|(p, _)| p.as_path())
     }
 
+    /// `dst` is the backup being restored or one of its files: the disk image opened as one, its
+    /// container, or a file inside the folder (W32-005, as LWR-001 for the CLI).
+    pub fn holds(&self, dst: &Path) -> bool {
+        let same = |src: &Path| crate::model::same_file(dst, src);
+        let container = self.loaded.as_ref().and_then(|l| {
+            let name = l.metadata.as_ref()?.container.as_deref()?;
+            Some(l.folder.join(name))
+        });
+        if container.is_some_and(|c| same(&c)) {
+            return true;
+        }
+        let Some(picked) = self.folder.as_deref() else {
+            return false;
+        };
+        let inside = || match (dst.canonicalize(), picked.canonicalize()) {
+            (Ok(d), Ok(f)) => d.starts_with(f),
+            _ => false,
+        };
+        same(picked) || (picked.is_dir() && inside())
+    }
+
     /// A load, decode or probe runs.
     pub fn busy(&self) -> bool {
         self.load.is_some()

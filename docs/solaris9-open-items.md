@@ -62,7 +62,9 @@ the TUI, and read-only device enumeration. See `docs/build-sol9-mrustc.md` for t
       retrying. The losing worker leaves the build-script marker behind with an empty
       `OUT_DIR`, so the second attempt trusted the marker, skipped re-running the script
       and died with `Unable to open .../private.rs`. The retry now clears
-      `$SOL9_OUT/{,host/}build_*` first, so the scripts genuinely re-run. Upstream, the
+      `$SOL9_OUT/{,host/}build_*` first, so the scripts genuinely re-run.
+      **2026-12-22:** the parallel retry lost the same race again, so it now runs with
+      `JOBS=1`, where two copies of a script can't overlap. Upstream, the
       two minicargo commits on the `ppc-build-2026-09` branch (`0d3211be`, `debcce0e`)
       address the scheduling side, but CI builds from a prebuilt seed that predates them,
       so a reseeded toolchain is what would actually retire this item.

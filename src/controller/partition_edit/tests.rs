@@ -78,6 +78,24 @@ fn the_table_editor_stamps_sizes_fills_a_gap_adds_and_validates() {
 }
 
 #[test]
+fn typed_geometry_out_of_range_is_shown_and_refused() {
+    let mut b = DiskBuilder::new(TableKind::Sgi, 64 * MIB);
+    assert!(build_view(&b).can_create);
+    let before = b.geometry;
+    apply_build(&mut b, BuildAction::SetHeads(0));
+    let v = build_view(&b);
+    assert_eq!(v.geometry.map(|g| g.0), Some(0));
+    assert!(v.layout.is_err() && !v.can_create);
+    assert_eq!(b.geometry, before);
+    apply_build(&mut b, BuildAction::SetHeads(16));
+    apply_build(&mut b, BuildAction::SetSectorsPerTrack(2000));
+    assert!(!build_view(&b).can_create);
+    apply_build(&mut b, BuildAction::SetSectorsPerTrack(32));
+    assert!(build_view(&b).can_create);
+    assert_eq!((b.geometry.heads, b.geometry.sectors_per_track), (16, 32));
+}
+
+#[test]
 fn the_build_plan_reports_its_layout_and_rows() {
     let mut b = DiskBuilder::new(TableKind::Mbr, 64 * MIB);
     let v = build_view(&b);

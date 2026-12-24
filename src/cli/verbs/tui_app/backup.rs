@@ -1253,12 +1253,8 @@ impl App {
                     ),
                 ),
                 Field::SplitMib => {
-                    let eff = opts.split_mib_effective();
-                    let note = if eff == opts.split_mib {
-                        format!("  ({SPLIT_MIB_MIN}-{SPLIT_MIB_MAX})")
-                    } else {
-                        format!("  ({SPLIT_MIB_MIN}-{SPLIT_MIB_MAX}; {eff} is used)")
-                    };
+                    // Out of range, Start is refused with the reason (W32-040).
+                    let note = format!("  ({SPLIT_MIB_MIN}-{SPLIT_MIB_MAX})");
                     ("Split MiB:", format!("{}{note}", opts.split_mib))
                 }
                 Field::Checksum => (

@@ -253,6 +253,31 @@ fn grow(s: Size, margin: i32) -> Size {
     }
 }
 
+/// `items` (each a node and the fewest DIPs it can do with) as rows `GAP` apart, a new row
+/// started where the next item would push the row past `width` DIPs.
+pub fn wrap<T>(items: Vec<(Node<T>, i32)>, width: i32) -> Vec<Node<T>> {
+    let mut rows = Vec::new();
+    let (mut row, mut used) = (Vec::new(), 0);
+    for (node, min) in items {
+        let need = if row.is_empty() {
+            min
+        } else {
+            used + GAP + min
+        };
+        if !row.is_empty() && need > width {
+            rows.push(Node::row(std::mem::take(&mut row)));
+            used = min;
+        } else {
+            used = need;
+        }
+        row.push(node);
+    }
+    if !row.is_empty() {
+        rows.push(Node::row(row));
+    }
+    rows
+}
+
 /// Lay `node` out in `area` at `dpi`: one rectangle per control, in tree order.
 pub fn layout<T: Copy>(node: &Node<T>, area: Rect, dpi: u32) -> Vec<(T, Rect)> {
     let mut out = Vec::new();
@@ -404,6 +429,25 @@ mod tests {
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn wrap_starts_a_row_where_the_next_item_would_not_fit() {
+        let items = |w: i32| {
+            let all = vec![
+                (Node::field(1), 100),
+                (Node::button(2, 60), 60),
+                (Node::button(3, 60), 60),
+            ];
+            wrap(all, w)
+        };
+        assert_eq!(items(300).len(), 1);
+        // 100 + 7 + 60 fits in 200; the third goes to a row of its own.
+        let rows = items(200);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1], Node::row(vec![Node::button(3, 60)]));
+        // Narrower than one item: each on its own row, none dropped.
+        assert_eq!(items(50).len(), 3);
     }
 
     #[test]

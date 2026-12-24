@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::controller::log::LogLevel;
+use crate::controller::path_check::PathCheck;
 use crate::controller::{Controller, Effect, PickSpec};
 use crate::device::DiskDevice;
 use crate::model::backup_plan::{BackupOptions, MinSizes};
@@ -398,6 +399,8 @@ pub struct BackupController {
     src: source::SourceState,
     remote: remote::RemoteState,
     run: run::RunState,
+    /// Whether the image source still exists, asked once per path (W32-041).
+    source_found: PathCheck,
 }
 
 impl BackupController {
@@ -416,6 +419,7 @@ impl BackupController {
             src: source::SourceState::default(),
             remote: remote::RemoteState::default(),
             run: run::RunState::default(),
+            source_found: PathCheck::default(),
         }
     }
 
@@ -714,6 +718,14 @@ impl BackupController {
         if !self.has_source() {
             return Err("Select a source first.".into());
         }
+        if let Some(path) = self.image_path() {
+            if !self
+                .source_found
+                .answer(vec![path.to_path_buf()], || path.exists())
+            {
+                return Err("Source not found.".into());
+            }
+        }
         if self.destination.is_none() {
             return Err("Choose a destination folder.".into());
         }
@@ -723,13 +735,13 @@ impl BackupController {
         if self.has_partitions() && self.found.selected.is_empty() {
             return Err("Select at least one partition.".into());
         }
+        let split = self.opts.split_size().is_some();
+        if split && !(SPLIT_MIB_MIN..=SPLIT_MIB_MAX).contains(&self.opts.split_mib) {
+            return Err(format!(
+                "Split size must be {SPLIT_MIB_MIN} to {SPLIT_MIB_MAX} MiB."
+            ));
+        }
         Ok(())
-    }
-
-    /// The source image is gone; asked at Start, as a stat can hang on a stalled network mount.
-    pub(super) fn source_gone(&self) -> Option<String> {
-        let path = self.image_path()?;
-        (!path.exists()).then(|| "Source not found.".to_string())
     }
 
     /// Why Start would write over an earlier backup: the folder is created with `create_dir_all`
@@ -789,6 +801,8 @@ impl Controller for BackupController {
             BackupAction::SelectDevice { .. }
                 | BackupAction::OpenImage { .. }
                 | BackupAction::CloseSource
+                | BackupAction::RemotePick { .. }
+                | BackupAction::RemoteClear
         ) || matches!(&action, BackupAction::Picked { purpose, .. } if *purpose == purpose::SOURCE_IMAGE);
         if replaces && self.run.running() {
             self.warn("Wait for the backup to finish before changing the source.");

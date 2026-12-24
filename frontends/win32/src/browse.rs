@@ -355,6 +355,21 @@ impl BrowseView {
         self.active.get() && self.ctrl.borrow().has_unsaved_edits()
     }
 
+    /// The open volume is being written (an apply, a tool, an Edit Mode save).
+    pub fn writing(&self) -> bool {
+        self.active.get() && self.ctrl.borrow().writing()
+    }
+
+    /// Closing the window now would lose edits, so `hold_quit` asks. A write is the app's question.
+    pub fn quit_needs_asking(&self) -> bool {
+        let c = self.ctrl.borrow();
+        self.active.get() && c.quit_needs_asking() && !c.writing()
+    }
+
+    pub fn hold_quit(&self) {
+        self.apply(A::RequestQuit);
+    }
+
     /// Open the partition the Inspect controller chose, with its edit flow and label prefix.
     pub fn open_request(&self, req: BrowseOpen) {
         self.close();
@@ -864,6 +879,9 @@ impl BrowseView {
                     self.apply(pane(action));
                 }
             }
+            PaneEvent::Cursor(id) => self.apply(pane(P::CursorTo(id))),
+            // Marks here are tick boxes, which a click beside the rows leaves alone.
+            PaneEvent::Clear => self.refresh(),
             PaneEvent::Mark(id) => self.apply(pane(P::Mark(id))),
             PaneEvent::Toggle(id) => self.apply(pane(P::ToggleExpand(id))),
             PaneEvent::Activate(row) => {

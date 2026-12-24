@@ -62,7 +62,7 @@ use metadata::{
 /// Disk-label schemes back up only through the single-file-CHD layout, which
 /// copies the head region verbatim. See `docs/backup_partition_schemes.md`.
 const LABEL_BACKUP_NEEDS_CHD: &str =
-    "disk-label sources (Sun / NeXT / SGI / Amiga RDB / Atari AHDI / Apple TS map) back up as a \
+    "disk-label sources (Sun / NeXT / SGI / Amiga RDB / Atari AHDI / Apple TS map / BSD / Apollo / Xbox / OnTrack / EZ-Drive / PC-98) back up as a \
      single-file CHD only: re-run with CHD output. The per-partition layout \
      would have to rewrite the table on restore, which is not implemented.";
 
@@ -827,6 +827,9 @@ pub(crate) fn container_needing_decode(path: &std::path::Path) -> Option<&'stati
         crate::rbformats::ImageFormat::Raw => None,
         crate::rbformats::ImageFormat::VhdDynamic { .. } => Some("dynamic VHD"),
         crate::rbformats::ImageFormat::Qcow2 { .. } => Some("QCOW2"),
+        crate::rbformats::ImageFormat::VmMapped { kind, .. } => Some(kind.name()),
+        crate::rbformats::ImageFormat::Ewf { .. } => Some("EnCase E01"),
+        crate::rbformats::ImageFormat::Aff { .. } => Some("AFF"),
         crate::rbformats::ImageFormat::VmdkSparse { .. } => Some("sparse VMDK"),
         crate::rbformats::ImageFormat::VmdkFlat { .. } => Some("flat VMDK"),
         _ => Some("wrapped"),
@@ -1171,6 +1174,50 @@ fn export_table_sidecars(
                 "bsd.json",
                 "BSD disk label",
                 label,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Apollo(label) => {
+            export_label_sidecar(
+                backup_folder,
+                "apollo.json",
+                "Apollo Domain/OS volume label",
+                label,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Pc98(table) => {
+            export_label_sidecar(
+                backup_folder,
+                "pc98.json",
+                "PC-98 partition table",
+                table,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Overlay(overlay) => {
+            export_label_sidecar(
+                backup_folder,
+                "overlay.json",
+                "drive-overlay partition table",
+                overlay,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
+        PartitionTable::Xbox(layout) => {
+            export_label_sidecar(
+                backup_folder,
+                "xbox.json",
+                "Xbox drive layout",
+                layout,
                 true,
                 single_file_chd_planned,
                 progress,

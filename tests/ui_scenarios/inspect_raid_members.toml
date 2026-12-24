@@ -1,0 +1,15 @@
+# Linux RAID members: four partitions, one per array. Each array lists after the table's rows, and
+# only the mirror's opens, since one disk holds all of it.
+name = "Inspect: Linux RAID members"
+vm = "inspect"
+
+[[step]]
+action = "OpenImage"
+arg = "$md"
+settle = true
+expect = { partitions = 4, rows = 8, layout_segments = 4 }
+
+[[step]]
+action = "Browse"
+arg = 4
+expect = { browsing = 4, requests = "open" }

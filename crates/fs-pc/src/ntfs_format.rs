@@ -42,10 +42,13 @@ const ROOT_PARENT_REF: u64 = 5 | (5u64 << 48);
 /// metafiles that reference the centralised `$Secure` stream rather than
 /// carrying their own `$SECURITY_DESCRIPTOR`.
 const SECURITY_ID: u32 = 0x100;
+/// The `$SDS` entry Windows gives `$Extend` files.
+const EXTEND_SECURITY_ID: u32 = 0x101;
 
 // NTFS file-attribute flags used in `$STANDARD_INFORMATION` / `$FILE_NAME`.
 const FA_HIDDEN: u32 = 0x02;
 const FA_SYSTEM: u32 = 0x04;
+const FA_VIEW_INDEX: u32 = 0x2000_0000;
 const FA_DIR_INDEX: u32 = 0x1000_0000; // "$I30 index present" -> directory
 
 /// NTFS fixup (update-sequence) block size. Multi-sector structures (`FILE` and
@@ -242,12 +245,17 @@ impl NtfsGeometry {
 }
 
 /// The on-disk NTFS version a volume is formatted as. Windows NT 3.5 / 3.51 / 4.0 (before SP4)
-/// mount only major version 1; Windows 2000 and later read both and upgrade 1.2 on first mount.
+/// mount only major version 1; Windows 2000 and later read them all and upgrade on first mount.
+/// Each Windows' `chkdsk` calls another's `$UpCase` damaged, so the table goes with the choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NtfsVersion {
     /// NTFS 1.2: Windows NT 3.5, 3.51 and 4.0.
     V1_2,
-    /// NTFS 3.1: Windows XP and later (what Windows 2000 SP and up write).
+    /// NTFS 3.0: Windows 2000. Records keep 1.2's header.
+    V3_0,
+    /// NTFS 3.1 with the `$UpCase` of Windows XP and Server 2003.
+    V3_1Xp,
+    /// NTFS 3.1 with the `$UpCase` of Windows 7 and later.
     #[default]
     V3_1,
 }
@@ -257,7 +265,8 @@ impl NtfsVersion {
     pub fn major_minor(self) -> (u8, u8) {
         match self {
             NtfsVersion::V1_2 => (1, 2),
-            NtfsVersion::V3_1 => (3, 1),
+            NtfsVersion::V3_0 => (3, 0),
+            NtfsVersion::V3_1Xp | NtfsVersion::V3_1 => (3, 1),
         }
     }
 
@@ -265,15 +274,40 @@ impl NtfsVersion {
     pub fn from_major_minor(major: u8, minor: u8) -> Option<Self> {
         match (major, minor) {
             (1, _) => Some(NtfsVersion::V1_2),
+            (3, 0) => Some(NtfsVersion::V3_0),
             (3, _) => Some(NtfsVersion::V3_1),
             _ => None,
         }
     }
 
-    /// "1.2" / "3.1".
+    /// The version to format as for a volume like one with this version and `$UpCase` table.
+    pub(crate) fn like(major: u8, minor: u8, upcase: &[u16]) -> Option<Self> {
+        let version = Self::from_major_minor(major, minor)?;
+        let old = upcase_2000();
+        let mut old = old
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]));
+        if version == NtfsVersion::V3_1 && old.by_ref().eq(upcase.iter().copied()) {
+            return Some(NtfsVersion::V3_1Xp);
+        }
+        Some(version)
+    }
+
+    /// The `$UpCase` volumes of this kind hold.
+    pub(crate) fn upcase_table(self) -> Vec<u8> {
+        match self {
+            NtfsVersion::V1_2 => NT4_UPCASE.to_vec(),
+            NtfsVersion::V3_0 | NtfsVersion::V3_1Xp => upcase_2000(),
+            NtfsVersion::V3_1 => UPCASE.to_vec(),
+        }
+    }
+
+    /// "1.2", "3.0", "3.1 (XP)" or "3.1".
     pub fn label(self) -> &'static str {
         match self {
             NtfsVersion::V1_2 => "1.2",
+            NtfsVersion::V3_0 => "3.0",
+            NtfsVersion::V3_1Xp => "3.1 (XP)",
             NtfsVersion::V3_1 => "3.1",
         }
     }
@@ -282,7 +316,9 @@ impl NtfsVersion {
     pub fn readers(self) -> &'static str {
         match self {
             NtfsVersion::V1_2 => "Windows NT 3.5, 3.51 and 4.0, and every later Windows",
-            NtfsVersion::V3_1 => "Windows 2000 and later (and NT 4.0 SP4 or later, read-write)",
+            NtfsVersion::V3_0 => "Windows 2000 and later; made as Windows 2000 makes it",
+            NtfsVersion::V3_1Xp => "Windows 2000 and later; made as XP and Server 2003 make it",
+            NtfsVersion::V3_1 => "Windows 2000 and later; made as Windows 7 and later make it",
         }
     }
 
@@ -307,20 +343,14 @@ impl NtfsVersion {
         None
     }
 
-    /// Where a `FILE` record's update sequence array starts: 1.2 has no record-number field.
+    /// Where a `FILE` record's update sequence array starts: only 3.1 has a record-number field.
     fn usa_offset(self) -> u16 {
-        match self {
-            NtfsVersion::V1_2 => 0x2A,
-            NtfsVersion::V3_1 => 0x30,
-        }
+        let (major, minor) = self.major_minor();
+        crate::ntfs::usa_offset(major, minor)
     }
 
-    /// Records the formatter marks in use in the MFT bitmap (NT 4.0 puts user files at 16).
-    fn reserved_records(self) -> u64 {
-        match self {
-            NtfsVersion::V1_2 => 16,
-            NtfsVersion::V3_1 => 24,
-        }
+    fn numbers_records(self) -> bool {
+        self.major_minor() == (3, 1)
     }
 }
 
@@ -553,6 +583,13 @@ fn index_root_header(geo: &NtfsGeometry, node_flags: u32, used_after_hdr: u32) -
     v
 }
 
+/// A captured `$Secure` `$INDEX_ROOT` value with this geometry's clusters-per-block byte.
+fn view_index_root(geo: &NtfsGeometry, captured: &[u8]) -> Vec<u8> {
+    let mut v = captured.to_vec();
+    v[12] = geo.idxroot_clusters_per_block();
+    v
+}
+
 /// Root directory `$INDEX_ROOT` value: a "large" index whose single entry is the
 /// end marker pointing at the `$INDEX_ALLOCATION` INDX block at VCN 0.
 fn root_index_root(geo: &NtfsGeometry) -> Vec<u8> {
@@ -565,15 +602,96 @@ fn root_index_root(geo: &NtfsGeometry) -> Vec<u8> {
     v
 }
 
-/// Empty directory `$INDEX_ROOT` value ($Extend): a "small" index with only the
-/// end marker.
-fn empty_index_root(geo: &NtfsGeometry) -> Vec<u8> {
-    let mut v = index_root_header(geo, 0 /* SMALL */, 32 /* 16 hdr + 16 end entry */);
-    v.resize(48, 0);
-    // end entry (16 bytes) at offset 32:
-    wu16(&mut v, 32 + 8, 16); // entry length
-    wu16(&mut v, 32 + 12, 2); // flags: LAST
+/// A "small" `$INDEX_ROOT` value: `entries` and the end marker, all in the record.
+fn small_index_root(geo: &NtfsGeometry, entries: &[Vec<u8>]) -> Vec<u8> {
+    let body = entries.concat();
+    let used = 16 + body.len() + 16; // node header, entries, end entry
+    let mut v = index_root_header(geo, 0 /* SMALL */, used as u32);
+    v.extend_from_slice(&body);
+    let end = v.len();
+    v.resize(end + 16, 0);
+    wu16(&mut v, end + 8, 16); // entry length
+    wu16(&mut v, end + 12, 2); // flags: LAST
     v
+}
+
+/// A small view index (no attribute type) holding `(key, data)` entries sorted by `collation`.
+fn small_view_root(geo: &NtfsGeometry, collation: u32, entries: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let entries: Vec<Vec<u8>> = entries
+        .iter()
+        .map(|(key, data)| {
+            let data_off = 16 + key.len();
+            let mut e = vec![0u8; align8(data_off + data.len())];
+            let len = e.len() as u16;
+            wu16(&mut e, 0, data_off as u16);
+            wu16(&mut e, 2, data.len() as u16);
+            wu16(&mut e, 8, len);
+            wu16(&mut e, 10, key.len() as u16);
+            e[16..data_off].copy_from_slice(key);
+            e[data_off..data_off + data.len()].copy_from_slice(data);
+            e
+        })
+        .collect();
+    let mut v = small_index_root(geo, &entries);
+    wu32(&mut v, 0, 0);
+    wu32(&mut v, 4, collation);
+    v
+}
+
+/// SID S-1-5-32-544 (Administrators), the owner Windows gives the first quota entry.
+const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0];
+
+/// A `$Quota:$Q` value: version 2, default limits, nothing used, no limit, then the SID.
+fn quota_entry(sid: &[u8]) -> Vec<u8> {
+    let mut v = vec![0u8; 48];
+    wu32(&mut v, 0, 2);
+    wu32(&mut v, 4, 1);
+    wu64(&mut v, 16, TS);
+    wu64(&mut v, 24, u64::MAX); // warning threshold
+    wu64(&mut v, 32, u64::MAX); // limit
+    v.extend_from_slice(sid);
+    v
+}
+
+/// Records 24-26, `$Extend`'s `$Quota`, `$ObjId` and `$Reparse` with the indexes a fresh Windows
+/// volume has; chkdsk reports a volume without them. Returns the records and `$Extend`'s entries.
+fn extend_files(version: NtfsVersion, geo: &NtfsGeometry) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let default = quota_entry(&[]);
+    let admins = quota_entry(&ADMINISTRATORS);
+    let admins_id = 0x100u32.to_le_bytes();
+    let quota_q = small_view_root(
+        geo,
+        0x10,
+        &[(&1u32.to_le_bytes(), &default), (&admins_id, &admins)],
+    );
+    let quota_o = small_view_root(geo, 0x11, &[(&ADMINISTRATORS, &admins_id)]);
+    let attrs = FA_HIDDEN | FA_SYSTEM | FA_VIEW_INDEX;
+    let name = |n: &str| {
+        let mut v = file_name_value(n, attrs);
+        wu64(&mut v, 0, mft_ref(11));
+        v[0x41] = 0; // POSIX namespace, as Windows gives these three
+        v
+    };
+    let record = |n: u64, file: &str, views: &[(&str, Vec<u8>, u16)]| {
+        let mut all = vec![
+            resident_attr(0x10, "", &std_info(attrs, EXTEND_SECURITY_ID), 0, false),
+            resident_attr(0x30, "", &name(file), 1, true),
+        ];
+        for (view, root, instance) in views {
+            all.push(resident_attr(0x90, view, root, *instance, false));
+        }
+        build_record(version, n, 0x0D, geo, &all) // in use | in $Extend | view index
+    };
+    let empty = || small_view_root(geo, 0x13, &[]);
+    let recs = vec![
+        record(24, "$Quota", &[("$O", quota_o, 3), ("$Q", quota_q, 2)]),
+        record(25, "$ObjId", &[("$O", empty(), 2)]),
+        record(26, "$Reparse", &[("$R", empty(), 2)]),
+    ];
+    let entries = [(25, "$ObjId"), (24, "$Quota"), (26, "$Reparse")]
+        .map(|(n, file)| index_entry(mft_ref(n), &name(file)))
+        .to_vec();
+    (recs, entries)
 }
 
 /// A `$FILE_NAME` index entry for the root index (key = `$FILE_NAME` value).
@@ -592,14 +710,28 @@ fn index_entry(mft_ref: u64, key: &[u8]) -> Vec<u8> {
 //  FILE record assembly
 // =====================================================================
 
+/// A formatted record's sequence number: its own number when reserved, 1 from record 24 on.
+fn sequence(rec_no: u64) -> u64 {
+    if rec_no < 24 {
+        rec_no.max(1)
+    } else {
+        1
+    }
+}
+
 fn mft_ref(rec_no: u64) -> u64 {
-    let seq = rec_no.max(1);
-    rec_no | (seq << 48)
+    rec_no | (sequence(rec_no) << 48)
 }
 
 /// Assemble an in-use system `FILE` record from its attributes.
-fn build_record(rec_no: u64, mft_flags: u16, geo: &NtfsGeometry, attrs: &[Vec<u8>]) -> Vec<u8> {
-    build_record_as(NtfsVersion::V3_1, rec_no, mft_flags, 1, geo, attrs)
+fn build_record(
+    version: NtfsVersion,
+    rec_no: u64,
+    mft_flags: u16,
+    geo: &NtfsGeometry,
+    attrs: &[Vec<u8>],
+) -> Vec<u8> {
+    build_record_as(version, rec_no, mft_flags, 1, geo, attrs)
 }
 
 /// [`build_record`] for `version`, with its hard-link count (0 for NT's reserved records).
@@ -618,15 +750,15 @@ fn build_record_as(
     let usa_count = geo.usa_count(geo.mft_record_size);
     wu16(&mut r, 4, usa_off);
     wu16(&mut r, 6, usa_count);
-    wu16(&mut r, 0x10, rec_no.max(1) as u16); // sequence number
+    wu16(&mut r, 0x10, sequence(rec_no) as u16);
     wu16(&mut r, 0x12, links);
     let attrs_off = align8(usa_off as usize + usa_count as usize * 2);
     wu16(&mut r, 0x14, attrs_off as u16);
     wu16(&mut r, 0x16, mft_flags);
     wu32(&mut r, 0x1C, rs as u32); // allocated size
     wu16(&mut r, 0x28, attrs.len() as u16); // next attribute instance
-    if version == NtfsVersion::V3_1 {
-        wu32(&mut r, 0x2C, rec_no as u32); // MFT record number (3.x header only)
+    if version.numbers_records() {
+        wu32(&mut r, 0x2C, rec_no as u32); // MFT record number (3.1 header only)
     }
     let mut o = attrs_off;
     for a in attrs {
@@ -654,7 +786,7 @@ fn blank_record(version: NtfsVersion, rec_no: u64, geo: &NtfsGeometry) -> Vec<u8
     wu16(&mut r, 0x14, attrs_off as u16);
     wu16(&mut r, 0x16, 0); // not in use
     wu32(&mut r, 0x1C, rs as u32);
-    if version == NtfsVersion::V3_1 {
+    if version.numbers_records() {
         wu32(&mut r, 0x2C, rec_no as u32);
     }
     wu32(&mut r, attrs_off, 0xFFFF_FFFF);
@@ -728,6 +860,16 @@ fn build_boot(
     b
 }
 
+/// The `$UpCase` Windows 2000, XP and Server 2003 write: NT 4.0's, but for the final sigma,
+/// which folds to the capital, and the Georgian letters, which no longer fold.
+fn upcase_2000() -> Vec<u8> {
+    let mut table = NT4_UPCASE.to_vec();
+    let mut set = |from: u16, to: u16| wu16(&mut table, from as usize * 2, to);
+    set(0x03C2, 0x03A3);
+    (0x10D0..=0x10F5).for_each(|c| set(c, c));
+    table
+}
+
 // =====================================================================
 //  Sizing helpers
 // =====================================================================
@@ -757,11 +899,16 @@ pub fn ntfs_min_packed_size(used_bytes: u64, entries: u64, cluster_size: u64) ->
     total_c * cluster
 }
 
-/// `$LogFile` size for `total_size`: scaled with the volume, floor 256 KiB, cap
-/// 64 MiB, rounded up to a cluster. (ntfs-3g resets the log on first mount, so
-/// the exact size is not critical — only that it is valid and fits.)
+/// `$LogFile` size as Windows picks it: 1% of the volume, 2 MiB to 64 MiB, in whole clusters.
+/// chkdsk reports a smaller log as a problem, but below 4 MiB 2 MiB would not fit.
 fn logfile_size(total_size: u64, cluster: u64) -> u64 {
-    let raw = (total_size / 200).clamp(256 * 1024, 64 * 1024 * 1024);
+    const MIB: u64 = 1024 * 1024;
+    let floor = if total_size >= 4 * MIB {
+        2 * MIB
+    } else {
+        256 * 1024
+    };
+    let raw = (total_size / 100).clamp(floor, 64 * MIB);
     cdiv(raw, cluster) * cluster
 }
 
@@ -844,14 +991,17 @@ pub fn create_ntfs_version<W: Write + Seek>(
     let total_sectors = tc * spc - 1; // last sector holds the backup boot
 
     // 1.2 has no $Secure stream and keeps the root's descriptor resident.
+    let old_upcase = upcase_2000();
     let (attrdef, upcase, sds, rootsd): (&[u8], &[u8], &[u8], &[u8]) = match version {
         NtfsVersion::V3_1 => (ATTRDEF, UPCASE, SECURE_SDS, ROOT_SECDESC),
+        NtfsVersion::V3_0 | NtfsVersion::V3_1Xp => (ATTRDEF, &old_upcase, SECURE_SDS, ROOT_SECDESC),
         NtfsVersion::V1_2 => (NT4_ATTRDEF, NT4_UPCASE, &[], &[]),
     };
 
     // ---- Contiguous metadata layout ----
     let boot_c = cdiv(8192, cluster);
-    let mftbm_real = cdiv(mft_records, 8);
+    // Whole 8-byte units, as Windows writes it; NT 4.0's chkdsk corrects any other length.
+    let mftbm_real = cdiv(mft_records, 64) * 8;
     let mftbm_c = cdiv(mftbm_real, cluster).max(1);
     let mft_real = mft_records * rs;
     let mft_c = cdiv(mft_real, cluster);
@@ -859,7 +1009,8 @@ pub fn create_ntfs_version<W: Write + Seek>(
     let mftmirr_c = cdiv(mftmirr_real, cluster);
     let log_size = logfile_size(total_size, cluster);
     let log_c = log_size / cluster;
-    let clusterbm_real = cdiv(tc, 8);
+    // Whole quadwords: chkdsk calls any other length incorrect.
+    let clusterbm_real = cdiv(tc, 64) * 8;
     let bm_c = cdiv(clusterbm_real, cluster).max(1);
     let attrdef_c = cdiv(attrdef.len() as u64, cluster);
     let upcase_c = cdiv(upcase.len() as u64, cluster);
@@ -913,10 +1064,10 @@ pub fn create_ntfs_version<W: Write + Seek>(
 
     let label = params.label.as_deref();
     let (mut recs, listing) = match version {
-        NtfsVersion::V3_1 => system_records_v31(&geo, &l, label),
         NtfsVersion::V1_2 => system_records_v12(&geo, &l, label),
+        _ => system_records_v3(version, &geo, &l, label),
     };
-    // The rest: reserved, then free (sequence 0).
+    // The rest are free (sequence 0).
     for n in recs.len() as u64..mft_records {
         recs.push(blank_record(version, n, &geo));
     }
@@ -941,13 +1092,10 @@ pub fn create_ntfs_version<W: Write + Seek>(
         bm[(c / 8) as usize] |= 1 << (c % 8);
     }
 
-    // ---- MFT record bitmap (the reserved system records) ----
+    // ---- MFT record bitmap: exactly the records flagged in use ----
     let mut mftbm = vec![0u8; mftbm_real as usize];
-    for i in 0..version.reserved_records() {
-        mftbm[(i / 8) as usize] |= 1 << (i % 8);
-    }
-    for c in mft_records..(mftbm.len() as u64 * 8) {
-        mftbm[(c / 8) as usize] |= 1 << (c % 8);
+    for (i, _) in recs.iter().enumerate().filter(|(_, r)| r[0x16] & 0x01 != 0) {
+        mftbm[i / 8] |= 1 << (i % 8);
     }
 
     // ---- Boot sector ----
@@ -979,8 +1127,14 @@ pub fn create_ntfs_version<W: Write + Seek>(
     }
     put(target, l.mftmirr_lcn, &mirror)?;
     // $LogFile: 0xFF-filled, which Windows and ntfs-3g take as a log to initialise.
-    let logfile = vec![0xFFu8; log_size as usize];
-    put(target, l.log_lcn, &logfile)?;
+    target.seek(SeekFrom::Start(l.log_lcn * cluster))?;
+    let block = [0xFFu8; 4096];
+    let mut left = log_size;
+    while left > 0 {
+        let n = left.min(block.len() as u64);
+        target.write_all(&block[..n as usize])?;
+        left -= n;
+    }
     put(target, l.bm_lcn, &bm)?;
     put(target, l.attrdef_lcn, attrdef)?;
     put(target, l.upcase_lcn, upcase)?;
@@ -1208,8 +1362,13 @@ fn system_records_v12(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     (recs, listing)
 }
 
-/// The NTFS 3.1 system records 0-11 ($Secure, $Extend) and the root listing.
-fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> SystemRecords {
+/// The NTFS 3.1 system records 0-15 ($Secure, $Extend, four reserved) and the root listing.
+fn system_records_v3(
+    version: NtfsVersion,
+    geo: &NtfsGeometry,
+    l: &Layout,
+    label: Option<&str>,
+) -> SystemRecords {
     let geo = *geo;
     let Layout {
         cluster,
@@ -1248,6 +1407,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
 
     // 0: $MFT
     recs.push(build_record(
+        version,
         0,
         0x01,
         &geo,
@@ -1278,6 +1438,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 1: $MFTMirr
     recs.push(build_record(
+        version,
         1,
         0x01,
         &geo,
@@ -1298,6 +1459,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 2: $LogFile
     recs.push(build_record(
+        version,
         2,
         0x01,
         &geo,
@@ -1320,6 +1482,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     {
         let label = label.unwrap_or("");
         recs.push(build_record(
+            version,
             3,
             0x01,
             &geo,
@@ -1328,13 +1491,14 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
                 resident_attr(0x30, "", &file_name_value("$Volume", sys_flags), 1, true),
                 resident_attr(0x50, "", SEC_DESC_100, 2, false),
                 resident_attr(0x60, "", &volume_name_value(label), 3, false),
-                resident_attr(0x70, "", &volume_info_value(NtfsVersion::V3_1), 4, false),
+                resident_attr(0x70, "", &volume_info_value(version), 4, false),
                 resident_attr(0x80, "", &[], 5, false),
             ],
         ));
     }
     // 4: $AttrDef
     recs.push(build_record(
+        version,
         4,
         0x01,
         &geo,
@@ -1359,12 +1523,13 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     // resident "large" $INDEX_ROOT pointing at that block.
     {
         recs.push(build_record(
+            version,
             5,
             0x03, // in use | directory
             &geo,
             &[
-                // The root is what every created file inherits from, so it needs a real id.
-                resident_attr(0x10, "", &std_info(sys_flags, SECURITY_ID), 0, false),
+                // Id 0: the root has its own descriptor, and chkdsk rejects a record with both.
+                resident_attr(0x10, "", &std_info(sys_flags, 0), 0, false),
                 resident_attr(
                     0x30,
                     "",
@@ -1399,6 +1564,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     }
     // 6: $Bitmap
     recs.push(build_record(
+        version,
         6,
         0x01,
         &geo,
@@ -1419,6 +1585,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 7: $Boot
     recs.push(build_record(
+        version,
         7,
         0x01,
         &geo,
@@ -1440,6 +1607,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 8: $BadClus (sparse $Bad spanning the whole volume)
     recs.push(build_record(
+        version,
         8,
         0x01,
         &geo,
@@ -1461,6 +1629,7 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
     ));
     // 9: $Secure
     recs.push(build_record(
+        version,
         9,
         0x09, // in use | view index
         &geo,
@@ -1477,33 +1646,45 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
                 2,
                 0,
             ),
-            resident_attr(0x90, "$SDH", SECURE_SDH_IDXROOT, 3, false),
-            resident_attr(0x90, "$SII", SECURE_SII_IDXROOT, 4, false),
-        ],
-    ));
-    // 10: $UpCase
-    recs.push(build_record(
-        10,
-        0x01,
-        &geo,
-        &[
-            resident_attr(0x10, "", &std_info(sys_flags, SECURITY_ID), 0, false),
-            resident_attr(0x30, "", &file_name_value("$UpCase", sys_flags), 1, true),
-            nonresident_attr(
-                0x80,
-                "",
-                &runlist(upcase_c, Some(upcase_lcn)),
-                upcase_c - 1,
-                upcase_c * cluster,
-                UPCASE.len() as u64,
-                2,
-                0,
+            resident_attr(
+                0x90,
+                "$SDH",
+                &view_index_root(&geo, SECURE_SDH_IDXROOT),
+                3,
+                false,
             ),
-            resident_attr(0x80, "$Info", UPCASE_INFO, 3, false),
+            resident_attr(
+                0x90,
+                "$SII",
+                &view_index_root(&geo, SECURE_SII_IDXROOT),
+                4,
+                false,
+            ),
         ],
     ));
-    // 11: $Extend (empty directory)
+    // 10: $UpCase; its $Info checksum came with Windows 8.
+    let mut upcase = vec![
+        resident_attr(0x10, "", &std_info(sys_flags, SECURITY_ID), 0, false),
+        resident_attr(0x30, "", &file_name_value("$UpCase", sys_flags), 1, true),
+        nonresident_attr(
+            0x80,
+            "",
+            &runlist(upcase_c, Some(upcase_lcn)),
+            upcase_c - 1,
+            upcase_c * cluster,
+            UPCASE.len() as u64,
+            2,
+            0,
+        ),
+    ];
+    if version == NtfsVersion::V3_1 {
+        upcase.push(resident_attr(0x80, "$Info", UPCASE_INFO, 3, false));
+    }
+    recs.push(build_record(version, 10, 0x01, &geo, &upcase));
+    // 11: $Extend
+    let (extend_recs, extend_entries) = extend_files(version, &geo);
     recs.push(build_record(
+        version,
         11,
         0x03, // in use | directory
         &geo,
@@ -1516,9 +1697,32 @@ fn system_records_v31(geo: &NtfsGeometry, l: &Layout, label: Option<&str>) -> Sy
                 1,
                 true,
             ),
-            resident_attr(0x90, "$I30", &empty_index_root(&geo), 2, false),
+            resident_attr(
+                0x90,
+                "$I30",
+                &small_index_root(&geo, &extend_entries),
+                2,
+                false,
+            ),
         ],
     ));
+    // 12-15: in use, unnamed and unlinked, as Windows Server 2003 formats them; 16-23 stay free.
+    for n in 12..16 {
+        recs.push(build_record_as(
+            version,
+            n,
+            0x01,
+            0,
+            &geo,
+            &[
+                resident_attr(0x10, "", &std_info_v12(sys_flags), 0, false),
+                resident_attr(0x50, "", NT4_SD_METAFILE_RW, 2, false),
+                resident_attr(0x80, "", &[], 1, false),
+            ],
+        ));
+    }
+    recs.extend((16..24).map(|n| blank_record(version, n, &geo)));
+    recs.extend(extend_recs);
     let listing = vec![
         (4, "$AttrDef", false),
         (8, "$BadClus", false),
@@ -1755,6 +1959,18 @@ mod tests {
         }
     }
 
+    /// Sizes from volumes Windows 11 and Server 2003 formatted.
+    #[test]
+    fn logfile_size_matches_windows() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(logfile_size(64 * MIB, 4096), 2 * MIB);
+        assert_eq!(logfile_size(160 * MIB, 4096), 2 * MIB);
+        assert_eq!(logfile_size(4 * MIB, 512), 2 * MIB);
+        assert_eq!(logfile_size(255 * MIB, 65536), 2624 * 1024);
+        assert_eq!(logfile_size(20 * 1024 * MIB, 4096), 64 * MIB);
+        assert_eq!(logfile_size(2 * MIB, 512), 256 * 1024, "must still fit");
+    }
+
     #[test]
     fn ntfs_12_system_files_are_nt4s() {
         let cur = format_as(16 * 1024 * 1024, 512, NtfsVersion::V1_2);
@@ -1773,6 +1989,72 @@ mod tests {
         assert!(all
             .iter()
             .all(|e| e.name != "$Secure" && e.name != "$Extend"));
+    }
+
+    #[test]
+    fn ntfs_31_reserved_records_match_windows() {
+        let img = format_as(16 * 1024 * 1024, 512, NtfsVersion::V3_1).into_inner();
+        let recs = raw_records(&img);
+        let numbers: Vec<u64> = recs.iter().map(|r| r.0).collect();
+        let want: Vec<u64> = (0..16).chain(24..27).collect();
+        assert_eq!(numbers, want, "0-15, then $Extend's three files");
+        for (n, _, si) in &recs[12..16] {
+            assert_eq!(*si, Some(48), "record {n}: Server 2003's 48-byte form");
+        }
+        let mut fs = NtfsFilesystem::open(Cursor::new(img), 0).unwrap();
+        let bm = fs.read_mft_bitmap().unwrap();
+        assert_eq!(
+            &bm[..4],
+            &[0xFF, 0xFF, 0x00, 0x07],
+            "$MFT:$BITMAP: 0-15 and 24-26 set, 16-23 clear"
+        );
+        let res = fs.fsck().unwrap().unwrap();
+        assert!(res.errors.is_empty() && res.warnings.is_empty(), "{res:?}");
+    }
+
+    /// As Windows 2000 and Server 2003 leave a volume: header, version, `$UpCase`, no `$Info`.
+    #[test]
+    fn volumes_for_2000_and_xp_are_made_as_they_make_them() {
+        for (version, numbered, info) in [
+            (NtfsVersion::V3_0, false, false),
+            (NtfsVersion::V3_1Xp, true, false),
+            (NtfsVersion::V3_1, true, true),
+        ] {
+            let img = format_as(16 * 1024 * 1024, 4096, version).into_inner();
+            let mut fs = NtfsFilesystem::open(Cursor::new(img), 0).unwrap();
+            assert_eq!(fs.ntfs_version(), version.major_minor());
+            let table = crate::ntfs_fsck_index::read_upcase(&mut fs).unwrap();
+            assert_eq!((table[0x3C2] == 0x3A3, table[0x10D0]), (!info, 0x10D0));
+            let (major, minor) = version.major_minor();
+            assert_eq!(NtfsVersion::like(major, minor, &table), Some(version));
+            let rec = fs.fsck_read_in_use_record(10).unwrap().unwrap();
+            let streams = crate::ntfs::parse_mft_attributes(&rec, 1024);
+            let data = streams.iter().filter(|a| a.attr_type == 0x80).count();
+            assert_eq!(data, 1 + info as usize, "{version:?}: $UpCase:$Info");
+
+            // Files and folders we add carry the same header as the formatter's records.
+            let root = fs.root().unwrap();
+            let dir = fs
+                .create_directory(&root, "d", &CreateDirectoryOptions::default())
+                .unwrap();
+            let opts = CreateFileOptions::default();
+            for i in 0..90 {
+                fs.create_file(&dir, &format!("f{i}"), &mut Cursor::new(b"x"), 1, &opts)
+                    .unwrap();
+            }
+            for n in [0, 5, 25, dir.location, dir.location + 80] {
+                let r = fs.fsck_read_in_use_record(n).unwrap().unwrap();
+                let own = u32::from_le_bytes(r[0x2C..0x30].try_into().unwrap()) as u64;
+                let start = if numbered { 0x30 } else { 0x2A };
+                assert_eq!(r[4], start, "{version:?} record {n}");
+                assert!(!numbered || own == n, "{version:?} record {n} says {own}");
+            }
+            let res = fs.fsck().unwrap().unwrap();
+            assert!(
+                res.errors.is_empty() && res.warnings.is_empty(),
+                "{version:?} {res:?}"
+            );
+        }
     }
 
     #[test]

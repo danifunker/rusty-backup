@@ -282,6 +282,19 @@ pub fn calculate_restore_layout(
     partition_sizes: &[RestorePartitionSize],
     target_size: u64,
 ) -> Result<Vec<PartitionSizeOverride>> {
+    // Nothing can rewrite these labels, so a moved or resized partition would orphan them.
+    if crate::partition::restore_patch::restores_as_is_only(&metadata.partition_table_type) {
+        let resized = partition_sizes
+            .iter()
+            .any(|p| !matches!(p.size_choice, RestoreSizeChoice::Original));
+        if resized || !matches!(alignment, RestoreAlignment::Original) {
+            bail!(
+                "{} disks restore only at Original sizes and alignment: \
+                 nothing here can rewrite their label for a new layout",
+                metadata.partition_table_type
+            );
+        }
+    }
     // APM: use dedicated layout logic that preserves absolute positions
     if metadata.partition_table_type == "APM" {
         return calculate_apm_restore_layout(metadata, alignment, partition_sizes, target_size);
@@ -344,6 +357,9 @@ pub fn calculate_restore_layout(
 
     let mut overrides = Vec::new();
     let mut current_lba = first_partition_lba;
+    // Original keeps every start, off the grid or not, until a partition changes size; a
+    // cylinder-aligned disk's first one sits at LBA 63, which the grid would move to 16065.
+    let mut in_place = matches!(alignment, RestoreAlignment::Original);
 
     // GPT: partitions must start at or after LBA 34 (GPT header + entries)
     if is_gpt && current_lba < 34 {
@@ -357,12 +373,12 @@ pub fn calculate_restore_layout(
         target_size
     };
 
-    // First pass: lay out primary (non-logical) partitions, skip logical ones
-    for pm in &metadata.partitions {
-        if pm.is_logical {
-            continue; // handled in second pass
-        }
-
+    // Primaries go down in disk order, whatever order the table lists them in, and the extended
+    // partition keeps its place among them.
+    let place_primary = |pm: &crate::backup::metadata::PartitionMetadata,
+                         current_lba: &mut u64,
+                         in_place: &mut bool,
+                         overrides: &mut Vec<PartitionSizeOverride>| {
         let size_choice = partition_sizes
             .iter()
             .find(|s| s.index == pm.index)
@@ -370,23 +386,25 @@ pub fn calculate_restore_layout(
             .unwrap_or(&RestoreSizeChoice::Original);
 
         // Align current_lba to boundary
-        if alignment_sectors > 0 {
-            let rem = current_lba % alignment_sectors;
+        if *in_place && pm.start_lba >= *current_lba {
+            *current_lba = pm.start_lba;
+        } else if alignment_sectors > 0 {
+            let rem = *current_lba % alignment_sectors;
             if rem != 0 {
-                current_lba += alignment_sectors - rem;
+                *current_lba += alignment_sectors - rem;
             }
         }
 
         let partition_size = compute_partition_size(
             size_choice,
             pm,
-            current_lba,
+            *current_lba,
             usable_target_size,
             restore_size_floor(metadata, pm),
         );
 
-        let new_start_lba = if current_lba != pm.start_lba {
-            Some(current_lba)
+        let new_start_lba = if *current_lba != pm.start_lba {
+            Some(*current_lba)
         } else {
             None
         };
@@ -401,7 +419,21 @@ pub fn calculate_restore_layout(
             sectors_per_track: spt,
         });
 
-        current_lba += partition_size / 512;
+        *in_place &= partition_size == pm.original_size_bytes;
+        *current_lba += partition_size / 512;
+    };
+    let mut primaries: Vec<_> = metadata
+        .partitions
+        .iter()
+        .filter(|pm| !pm.is_logical)
+        .collect();
+    primaries.sort_by_key(|pm| pm.start_lba);
+    let extended = metadata.extended_container.as_ref().filter(|_| has_logical);
+    let (before, after): (Vec<_>, Vec<_>) = primaries
+        .into_iter()
+        .partition(|pm| extended.map_or(true, |e| pm.start_lba < e.start_lba));
+    for pm in before {
+        place_primary(pm, &mut current_lba, &mut in_place, &mut overrides);
     }
 
     // Second pass: lay out logical partitions inside the extended container
@@ -410,7 +442,10 @@ pub fn calculate_restore_layout(
         let ext_info = metadata.extended_container.as_ref();
 
         // Align the extended container start
-        if alignment_sectors > 0 {
+        let container = ext_info.filter(|e| in_place && e.start_lba >= current_lba);
+        if let Some(ext) = container {
+            current_lba = ext.start_lba;
+        } else if alignment_sectors > 0 {
             let rem = current_lba % alignment_sectors;
             if rem != 0 {
                 current_lba += alignment_sectors - rem;
@@ -438,7 +473,9 @@ pub fn calculate_restore_layout(
             current_lba += 1;
 
             // Align the partition data (not the EBR) if needed
-            if alignment_sectors > 0 {
+            if container.is_some() && in_place && pm.start_lba >= current_lba {
+                current_lba = pm.start_lba;
+            } else if alignment_sectors > 0 {
                 let rem = current_lba % alignment_sectors;
                 if rem != 0 {
                     current_lba += alignment_sectors - rem;
@@ -469,13 +506,18 @@ pub fn calculate_restore_layout(
                 sectors_per_track: spt,
             });
 
+            in_place &= partition_size == pm.original_size_bytes;
             current_lba += partition_size / 512;
         }
 
         // Compute the extended container bounds: from extended_start_lba to
         // the end of the last logical partition.
-        let extended_end_lba = current_lba;
+        let extended_end_lba = match container {
+            Some(ext) if in_place => current_lba.max(ext.start_lba + ext.size_bytes / 512),
+            _ => current_lba,
+        };
         let extended_size = (extended_end_lba - extended_start_lba) * 512;
+        current_lba = extended_end_lba;
 
         // Add a synthetic override for the extended container entry in the MBR
         if let Some(ext) = ext_info {
@@ -494,6 +536,10 @@ pub fn calculate_restore_layout(
                 sectors_per_track: spt,
             });
         }
+    }
+
+    for pm in after {
+        place_primary(pm, &mut current_lba, &mut in_place, &mut overrides);
     }
 
     // Validate: no partition extends past usable area
@@ -997,6 +1043,15 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
         )?;
         // A verbatim copy keeps the old starts, so a new alignment needs the rebuild too (RST-007).
         let realigned = !matches!(config.alignment, RestoreAlignment::Original);
+        if crate::partition::restore_patch::restores_as_is_only(&metadata.partition_table_type)
+            && (any_non_original || any_resized || realigned)
+        {
+            bail!(
+                "{} disks restore only at Original sizes and alignment: \
+                 nothing here can rewrite their label for a new layout",
+                metadata.partition_table_type
+            );
+        }
         return if any_non_original || any_resized || realigned {
             run_single_file_chd_restore_resize(&config, progress, &metadata)
         } else {
@@ -1249,6 +1304,11 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
             .inner_mut()
             .context("failed to access device for filesystem operations")?;
 
+        // The new start LBA went into the NTFS boot sector as it was written; its backup follows.
+        ensure_backup_boot_sector(inner_file, part_offset, &mut |m| {
+            log(&progress, LogLevel::Info, m)
+        })?;
+
         // Defragmented-clone partitions (Phase-8 / Step 22f-i) hold a
         // *complete* HFS+/HFSX volume image sized exactly at
         // `imaged_size_bytes`. The volume's primary + alt VHs are already
@@ -1280,7 +1340,9 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
         } else {
             pm.original_size_bytes
         };
-        let needs_resize = export_size != current_fs_bytes;
+        // A trimmed stream can still declare the size it was cut from, as NTFS, exFAT and ext do.
+        let declares_original = pm.compacted && export_size < pm.original_size_bytes;
+        let needs_resize = export_size != current_fs_bytes || declares_original;
         // For compacted HFS/HFS+ restored to original size: the backup stream was
         // trimmed to the last used block, so the partition tail was zero-filled above.
         // We must still call resize (with the same export_size) to write the correct
@@ -1309,11 +1371,17 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
             let mac = matches!(fs_type, PartitionFsType::Hfs | PartitionFsType::HfsPlus);
             if needs_resize || mac {
                 let mut info = |msg: &str| log(&progress, LogLevel::Info, msg);
+                // Measured from what it declares, so one with no resizer is refused, not cut short.
+                let declared = if declares_original {
+                    pm.original_size_bytes
+                } else {
+                    current_fs_bytes
+                };
                 crate::fs::resize_filesystem_from(
                     inner_file,
                     part_offset,
                     pm.partition_type_string.as_deref(),
-                    current_fs_bytes,
+                    declared,
                     export_size,
                     &mut info,
                 )
@@ -1366,6 +1434,15 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
     }
 
     target.flush()?;
+    if !config.target_is_device {
+        // Space skipped at the end of the last partition is part of the image; the padding that
+        // rounds a volume of 256-byte sectors up to 512 is not.
+        let file = target.inner_mut()?;
+        let len = file.metadata()?.len();
+        if len < total_written || is_superfloppy {
+            file.set_len(total_written).context("sizing the image")?;
+        }
+    }
     target.sync_all().context("syncing the target")?;
 
     // Close the file to ensure all writes are committed
@@ -1488,6 +1565,19 @@ fn run_single_file_chd_restore_as_is(
     }
     target.flush().context("failed to flush target")?;
 
+    if metadata.partition_table_type == "MBR" && metadata.partitions.iter().any(|p| p.is_logical) {
+        let inner = target
+            .inner_mut()
+            .context("failed to access target file for the EBRs")?;
+        if restore_missing_ebrs(inner, metadata)? {
+            log(
+                &progress,
+                LogLevel::Info,
+                "Rebuilt the links to the logical partitions, which this backup lacks",
+            );
+        }
+    }
+
     // A packed FAT/NTFS/exFAT body sits shrunk inside its full extent in the
     // CHD; grow it back to the extent, as the per-partition restore does.
     let compacted: Vec<&crate::backup::metadata::PartitionMetadata> = metadata
@@ -1532,6 +1622,10 @@ fn run_single_file_chd_restore_as_is(
             }
         }
         target.flush().context("failed to flush target")?;
+    }
+    // The writer rounds a disk of 256-byte sectors up to 512.
+    if !config.target_is_device && written % 512 != 0 {
+        target.inner_mut()?.set_len(written)?;
     }
     target.sync_all().context("syncing the target")?;
 
@@ -2245,6 +2339,31 @@ fn clonezilla_first_ebr_gap(cz_image: &ClonezillaImage) -> u64 {
         (Some(e), Some(f)) if f > e.start_lba => f - e.start_lba,
         _ => 1,
     }
+}
+
+/// CHD backups made before BKP-002 was fixed hold the logical partitions but not their EBRs; write
+/// them back from the metadata. Does nothing when the chain is there.
+fn restore_missing_ebrs(
+    target: &mut (impl Read + Write + Seek),
+    metadata: &BackupMetadata,
+) -> Result<bool> {
+    let mut mbr = [0u8; 512];
+    target.seek(SeekFrom::Start(0))?;
+    target.read_exact(&mut mbr).context("re-read the MBR")?;
+    let Some(chain) = build_restore_ebr_chain(metadata, &[], Some(&mbr))? else {
+        return Ok(false);
+    };
+    let found = part_tables::mbr::ebr_chain_sectors(target, chain.extended_start_lba)
+        .context("look for the EBRs")?;
+    if !found.is_empty() {
+        return Ok(false);
+    }
+    for (offset, sector) in &chain.ebr_sectors {
+        target.seek(SeekFrom::Start(*offset))?;
+        target.write_all(sector).context("write an EBR")?;
+    }
+    target.flush()?;
+    Ok(true)
 }
 
 /// Where the extended container and its EBRs go after a Clonezilla restore layout.
@@ -3194,6 +3313,50 @@ mod tests {
             partitions: parts,
             bad_sectors: vec![],
             extended_container: None,
+        }
+    }
+
+    #[test]
+    fn unpatchable_label_disks_restore_only_as_they_were() {
+        const MIB: u64 = 1024 * 1024;
+        let unpatchable = [
+            "Apollo",
+            "BSD",
+            "HP-UX LVM",
+            "AIX LVM",
+            "Xbox",
+            "OnTrack Disk Manager",
+            "EZ-Drive",
+            "PC-98",
+        ];
+        for table in unpatchable {
+            let mut metadata = apm_metadata(vec![apm_part(0, 8, 8 * MIB, 4 * MIB)], 16 * MIB);
+            metadata.partition_table_type = table.to_string();
+            let original = [RestorePartitionSize {
+                index: 0,
+                size_choice: RestoreSizeChoice::Original,
+            }];
+            let custom = [RestorePartitionSize {
+                index: 0,
+                size_choice: RestoreSizeChoice::Custom(6 * MIB),
+            }];
+            let orig = RestoreAlignment::Original;
+            assert!(
+                calculate_restore_layout(&metadata, &orig, &original, 64 * MIB).is_ok(),
+                "{table}"
+            );
+            let err = calculate_restore_layout(&metadata, &orig, &custom, 64 * MIB).unwrap_err();
+            assert!(
+                format!("{err}").contains("Original sizes and alignment"),
+                "{table}: {err}"
+            );
+            assert!(calculate_restore_layout(
+                &metadata,
+                &RestoreAlignment::Modern1MB,
+                &original,
+                64 * MIB
+            )
+            .is_err());
         }
     }
 
@@ -4847,6 +5010,42 @@ mod clonezilla_layout_tests {
             let ov = ovs.iter().find(|o| o.index == *idx).unwrap();
             assert_eq!(*start, ov.effective_start_lba(), "logical {idx}");
             assert_eq!(start % 2048, 0, "logical {idx} keeps 1 MiB alignment");
+        }
+    }
+
+    /// A cylinder-aligned disk starts its first partition at LBA 63 and its container off the
+    /// grid's rounding; at original sizes nothing moves, and the disk fits where it came from.
+    #[test]
+    fn original_alignment_moves_nothing_until_a_size_changes() {
+        let mut meta = logical_backup_metadata();
+        meta.alignment.first_partition_lba = 63;
+        meta.alignment.alignment_sectors = 16065;
+        let mut at = 63;
+        for (pm, sectors) in meta.partitions.iter_mut().zip([16002u64, 16002, 32067]) {
+            (pm.start_lba, pm.original_size_bytes) = (at, sectors * 512);
+            at += sectors + 63;
+        }
+        let ext = meta.extended_container.as_mut().unwrap();
+        (ext.start_lba, ext.size_bytes) = (16065, 48195 * 512);
+        let (index, disk) = (ext.mbr_index, 64260 * 512);
+
+        let lay = |sizes: &[RestorePartitionSize], target| {
+            calculate_restore_layout(&meta, &RestoreAlignment::Original, sizes, target)
+        };
+        let ovs = lay(&[], disk).unwrap();
+        assert!(ovs.iter().all(|o| o.new_start_lba.is_none()), "{ovs:?}");
+        let container = ovs.iter().find(|o| o.index == index).unwrap();
+        assert_eq!(container.export_size, 48195 * 512);
+
+        // Shrinking the first one leaves it in place and packs the rest on the grid.
+        let shrunk = [RestorePartitionSize {
+            index: 0,
+            size_choice: RestoreSizeChoice::Custom(8192 * 512),
+        }];
+        let ovs = lay(&shrunk, 200_000 * 512).unwrap();
+        assert_eq!(ovs[0].effective_start_lba(), 63);
+        for o in ovs.iter().filter(|o| o.index == 4 || o.index == 5) {
+            assert_eq!(o.effective_start_lba() % 16065, 0, "{o:?}");
         }
     }
 

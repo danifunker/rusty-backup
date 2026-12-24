@@ -242,7 +242,7 @@ pub fn quit_running_confirm(job: &str) -> crate::controller::ConfirmSpec {
     crate::controller::ConfirmSpec {
         purpose: "quit_running",
         title: "A job is still running".to_string(),
-        message: format!("{job} is still running. Quitting now stops it part way."),
+        message: quit_running_message(job),
         confirm_label: "Quit Anyway".to_string(),
         destructive: true,
     }
@@ -498,6 +498,16 @@ pub fn app_version() -> &'static str {
 /// The one-line notice a tab shows while another tab's job locks its controls.
 pub fn busy_elsewhere_notice(tab: &str) -> String {
     format!("A disk job is running ({tab}); start controls unlock when it finishes.")
+}
+
+/// Why a restart or an elevated relaunch is refused while `job` runs.
+pub fn exit_waits_for(job: &str) -> String {
+    format!("Wait for \"{job}\" to finish before restarting.")
+}
+
+/// What closing the window asks while `job` runs: Keep Running or Quit Anyway.
+pub fn quit_running_message(job: &str) -> String {
+    format!("{job} is still running. Quitting now stops it part way.")
 }
 
 /// The text on the shared progress bar; `full` is the untrimmed size when compaction saves space.

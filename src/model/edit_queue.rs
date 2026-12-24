@@ -235,6 +235,12 @@ fn fresh(
     let Ok(dir) = resolve_dir_by_path(efs, parent) else {
         return Ok(entry.clone());
     };
+    // Listing the folder for each edit is quadratic, so ask for the one name first.
+    if let Ok(Some(k)) = efs.child_by_name(&dir, name) {
+        if k.name == name && k.location == entry.location {
+            return Ok(k);
+        }
+    }
     // The staged node first: CP/M user areas and CBM directories hold one name twice.
     let kids = efs.list_directory(&dir).unwrap_or_default();
     let same_node = kids
@@ -321,6 +327,10 @@ pub fn apply_edit(
             }
 
             if let Some(imp) = rsrc_import {
+                // A host file's Finder info: HFS takes the flags at creation.
+                if opts.finder_flags.is_none() {
+                    opts.finder_flags = imp.finder_flags.map(crate::fs::copy::unregistered);
+                }
                 if !imp.data.is_empty() {
                     opts.resource_fork = Some(ResourceForkSource::Data(imp.data.clone()));
                 }
@@ -416,7 +426,8 @@ pub fn apply_edit(
                 return Err(FilesystemError::AlreadyExists(name.clone()));
             }
             let opts = copy_meta::folder_options(efs.fs_type(), source.as_deref(), dates.as_ref());
-            efs.create_directory(&resolved_parent, name, &opts)?;
+            let created = efs.create_directory(&resolved_parent, name, &opts)?;
+            copy_meta::finish_folder(efs, &created, source.as_deref());
             Ok(())
         }
         StagedEdit::DeleteEntry { parent, entry } => {
@@ -2045,6 +2056,51 @@ mod tests {
         assert_eq!(names, ["Anti-Aliased PICT", "Second", "Third"]);
         let decoy = resolve_dir_by_path(&mut efs, "/Plug-ins/Acquire").unwrap();
         assert!(efs.list_directory(&decoy).unwrap().is_empty());
+    }
+
+    /// Commander's copy: folder flags land, and nothing arrives marked as already registered.
+    #[test]
+    fn copied_and_imported_files_keep_their_icons() {
+        let host = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(host.path(), b"abc").unwrap();
+        let mut buf = create_blank_hfs(8 * MIB, 4096, "Icons").unwrap();
+        let mut efs = HfsFilesystem::open(Cursor::new(&mut buf), 0).unwrap();
+
+        let mut folder = mkdir_edit("/", "Games");
+        let mut copied = add_edit("/", "Copied", host.path());
+        let mut imported = add_edit("/", "Imported", host.path());
+        if let StagedEdit::CreateDirectory { source, .. } = &mut folder {
+            let mut e = FileEntry::new_directory("Games".into(), "/Games".into(), 9);
+            e.finder_flags = Some(0x0500);
+            *source = Some(Box::new(e));
+        }
+        if let StagedEdit::AddFile { source, .. } = &mut copied {
+            let mut e = FileEntry::new_file("Copied".into(), "/Copied".into(), 3, 10);
+            e.finder_flags = Some(0x2100);
+            *source = Some(Box::new(e));
+        }
+        if let StagedEdit::AddFile { resource_fork, .. } = &mut imported {
+            *resource_fork = Some(fs_mac::resource_fork::ImportedResourceFork {
+                data: b"BNDL".to_vec(),
+                data_fork: None,
+                type_code: Some(*b"APPL"),
+                creator_code: Some(*b"GAME"),
+                name: None,
+                finder_flags: Some(0x2100),
+            });
+        }
+        for e in [&folder, &copied, &imported] {
+            apply_edit(&mut efs, e).unwrap();
+        }
+        let root = efs.root().unwrap();
+        let flags: Vec<(String, Option<u16>)> = efs
+            .list_directory(&root)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.name, e.finder_flags))
+            .collect();
+        let want = [("Copied", 0x2000), ("Games", 0x0400), ("Imported", 0x2000)];
+        assert_eq!(flags, want.map(|(n, f)| (n.to_string(), Some(f))));
     }
 
     /// Nested slash names, e.g. `MacDRUMS Instruments/Tracks/ Med Rock (Set 1)`.

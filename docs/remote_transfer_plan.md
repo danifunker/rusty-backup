@@ -267,7 +267,7 @@ Stage edits into a destination session queue (deferred; diff happens only at App
   StageUpload{session, dest_parent, name} + bytes   # desktop -> remote staging blob; queue AddFile
   StageCopyLocal{session, src_img, src_path, dest_parent, name}  # ON-DEVICE, no round-trip
   StageMkdir{session, parent, name}
-  StageDelete{session, parent, entry}
+  StageDelete{session, parent, name, recursive}     # CAP_DELETE; a failed Apply keeps what landed
 
 Commit
   Apply{session}                       -> emits Progress*, then Done    # open-once, replay, sync, commit
@@ -636,7 +636,7 @@ removable-media round-trip proving the native format first (cb-dos Phases 2–4)
   duplicate-without-force errors, staging auto-cleaned; a local `ls` of the same file confirms the daemon
   committed real changes. **Phase-1 caveats / deferred:** `Apply` writes the live image like the local CLI
   (no atomic-batch / recoverable queue yet — plan §6/§13.2); sessions are per-connection (no idle-timeout
-  reuse); `put --zero` / `--boot`, `rm` (`StageDelete`), and `StageCopyLocal` (on-device remote→remote)
+  reuse); `put --zero` / `--boot` and `StageCopyLocal` (on-device remote→remote)
   come with Phase 2.
 - **Phase 2 — host-FS browse + remote→remote (Family F). — DONE (loopback-validated).** `ListHostDir` +
   `HostStat` (sandboxed to root) let `rb-cli ls rb://host/` browse the daemon's host filesystem; `ls`

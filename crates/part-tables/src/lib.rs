@@ -14,6 +14,10 @@
 //! | `x68k` | [`x68k`] | Sharp X68000 (Human68k) partition table |
 //! | `solaris-x86` | [`solaris_x86`] | Solaris x86 VTOC inside an MBR partition |
 //! | `lvm` | [`lvm`] | AIX and HP-UX LVM volume groups |
+//! | `md` | [`md`] | Linux software RAID members |
+//! | `xbox` | [`xbox`] | Xbox / Xbox 360 fixed drive layouts and 360 memory units |
+//! | `ddo` | [`ddo`] | OnTrack Disk Manager and EZ-Drive overlay disks |
+//! | `pc98` | [`pc98`] | NEC PC-98 hard disks |
 //!
 //! [`PartitionError`], [`PartitionSizeOverride`] and the [`lif`] probe are always built.
 //! Detection across schemes, resizing, restore patching and disk builders are the host
@@ -27,18 +31,26 @@ mod size_override;
 
 #[cfg(feature = "apm")]
 pub mod apm;
+#[cfg(feature = "apollo")]
+pub mod apollo;
 #[cfg(feature = "atari")]
 pub mod atari;
 #[cfg(feature = "bsd")]
 pub mod bsd;
+#[cfg(feature = "ddo")]
+pub mod ddo;
 #[cfg(feature = "gpt")]
 pub mod gpt;
 #[cfg(feature = "lvm")]
 pub mod lvm;
 #[cfg(feature = "mbr")]
 pub mod mbr;
+#[cfg(feature = "md")]
+pub mod md;
 #[cfg(feature = "next")]
 pub mod next;
+#[cfg(feature = "pc98")]
+pub mod pc98;
 #[cfg(feature = "rdb")]
 pub mod rdb;
 #[cfg(feature = "sgi")]
@@ -51,6 +63,8 @@ pub mod solaris_x86;
 pub mod sun;
 #[cfg(feature = "x68k")]
 pub mod x68k;
+#[cfg(feature = "xbox")]
+pub mod xbox;
 
 pub use size_override::PartitionSizeOverride;
 

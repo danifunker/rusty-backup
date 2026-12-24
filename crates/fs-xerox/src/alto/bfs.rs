@@ -900,7 +900,6 @@ mod tests {
     fn editable_create_delete_persists_to_pdi() {
         use super::super::write::create_blank;
         use super::super::{pdi, FsFamily, Geometry};
-        use std::io::Write as _;
 
         let geom = Geometry {
             family: FsFamily::Diablo,
@@ -912,10 +911,10 @@ mod tests {
             label_bytes: 16,
             data_bytes: 512,
         };
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        tmp.write_all(&pdi::write(&create_blank(geom).unwrap()))
-            .unwrap();
-        let path = tmp.path().to_path_buf();
+        // Not a `NamedTempFile`: its open handle would stop Windows replacing the image.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack.pdi");
+        std::fs::write(&path, pdi::write(&create_blank(geom).unwrap())).unwrap();
         let payload = b"persisted through the editable trait".to_vec();
 
         // create + sync
@@ -974,7 +973,6 @@ mod tests {
     fn editable_rename_persists_to_pdi() {
         use super::super::write::create_blank;
         use super::super::{pdi, FsFamily, Geometry};
-        use std::io::Write as _;
 
         let geom = Geometry {
             family: FsFamily::Diablo,
@@ -986,10 +984,10 @@ mod tests {
             label_bytes: 16,
             data_bytes: 512,
         };
-        let mut tmp = tempfile::NamedTempFile::new().unwrap();
-        tmp.write_all(&pdi::write(&create_blank(geom).unwrap()))
-            .unwrap();
-        let path = tmp.path().to_path_buf();
+        // Not a `NamedTempFile`: its open handle would stop Windows replacing the image.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack.pdi");
+        std::fs::write(&path, pdi::write(&create_blank(geom).unwrap())).unwrap();
         let payload = b"renamed through the editable trait".to_vec();
 
         // create OLD.TXT and capture its serial number for an identity check.

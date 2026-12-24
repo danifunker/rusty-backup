@@ -613,7 +613,7 @@ fn single_partition_mbr(fs_len: u64, type_byte: u8) -> Result<([u8; 512], u64)> 
         bail!("filesystem too large for an MBR wrapper");
     }
     let mbr = part_tables::mbr::build_minimal_mbr(
-        0xDEADBEEF,
+        crate::partition::provision::fresh_disk_signature(),
         &[(type_byte, MBR_ALIGN_SECTORS, fs_sectors as u32, true)],
         16,
         63,
@@ -676,7 +676,12 @@ fn apply_disk_block(path: &std::path::Path, disk: &DiskBlock) -> Result<()> {
                 .checked_mul(ALIGN_SECTORS)
                 .ok_or_else(|| anyhow!("partition layout overflowed u32 LBA"))?;
         }
-        let mbr = part_tables::mbr::build_minimal_mbr(0xDEADBEEF, &entries, 16, 63);
+        let mbr = part_tables::mbr::build_minimal_mbr(
+            crate::partition::provision::fresh_disk_signature(),
+            &entries,
+            16,
+            63,
+        );
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&mbr)?;
         file.set_len(u64::from(cursor_lba) * 512)?;

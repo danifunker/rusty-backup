@@ -349,6 +349,16 @@ fn wrap_params(
     form: &WrapForm,
     target_size: u64,
 ) -> Result<WrapParams, String> {
+    // A view sends 0 for a field left blank or unreadable, so the last keystroke's value is
+    // never written unseen (W32-011).
+    if form.table_kind == TableKind::Mbr && form.type_byte == 0 {
+        return Err(
+            "Enter the partition type as two hex digits (00 marks an unused entry).".into(),
+        );
+    }
+    if form.alignment == WrapAlign::Custom && form.custom_alignment_sectors == 0 {
+        return Err("Enter the alignment in sectors.".into());
+    }
     let alignment = form.alignment();
     let first_byte = alignment.first_partition_lba() * 512;
     // GPT keeps its backup header and entries in the disk's last 33 sectors.

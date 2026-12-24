@@ -3,7 +3,7 @@
 [package]
 name = "rusty-backup-gtk"
 version = "0.1.0"
-description = "Rusty Backup, the GTK4 front end: back up, restore and inspect vintage disk images"
+description = "Rusty Backup: back up, restore and inspect vintage disk images"
 edition = "2021"
 license = "AGPL-3.0"
 publish = false
@@ -29,8 +29,8 @@ maintainer = "Dani <dani@funkervogt.com>"
 copyright = "2025-2026, Dani <dani@funkervogt.com>"
 license-file = ["../../LICENSE", "0"]
 extended-description = """\
-The GTK4 / libadwaita front end of Rusty Backup: back up, restore and inspect \
-vintage computer disk images, with partition resizing and CHD compression."""
+Rusty Backup: back up, restore and inspect vintage computer disk images, with \
+partition resizing and CHD compression."""
 section = "utils"
 priority = "optional"
 assets = [

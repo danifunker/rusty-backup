@@ -158,7 +158,7 @@ fn start(mtm: MainThreadMarker) {
     let ticked = wake.clone();
     let app = MainWindow::open(
         AppKitHost::get(mtm),
-        "Rusty Backup (AppKit preview)",
+        "Rusty Backup",
         wake,
         Box::new(move || ticked.ticked()),
     );

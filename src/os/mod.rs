@@ -40,6 +40,8 @@ pub mod win_install;
 
 pub mod windows_gui;
 
+pub mod device_rw;
+
 pub mod wakelock;
 
 #[cfg(feature = "rust173-polyfill")]
@@ -535,6 +537,14 @@ fn sync_committed(file: &File) -> io::Result<()> {
 fn sync_fallback(file: &File, original: io::Error) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     const ENOTTY: i32 = 25;
+
+    #[cfg(target_os = "macos")]
+    {
+        // DKIOCSYNCHRONIZECACHE: what F_FULLFSYNC does for a file, asked of the drive itself.
+        const SYNC_DRIVE_CACHE: libc::c_ulong = 0x2000_6416;
+        // SAFETY: as below; this request takes no argument. A drive without a cache refuses it.
+        unsafe { libc::ioctl(file.as_raw_fd(), SYNC_DRIVE_CACHE) };
+    }
 
     // SAFETY: the descriptor is owned by `file` and stays open for the call.
     let rc = unsafe { libc::fsync(file.as_raw_fd()) };

@@ -3,6 +3,12 @@ mod free;
 mod rows;
 mod superfloppy;
 use part_tables::apm;
+use part_tables::apollo::ApolloDiskLabel;
+use part_tables::ddo::DriveOverlay;
+use part_tables::pc98::Pc98Table;
+use part_tables::xbox::XboxDiskLayout;
+/// `partition_type_string` of a Domain/OS logical volume.
+pub const APOLLO_LV_TYPE: &str = "apollo-lv";
 use part_tables::atari;
 use part_tables::bsd;
 pub mod editor;
@@ -49,13 +55,14 @@ pub use alignment::{detect_alignment, AlignmentType, PartitionAlignment};
 pub use free::{
     free_regions, free_regions_from_ranges, largest_free_region, parse_size, FreeRegion,
 };
+pub(crate) use rows::is_lvm_type;
 use rows::{
-    bsd_partitions, hpux_lvm_partitions, lvm_rows, mbr_partitions, solaris_slice_partitions,
-    ts_map_partitions,
+    apollo_partitions, bsd_partitions, hpux_lvm_partitions, lvm_rows, mbr_partitions,
+    pc98_partitions, solaris_slice_partitions, ts_map_partitions, xbox_partitions,
 };
 pub use rows::{
-    is_volume_view, partitions_with_volumes, volume_rows, BSD_LIF_ROW_INDEX, LVM2_INDEX_BASE,
-    LVM2_ROW, LVM_UNAVAILABLE, SOLARIS_MBR_INDEX_BASE,
+    is_volume_view, partitions_with_volumes, volume_rows, APOLLO_RESERVED_ROW_INDEX,
+    BSD_LIF_ROW_INDEX, LVM2_INDEX_BASE, LVM2_ROW, LVM_UNAVAILABLE, MD_ROW, SOLARIS_MBR_INDEX_BASE,
 };
 use superfloppy::{
     detect_superfloppy, is_floppy_size, probe_apm_without_ddr, qnx2_one_based_starts,
@@ -113,6 +120,17 @@ pub enum PartitionTable {
     /// BSD `struct disklabel` on a dedicated disk (NetBSD/hp300 behind a LIF boot
     /// volume, others at sector 1); read-only, see `src/partition/bsd.rs`.
     Bsd(BsdDiskLabel),
+    /// Apollo Domain/OS physical-volume label listing the disk's logical volumes; read-only,
+    /// see `part_tables::apollo`.
+    Apollo(ApolloDiskLabel),
+    /// Xbox / Xbox 360 drive or 360 memory unit: fixed offsets, no table on disk; read-only,
+    /// see `part_tables::xbox`.
+    Xbox(XboxDiskLayout),
+    /// OnTrack Disk Manager or EZ-Drive disk: the table behind the overlay's decoy; read-only,
+    /// see `part_tables::ddo`.
+    Overlay(DriveOverlay),
+    /// NEC PC-98 hard disk; read-only table, see `part_tables::pc98`.
+    Pc98(Pc98Table),
     /// HP-UX LVM physical volume (HP-UX 10.x / 11.x), single-disk groups only;
     /// see `src/partition/lvm/hpux.rs`.
     HpuxLvm(HpuxLvm),
@@ -362,6 +380,23 @@ pub fn is_known_layout(expected: &str) -> bool {
                 .any(|(a, _)| normalise_layout(a) == want))
 }
 
+/// Whether sector 0 starts an MBR or GPT whose partitions all lie on the disk.
+fn has_sound_table(sector0: &[u8; 512], reader: &mut (impl Read + Seek), size: u64) -> bool {
+    let Ok(mbr) = Mbr::parse(sector0) else {
+        return false;
+    };
+    if mbr.is_protective_gpt() {
+        return Gpt::parse(reader).is_ok();
+    }
+    let entries = mbr.active_entries();
+    !entries.is_empty()
+        && (0..4).all(|i| sector0[446 + i * 16] & 0x7F == 0)
+        && entries.iter().all(|e| {
+            let end = u64::from(e.start_lba) + u64::from(e.total_sectors);
+            e.start_lba > 0 && e.total_sectors > 0 && end <= size / 512
+        })
+}
+
 impl PartitionTable {
     /// Detect and parse the partition table from a readable+seekable source.
     pub fn detect(reader: &mut (impl Read + Seek)) -> Result<Self, RustyBackupError> {
@@ -417,6 +452,18 @@ impl PartitionTable {
         }
         if let Some(label) = BsdDiskLabel::detect(reader) {
             return Ok(PartitionTable::Bsd(label));
+        }
+        if let Some(label) = ApolloDiskLabel::detect(reader) {
+            return Ok(PartitionTable::Apollo(label));
+        }
+        if let Some(layout) = XboxDiskLayout::detect(reader) {
+            return Ok(PartitionTable::Xbox(layout));
+        }
+        if let Some(overlay) = DriveOverlay::detect(reader) {
+            return Ok(PartitionTable::Overlay(overlay));
+        }
+        if let Some(table) = Pc98Table::detect(reader) {
+            return Ok(PartitionTable::Pc98(table));
         }
         reader
             .seek(SeekFrom::Start(0))
@@ -562,10 +609,25 @@ impl PartitionTable {
         let size_bytes = reader
             .seek(SeekFrom::End(0))
             .map_err(RustyBackupError::Io)?;
-        if lvm::linux::detect(reader, 0, size_bytes).is_some() {
+        // A sound table wins: the label before its first partition is left from an earlier use.
+        let has_table = has_sound_table(&mbr_data, reader, size_bytes);
+        if !has_table && lvm::linux::detect(reader, 0, size_bytes).is_some() {
             return Ok(PartitionTable::None {
                 size_bytes,
                 fs_hint: "Linux LVM".to_string(),
+            });
+        }
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(RustyBackupError::Io)?;
+
+        // A whole-disk RAID member whose superblock comes first: its volume lists after it.
+        if !has_table
+            && part_tables::md::detect(reader, 0, size_bytes).is_some_and(|m| m.data_offset > 0)
+        {
+            return Ok(PartitionTable::None {
+                size_bytes,
+                fs_hint: "Linux RAID".to_string(),
             });
         }
         reader
@@ -673,7 +735,9 @@ impl PartitionTable {
         let raw = info.index as u32;
         match self {
             // fdisk: primaries 1-4, logicals from 5; `index` is 0-3 then 4+j.
-            PartitionTable::Mbr(_) | PartitionTable::Ahdi(_) => Some(raw + 1),
+            PartitionTable::Mbr(_) | PartitionTable::Ahdi(_) | PartitionTable::Overlay(_) => {
+                Some(raw + 1)
+            }
             // diskutil's `sN` counts map entries from 1.
             PartitionTable::Apm(_) | PartitionTable::ApmTs(_) => Some(raw + 1),
             // IRIX `fx` and Sun `format(1M)` both number from 0.
@@ -685,6 +749,9 @@ impl PartitionTable {
             // NeXTSTEP names slots by letter; the number behind `a` is 0.
             PartitionTable::Next(_)
             | PartitionTable::Bsd(_)
+            | PartitionTable::Apollo(_)
+            | PartitionTable::Xbox(_)
+            | PartitionTable::Pc98(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_) => Some(raw),
             // Solaris `format(1M)` numbers slices from 0 and `index` keeps the
@@ -709,6 +776,10 @@ impl PartitionTable {
                 | PartitionTable::Sun(_)
                 | PartitionTable::Next(_)
                 | PartitionTable::Bsd(_)
+                | PartitionTable::Apollo(_)
+                | PartitionTable::Xbox(_)
+                | PartitionTable::Overlay(_)
+                | PartitionTable::Pc98(_)
                 | PartitionTable::HpuxLvm(_)
                 | PartitionTable::AixLvm(_)
                 | PartitionTable::SolarisX86 { .. }
@@ -899,6 +970,10 @@ impl PartitionTable {
                 })
                 .collect(),
             PartitionTable::Bsd(label) => bsd_partitions(label),
+            PartitionTable::Apollo(label) => apollo_partitions(label),
+            PartitionTable::Xbox(layout) => xbox_partitions(layout),
+            PartitionTable::Overlay(overlay) => mbr_partitions(&overlay.mbr),
+            PartitionTable::Pc98(table) => pc98_partitions(table),
             PartitionTable::HpuxLvm(lvm) => hpux_lvm_partitions(lvm),
             PartitionTable::AixLvm(lvm) => {
                 lvm_rows("AIX LVM", &lvm.volumes, lvm.pp_start, Vec::new())
@@ -1076,6 +1151,8 @@ impl PartitionTable {
                 // Apple Lisa: the tag-bearing DC42/DART container is opened as a
                 // whole by the Lisa driver, so route the hint through the string.
                 let is_lisa = fs_hint == "lisafs";
+                // Any other raw ProFile image: opened whole, its volume located inside.
+                let is_profile = fs_hint == "profile";
                 let display_name = if is_amiga_dos || is_amiga_sfs || is_amiga_pfs3 {
                     let b = fs_hint.as_bytes();
                     let raw = u32::from_be_bytes([b[0], b[1], b[2], b[4] - b'0']);
@@ -1086,6 +1163,8 @@ impl PartitionTable {
                     "Amiga NDOS (no filesystem)".to_string()
                 } else if is_lisa {
                     "Apple Lisa File System".to_string()
+                } else if is_profile {
+                    "Lisa ProFile".to_string()
                 } else {
                     fs_hint.clone()
                 };
@@ -1105,6 +1184,7 @@ impl PartitionTable {
                         || is_human68k
                         || is_amiga_ndos
                         || is_lisa
+                        || is_profile
                     {
                         Some(fs_hint.clone())
                     } else {
@@ -1212,6 +1292,10 @@ impl PartitionTable {
             PartitionTable::Sun(_) => "Sun",
             PartitionTable::Next(_) => "NeXT",
             PartitionTable::Bsd(_) => "BSD",
+            PartitionTable::Apollo(_) => "Apollo",
+            PartitionTable::Xbox(_) => "Xbox",
+            PartitionTable::Overlay(o) => o.kind.name(),
+            PartitionTable::Pc98(_) => "PC-98",
             PartitionTable::HpuxLvm(_) => "HP-UX LVM",
             PartitionTable::AixLvm(_) => "AIX LVM",
             PartitionTable::SolarisX86 { .. } => "Solaris-x86",
@@ -1236,6 +1320,7 @@ impl PartitionTable {
     pub fn disk_signature(&self) -> u32 {
         match self {
             PartitionTable::Mbr(mbr) => mbr.disk_signature,
+            PartitionTable::Overlay(o) => o.mbr.disk_signature,
             PartitionTable::Gpt { protective_mbr, .. } => protective_mbr.disk_signature,
             PartitionTable::Apm(_)
             | PartitionTable::ApmTs(_)
@@ -1245,6 +1330,9 @@ impl PartitionTable {
             | PartitionTable::Sun(_)
             | PartitionTable::Next(_)
             | PartitionTable::Bsd(_)
+            | PartitionTable::Apollo(_)
+            | PartitionTable::Xbox(_)
+            | PartitionTable::Pc98(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::SolarisX86 { .. }
@@ -1316,6 +1404,10 @@ mod type_name_parity {
             PartitionTable::HpuxLvm(_) => 14,
             PartitionTable::AixLvm(_) => 15,
             PartitionTable::ApmTs(_) => 16,
+            PartitionTable::Apollo(_) => 17,
+            PartitionTable::Xbox(_) => 18,
+            PartitionTable::Overlay(_) => 19,
+            PartitionTable::Pc98(_) => 20,
         }
     }
 

@@ -676,7 +676,10 @@ impl Handler for ResizeImageWindow {
                 _ => A::Close,
             }
         } else if code == BN_CLICKED && from == self.open_result {
-            A::OpenResult
+            self.apply(A::OpenResult);
+            // Only the app's tick takes the request, and nothing runs now to wake it.
+            crate::app::tick();
+            return;
         } else {
             return;
         };

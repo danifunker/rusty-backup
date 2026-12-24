@@ -103,7 +103,9 @@ impl LayoutBar {
 
     /// The bar's total size in bytes, for drawing two bars to one scale.
     pub fn total_bytes(&self) -> u64 {
-        self.segments.iter().map(|s| s.size_bytes).sum()
+        self.segments
+            .iter()
+            .fold(0, |n, s| n.saturating_add(s.size_bytes))
     }
 }
 

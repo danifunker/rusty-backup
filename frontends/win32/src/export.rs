@@ -17,8 +17,8 @@ use windows::Win32::UI::Controls::NMHDR;
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, SendMessageW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
     BS_AUTORADIOBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL,
-    CB_RESETCONTENT, CB_SETCURSEL, EN_CHANGE, ES_NUMBER, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WS_EX_CLIENTEDGE, WS_GROUP, WS_TABSTOP, WS_VSCROLL,
+    CB_RESETCONTENT, CB_SETCURSEL, EN_CHANGE, EN_KILLFOCUS, ES_NUMBER, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WS_EX_CLIENTEDGE, WS_GROUP, WS_TABSTOP, WS_VSCROLL,
 };
 
 use crate::chd::{ChdControl, ChdIds};
@@ -328,7 +328,9 @@ impl ExportWindow {
             } else {
                 cfg.effective_size() / (1024 * 1024)
             };
-            if ui::text(row.mib).trim().parse::<u64>().ok() != Some(shown) {
+            // The clamped size comes back once the field is left, not under the user's typing.
+            let typed = ui::text(row.mib).trim().parse::<u64>().ok();
+            if typed != Some(shown) && !ui::focused(row.mib) {
                 ui::set_text(row.mib, &shown.to_string());
             }
         }
@@ -453,7 +455,10 @@ impl Handler for ExportWindow {
                     Some(m) => m,
                     None => return,
                 }
-            } else if code == EN_CHANGE && from == r.mib {
+            } else if (code == EN_CHANGE || code == EN_KILLFOCUS)
+                && from == r.mib
+                && ui::enabled(r.mib)
+            {
                 SizeMode::Custom
             } else {
                 return;

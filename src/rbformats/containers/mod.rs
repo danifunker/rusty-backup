@@ -22,7 +22,7 @@
 //! crate dependency.
 
 // The decoders live in the `dsk-floppy` crate; this module keeps the detection and dispatch.
-use dsk_floppy::{atr, d88, dim, edsk, floppy_geom, hdm, msa, xdf};
+use dsk_floppy::{atr, cqm, d88, dim, edsk, floppy_geom, hdm, imd, msa, td0, xdf};
 // Moved to the `fs-apple2` crate (shared with Apple DOS 3.3); re-exported so existing paths keep working.
 
 use std::io::{Cursor, Read, Seek};
@@ -61,6 +61,13 @@ pub enum ContainerKind {
     /// Atari 8-bit ATR — a 16-byte header in front of the raw sector body.
     /// The edit round-trip is a trivial strip / wrap (no geometry math).
     Atr,
+    /// Dave Dunfield's ImageDisk `.imd`: an ASCII header, then per-track sector
+    /// records. Read-only; sectors are placed by physical side and sector number.
+    Imd,
+    /// Sydex TeleDisk `.td0`, plain or with advanced compression. Read-only.
+    Td0,
+    /// Sydex CopyQM `.cqm`. Read-only.
+    Cqm,
     /// Pass-through: the bytes are already a flat sector stream.
     Raw,
 }
@@ -76,6 +83,9 @@ impl ContainerKind {
             ContainerKind::Hdm => "PC-98 HDM",
             ContainerKind::Dim => "DiskExplorer DIM",
             ContainerKind::Atr => "Atari ATR",
+            ContainerKind::Imd => "ImageDisk IMD",
+            ContainerKind::Td0 => "TeleDisk TD0",
+            ContainerKind::Cqm => "CopyQM CQM",
             ContainerKind::Raw => "Raw",
         }
     }
@@ -103,6 +113,15 @@ pub fn detect_container_kind(head: &[u8], path: Option<&Path>) -> ContainerKind 
     }
     if edsk::looks_like_edsk_header(head) {
         return ContainerKind::Edsk;
+    }
+    if imd::looks_like_imd(head) {
+        return ContainerKind::Imd;
+    }
+    if td0::looks_like_td0(head) {
+        return ContainerKind::Td0;
+    }
+    if cqm::looks_like_cqm(head) {
+        return ContainerKind::Cqm;
     }
     // ATR's 0x0296 magic is specific; check it before the looser D88 disk-
     // name sniff (which can otherwise claim an ATR header).
@@ -172,6 +191,18 @@ pub fn open_container_bytes(
         ContainerKind::Atr => {
             let flat = atr::decode_atr_bytes(&bytes)?;
             Ok((ContainerKind::Atr, Box::new(Cursor::new(flat))))
+        }
+        ContainerKind::Imd => {
+            let flat = imd::decode_imd_bytes(&bytes)?.image;
+            Ok((ContainerKind::Imd, Box::new(Cursor::new(flat))))
+        }
+        ContainerKind::Td0 => {
+            let flat = td0::decode_td0_bytes(&bytes)?.image;
+            Ok((ContainerKind::Td0, Box::new(Cursor::new(flat))))
+        }
+        ContainerKind::Cqm => {
+            let flat = cqm::decode_cqm_bytes(&bytes)?.image;
+            Ok((ContainerKind::Cqm, Box::new(Cursor::new(flat))))
         }
         ContainerKind::Raw => Ok((ContainerKind::Raw, Box::new(Cursor::new(bytes)))),
     }
@@ -417,6 +448,21 @@ fn encode_any_floppy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imd_is_detected_and_decoded_by_side_and_number() {
+        // One side-1 track of two 128-byte sectors, numbered 2 then 1, its head map saying F2h.
+        let mut f = b"IMD 1.18: 01/04/1987 12:00:00\r\n\x1A".to_vec();
+        f.extend_from_slice(&[5, 0, 0x41, 2, 0, 2, 1, 0xF2, 0xF2, 2, 0xBB, 2, 0xAA]);
+        assert_eq!(detect_container_kind(&f, None), ContainerKind::Imd);
+        let (kind, mut r) = open_container_bytes(f, None).unwrap();
+        assert_eq!(kind, ContainerKind::Imd);
+        let mut flat = Vec::new();
+        r.read_to_end(&mut flat).unwrap();
+        // Side 0 is absent and zero-filled; side 1 holds sector 1 (AA) then 2 (BB).
+        assert_eq!(flat.len(), 4 * 128);
+        assert_eq!((flat[0], flat[256], flat[384]), (0, 0xAA, 0xBB));
+    }
 
     #[test]
     fn raw_passthrough_round_trips() {

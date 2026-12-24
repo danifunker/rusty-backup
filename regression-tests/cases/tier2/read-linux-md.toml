@@ -1,0 +1,53 @@
+# Tier 2 - one member of a Linux software RAID array (mdadm).
+#
+# Mirrors read from one disk; the other levels say which disks are missing. See tests/fixtures/md/README.md.
+
+[meta]
+tier = 2
+group = "fs.read.linux-md"
+description = "List and read the volumes on a single Linux RAID member."
+
+[[case]]
+id = "read.md.list"
+description = "Each array member lists as a volume after its partition"
+fixture = "part.md.parts"
+[[case.step]]
+args = ["inspect", "{fixture}"]
+expect_exit = 0
+stdout_contains = ["Linux md mirror (RAID-1)", "Linux md parity (RAID-5)", "Linux md ten (RAID-10)", "Linux md md4 (RAID-0)"]
+
+[[case]]
+id = "read.md.raid1"
+description = "A file on one side of a RAID-1 with metadata 1.2 extracts exactly"
+fixture = "part.md.parts"
+[[case.step]]
+args = ["get", "{fixture}@5", "/numbers.txt", "{scratch}/n.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/n.txt", sha256 = "67235281ebbe500c400cb9fd79407125d547975f9fffe671917e0a8000df7dd3" }]
+
+[[case]]
+id = "read.md.raid10"
+description = "A file on one side of a near-2 RAID-10 with metadata 1.0 extracts exactly"
+fixture = "part.md.parts"
+[[case.step]]
+args = ["get", "{fixture}@7", "/numbers.txt", "{scratch}/n.txt"]
+expect_exit = 0
+file_sha256 = [{ path = "{scratch}/n.txt", sha256 = "67235281ebbe500c400cb9fd79407125d547975f9fffe671917e0a8000df7dd3" }]
+
+[[case]]
+id = "refuse.md.raid5"
+description = "A RAID-5 member says which array it belongs to and that the others are needed"
+fixture = "part.md.parts"
+[[case.step]]
+args = ["ls", "{fixture}@6"]
+expect_exit = 1
+stderr_contains = ["disk 1 of 3", "RAID-5"]
+
+[[case]]
+id = "read.md.lvm"
+description = "LVM2 volumes inside a whole-disk RAID-1 member list and read"
+fixture = "part.md.whole-lvm"
+[[case.step]]
+args = ["ls", "{fixture}@2"]
+expect_exit = 0
+stdout_contains = ["BIG.BIN", "README.TXT"]

@@ -243,6 +243,140 @@ pub fn is_d88_path(path: &Path) -> bool {
     matches!(f.read(&mut head), Ok(n) if n >= 0x24) && looks_like_d88_header(&head)
 }
 
+/// True for an ImageDisk floppy (`.imd` and the `IMD ` header line).
+pub fn is_imd_path(path: &Path) -> bool {
+    let ext_ok = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("imd"));
+    if !ext_ok {
+        return false;
+    }
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 4];
+    matches!(f.read(&mut head), Ok(4)) && dsk_floppy::imd::looks_like_imd(&head)
+}
+
+/// The disk inside a PC-98 emulator's image (`.hdi`, `.nhd`, `.hdd`, `.fdi`), by its header.
+pub fn pc98_image_payload(path: &Path) -> Option<dsk_vm::pc98::Payload> {
+    let head = crate::compat::read_head(path, dsk_vm::pc98::HEADER_LEN).ok()?;
+    dsk_vm::pc98::payload(&head, std::fs::metadata(path).ok()?.len())
+}
+
+/// True for a TeleDisk image; its header carries a CRC, so the name doesn't matter.
+pub fn is_td0_path(path: &Path) -> bool {
+    crate::compat::read_head(path, 12).is_ok_and(|h| dsk_floppy::td0::looks_like_td0(&h))
+}
+
+/// True for a CopyQM image; its header carries a checksum, so the name doesn't matter.
+pub fn is_cqm_path(path: &Path) -> bool {
+    crate::compat::read_head(path, 133).is_ok_and(|h| dsk_floppy::cqm::looks_like_cqm(&h))
+}
+
+/// Floppies hold a few megabytes at most, so a bigger file is no track dump.
+const MAX_TRACK_DUMP: u64 = 8 << 20;
+
+/// True for a TRS-80 JV3 / DMK, Oric `MFM_DISK` or SAM Coupe SAD image.
+pub fn is_track_dump_path(path: &Path) -> bool {
+    use dsk_floppy::track_bytes as t;
+    let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else {
+        return false;
+    };
+    let Ok(head) = crate::compat::read_head(path, 32) else {
+        return false;
+    };
+    if len > MAX_TRACK_DUMP {
+        return false;
+    }
+    if t::looks_like_mfm_disk(&head) || t::looks_like_sad(&head) {
+        return true;
+    }
+    // JV3 and DMK have no magic, so the name has to allow them too.
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let named = ["jv3", "dmk", "dsk"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e));
+    named
+        && (t::looks_like_dmk(&head, len)
+            || std::fs::read(path).is_ok_and(|bytes| t::looks_like_jv3(&bytes)))
+}
+
+/// Decode a file [`is_track_dump_path`] accepts, recording its suspect sectors.
+fn decode_track_dump_path(path: &Path) -> Result<Vec<u8>> {
+    use dsk_floppy::track_bytes as t;
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let (what, disk) = if t::looks_like_sad(&bytes) {
+        return Ok(t::sad_payload(&bytes)?.to_vec());
+    } else if t::looks_like_mfm_disk(&bytes) {
+        ("MFM_DISK", t::decode_mfm_disk_bytes(&bytes))
+    } else if t::looks_like_dmk(&bytes, bytes.len() as u64) {
+        ("DMK", t::decode_dmk_bytes(&bytes))
+    } else {
+        ("JV3", t::decode_jv3_bytes(&bytes))
+    };
+    let disk = disk.with_context(|| format!("decode {what} {}", path.display()))?;
+    Ok(record_sector_dump(path, what, disk))
+}
+
+/// True for an Apple II nibble dump (`.nib` / `.nb2`) of the right size.
+pub fn is_nib_path(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str());
+    ext.is_some_and(|e| e.eq_ignore_ascii_case("nib") || e.eq_ignore_ascii_case("nb2"))
+        && std::fs::metadata(path).is_ok_and(|m| {
+            crate::compat::read_head(path, 512)
+                .is_ok_and(|h| dsk_apple::nib::looks_like_nib(m.len(), &h))
+        })
+}
+
+/// Decode an ImageDisk file, recording its suspect sectors the way a flux decode records them.
+pub fn decode_imd_path(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).with_context(|| format!("read IMD {}", path.display()))?;
+    let imd = dsk_floppy::imd::decode_imd_bytes(&bytes)
+        .with_context(|| format!("decode IMD {}", path.display()))?;
+    Ok(record_sector_dump(path, "IMD", imd))
+}
+
+/// Decode a TeleDisk file the same way.
+pub fn decode_td0_path(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).with_context(|| format!("read TD0 {}", path.display()))?;
+    let td0 = dsk_floppy::td0::decode_td0_bytes(&bytes)
+        .with_context(|| format!("decode TD0 {}", path.display()))?;
+    Ok(record_sector_dump(path, "TD0", td0))
+}
+
+fn record_sector_dump(path: &Path, what: &str, imd: dsk_floppy::imd::ImdDisk) -> Vec<u8> {
+    use dsk_floppy::imd::ImdFault;
+    use dsk_flux::flux::{DecodedDisk, SectorFault};
+    let faults = imd
+        .faults
+        .iter()
+        .map(|&(c, h, r, f)| {
+            let f = match f {
+                ImdFault::Missing => SectorFault::Missing,
+                ImdFault::DataError => SectorFault::Crc,
+            };
+            (c, h, r, f)
+        })
+        .collect();
+    let disk = DecodedDisk {
+        image: imd.image,
+        cylinders: imd.cylinders,
+        heads: imd.heads,
+        sectors_per_track: imd.sectors_per_track,
+        sector_size: imd.sector_size,
+        first_record: imd.first_record,
+        faults,
+        notes: imd.notes,
+    };
+    if let Some(faults) = disk.fault_summary() {
+        log::warn!("{what}: {faults}; unavailable sectors are zero-filled");
+    }
+    dsk_flux::flux::record_faults(path, &disk);
+    disk.image
+}
+
 /// Cheap sniff: returns true when `path` is an X68000 `.xdf` floppy — a raw
 /// headerless flat-sector dump whose geometry is inferred from the file
 /// size. XDF has no header magic, so this is extension-only (case-
@@ -1055,6 +1189,39 @@ fn open_read_dispatch(
         let flat =
             decode_d88_bytes(&bytes).with_context(|| format!("decode D88 {}", path.display()))?;
         Ok(Box::new(std::io::Cursor::new(flat)))
+    } else if is_imd_path(path) {
+        // ImageDisk: per-track sector dumps, laid out by side and sector number like a flux decode.
+        Ok(Box::new(std::io::Cursor::new(decode_imd_path(path)?)))
+    } else if let Some(p) = pc98_image_payload(path) {
+        let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+        Ok(Box::new(
+            crate::rbformats::payload_slice::PayloadSlice::bounded(file, p.offset, p.len),
+        ))
+    } else if is_td0_path(path) {
+        Ok(Box::new(std::io::Cursor::new(decode_td0_path(path)?)))
+    } else if is_track_dump_path(path) {
+        Ok(Box::new(std::io::Cursor::new(decode_track_dump_path(
+            path,
+        )?)))
+    } else if is_cqm_path(path) {
+        let bytes = std::fs::read(path).with_context(|| format!("read CQM {}", path.display()))?;
+        let disk = dsk_floppy::cqm::decode_cqm_bytes(&bytes)
+            .with_context(|| format!("decode CQM {}", path.display()))?;
+        if !disk.crc_ok {
+            log::warn!("CQM: the data does not match its checksum; the file may be damaged");
+        }
+        Ok(Box::new(std::io::Cursor::new(disk.image)))
+    } else if is_nib_path(path) {
+        let bytes = std::fs::read(path).with_context(|| format!("read NIB {}", path.display()))?;
+        let flat = dsk_apple::nib::decode_nib_bytes(&bytes)
+            .with_context(|| format!("decode NIB {}", path.display()))?;
+        // A ProDOS-order image, so a DOS 3.3 disk is reordered just as a `.po` file is.
+        let flat = if flat.len() == APPLE_II_DISK_BYTES {
+            open_apple_ii_dsk(flat, Some("po"))?
+        } else {
+            flat
+        };
+        Ok(Box::new(std::io::Cursor::new(flat)))
     } else if is_g64_path(path) {
         // Commodore G64 raw-GCR floppy: decode the GCR bitstream down to a
         // flat .d64 so the cbm engine (which speaks logical sectors) reads
@@ -1088,7 +1255,7 @@ fn open_read_dispatch(
         out.seek(SeekFrom::Start(0))?;
         Ok(Box::new(BufReader::new(out)))
     } else if dsk_flux::flux::is_flux_file_path(path) {
-        // SCP (Greaseweazle) or HFE: the same MFM decode as a KryoFlux set.
+        // SCP (Greaseweazle), HFE or Applesauce A2R: the same MFM decode as a KryoFlux set.
         let tracks = dsk_flux::flux::read_flux_file(path)
             .with_context(|| format!("read flux image {}", path.display()))?;
         let disk = dsk_flux::flux::decode_disk(&tracks)
@@ -1488,6 +1655,11 @@ pub fn is_flat_floppy_container_path(path: &Path) -> bool {
     is_msa_path(path)
         || is_edsk_path(path)
         || is_d88_path(path)
+        || is_imd_path(path)
+        || is_td0_path(path)
+        || is_cqm_path(path)
+        || is_track_dump_path(path)
+        || is_nib_path(path)
         || is_g64_path(path)
         || is_atr_path(path)
         || is_dim_path(path)
@@ -1575,6 +1747,16 @@ pub enum ContainerRw {
 /// Classify `path` for a read-write open with the read side's detector (R-043);
 /// callers dispatch CHD and the floppy containers before this runs.
 pub fn open_container_rw(path: &Path) -> Result<ContainerRw> {
+    // A disk needs its volumes unmounted, the user's authorization and whole-sector writes.
+    if crate::os::device_rw::handles(path) {
+        let dev = crate::os::device_rw::DeviceRw::open(path)?;
+        return Ok(ContainerRw::Handle(
+            match crate::rbformats::icon_hd::layout_for_path(path) {
+                Some(layout) => Box::new(crate::rbformats::icon_hd::IconHd::new(dev, layout)),
+                None => Box::new(dev),
+            },
+        ));
+    }
     let probe = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let format = detect_image_format_with_path(probe, Some(path))?;
     // A ProDOS-ordered Apple II disk is re-interleaved on read, so a write
@@ -1590,6 +1772,17 @@ pub fn open_container_rw(path: &Path) -> Result<ContainerRw> {
                     .to_string(),
             ));
         }
+    }
+    // A PC-98 emulator image is plain sectors after a header, so edits go straight through.
+    if let Some(p) = pc98_image_payload(path) {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("opening {} for write", path.display()))?;
+        return Ok(ContainerRw::Handle(Box::new(
+            crate::rbformats::payload_slice::PayloadSlice::bounded(file, p.offset, p.len),
+        )));
     }
     // Decode-only wrappers the image detector cannot see (GHO, IMZ, zip, gzip,
     // GCR/MSA/EDSK); a DOS-ordered Apple II .dsk is a plain sector image.
@@ -1738,6 +1931,7 @@ pub fn is_container_path(path: &Path) -> bool {
         || is_woz_path(path)
         || is_moof_path(path)
         || is_dsd_path(path)
+        || pc98_image_payload(path).is_some()
         || is_flat_floppy_container_path(path)
         || dsk_flux::flux::kryoflux::is_stream_path(path)
         || dsk_flux::flux::is_flux_file_path(path)
