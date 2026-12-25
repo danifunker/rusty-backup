@@ -203,6 +203,22 @@ impl PartRow {
     }
 }
 
+/// Why logical partition `p` keeps its size: only the last, with nothing after it, can change.
+fn logical_blocker(p: &PartitionInfo, parts: &[PartitionInfo]) -> Option<String> {
+    if !p.is_logical {
+        return None;
+    }
+    parts
+        .iter()
+        .find(|q| q.index != p.index && q.start_lba > p.start_lba)
+        .map(|q| {
+            format!(
+                "A logical partition with partition {} after it",
+                q.index + 1
+            )
+        })
+}
+
 /// One row of the Check page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckRow {
@@ -399,6 +415,24 @@ impl ResizeImageController {
         self.rows.as_slice()
     }
 
+    /// The row of the partition `rb-cli inspect` lists as `idx` (1-based, containers counted).
+    pub fn row_by_idx(&self, idx: usize) -> Result<usize, String> {
+        let parts = self.partitions();
+        let p = idx
+            .checked_sub(1)
+            .and_then(|i| parts.get(i))
+            .ok_or_else(|| format!("the image lists {} partition(s)", parts.len()))?;
+        if p.is_extended_container {
+            return Err(format!(
+                "idx {idx} is the extended partition, which resizes with its last logical"
+            ));
+        }
+        self.rows
+            .iter()
+            .position(|r| r.index == p.index)
+            .ok_or_else(|| format!("idx {idx} has no size of its own here"))
+    }
+
     /// Still reading each partition's minimum size and resizability.
     pub fn probing(&self) -> bool {
         self.probe_job.is_some()
@@ -575,7 +609,8 @@ impl ResizeImageController {
         Ok(self
             .partitions()
             .iter()
-            .filter(|p| !p.is_logical)
+            // A logical counts once it is resized; until then its container covers it.
+            .filter(|p| !p.is_logical || plans.iter().any(|r| r.index == p.index))
             .map(|p| match plans.iter().find(|r| r.index == p.index) {
                 Some(r) => r.new_start_lba * 512 + r.new_size_bytes,
                 None => p.byte_offset() + p.size_bytes,
@@ -824,7 +859,7 @@ impl ResizeImageController {
             .plan
             .partitions
             .iter()
-            .filter(|p| !p.is_extended_container && !p.is_logical)
+            .filter(|p| !p.is_extended_container)
             .cloned()
             .collect();
         fresh.rows = parts
@@ -835,7 +870,7 @@ impl ResizeImageController {
                 color_index: source.places.get(&p.index).map(|pl| pl.color_index),
                 size: p.size_bytes,
                 minimum: source.plan.min_sizes.get(&p.index).copied(),
-                fixed: None,
+                fixed: logical_blocker(p, parts.as_slice()),
                 hfs_block: None,
                 whole: engine::is_bare(&source.plan.table),
                 mode: match engine::is_bare(&source.plan.table) {
@@ -1140,7 +1175,7 @@ impl ResizeImageController {
                 Ok(probes) => {
                     for p in probes {
                         if let Some(r) = self.rows.iter_mut().find(|r| r.index == p.index) {
-                            r.fixed = p.fixed;
+                            r.fixed = p.fixed.or_else(|| r.fixed.take());
                             r.minimum = p.minimum.or(r.minimum);
                             r.hfs_block = p.hfs_block;
                         }

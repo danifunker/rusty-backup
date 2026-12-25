@@ -39,18 +39,6 @@ pub fn compute_resize_plan(
     alignment_sectors: u64,
     disk_size_bytes: u64,
 ) -> Result<Vec<PartitionResizePlan>> {
-    // Reject logical partitions
-    for &(idx, _) in desired_sizes {
-        if let Some(p) = partitions.iter().find(|p| p.index == idx) {
-            if p.is_logical {
-                bail!(
-                    "Cannot resize logical partition {} (EBR resize not supported)",
-                    idx
-                );
-            }
-        }
-    }
-
     // Build a size lookup from desired_sizes
     let size_map: std::collections::HashMap<usize, u64> = desired_sizes.iter().cloned().collect();
 
@@ -131,7 +119,66 @@ pub fn compute_resize_plan(
         }
     }
 
+    plan_logical_resizes(partitions, desired_sizes, disk_size_bytes, &mut plans)?;
     Ok(plans)
+}
+
+/// Add a plan for each logical partition in `desired_sizes`: only the last one, in a container
+/// that does not move and that nothing follows, since an EBR resize moves no data.
+fn plan_logical_resizes(
+    partitions: &[PartitionInfo],
+    desired_sizes: &[(usize, u64)],
+    disk_size_bytes: u64,
+    plans: &mut Vec<PartitionResizePlan>,
+) -> Result<()> {
+    for &(idx, new_size) in desired_sizes {
+        let Some(p) = partitions.iter().find(|p| p.index == idx && p.is_logical) else {
+            continue;
+        };
+        if new_size == p.size_bytes {
+            continue;
+        }
+        let number = idx + 1;
+        if let Some(c) = plans.iter().find(|c| {
+            partitions
+                .iter()
+                .any(|q| q.index == c.index && q.is_extended_container)
+        }) {
+            if c.needs_data_move {
+                bail!(
+                    "Logical partition {number} can only be resized when its extended partition \
+                     stays where it is"
+                );
+            }
+        }
+        if let Some(next) = partitions
+            .iter()
+            .filter(|q| q.index != idx && !q.is_extended_container)
+            .find(|q| q.start_lba > p.start_lba)
+        {
+            bail!(
+                "Logical partition {number} cannot be resized: partition {} follows it",
+                next.index + 1
+            );
+        }
+        if p.start_lba * 512 + new_size > disk_size_bytes {
+            bail!(
+                "Partition {number} would end at {} which exceeds disk size {}",
+                disk_core::display::format_size(p.start_lba * 512 + new_size),
+                disk_core::display::format_size(disk_size_bytes),
+            );
+        }
+        plans.push(PartitionResizePlan {
+            index: idx,
+            old_start_lba: p.start_lba,
+            old_size_bytes: p.size_bytes,
+            new_start_lba: p.start_lba,
+            new_size_bytes: new_size,
+            needs_data_move: false,
+            move_delta_bytes: 0,
+        });
+    }
+    Ok(())
 }
 
 /// Name the container when `file`'s bytes are not the disk (dynamic VHD, QCOW2,
@@ -900,11 +947,13 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_plan_rejects_logical() {
-        let parts = make_partitions(&[(4, 100, 1024 * 1024, true)]);
+    fn test_compute_plan_rejects_a_logical_something_follows() {
+        let parts = make_partitions(&[(4, 100, 1024 * 1024, true), (5, 4000, 1024 * 1024, true)]);
         let result = compute_resize_plan(&parts, &[(4, 2 * 1024 * 1024)], 0, 100 * 1024 * 1024);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("logical"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Logical partition 5"));
     }
 
     #[test]
@@ -1099,5 +1148,83 @@ mod tests {
             .collect();
         editor::validate_edits(&table, &edits, sectors * 512)
             .expect("the logical moves with its container");
+    }
+
+    /// A small MBR disk: a FAT primary at 63, an extended partition at 2048 with `logicals`.
+    fn logical_disk(sectors: u64, logicals: &[(u32, u32)]) -> Vec<u8> {
+        let mut disk = vec![0u8; (sectors * 512) as usize];
+        let entry = |d: &mut [u8], at: usize, ty: u8, start: u32, len: u32| {
+            d[at + 4] = ty;
+            d[at + 8..at + 12].copy_from_slice(&start.to_le_bytes());
+            d[at + 12..at + 16].copy_from_slice(&len.to_le_bytes());
+        };
+        let end = logicals.last().map_or(2049, |l| l.0 + l.1);
+        entry(&mut disk, 446, 0x06, 63, 1985);
+        entry(&mut disk, 462, 0x05, 2048, end - 2048);
+        disk[510] = 0x55;
+        disk[511] = 0xAA;
+        for (i, &(start, len)) in logicals.iter().enumerate() {
+            let ebr_lba = if i == 0 { 2048 } else { start - 1 };
+            let at = ebr_lba as usize * 512;
+            entry(&mut disk[at..], 446, 0x07, start - ebr_lba, len);
+            if let Some(&(ns, nl)) = logicals.get(i + 1) {
+                entry(&mut disk[at..], 462, 0x05, ns - 1 - 2048, nl + 1);
+            }
+            disk[at + 510] = 0x55;
+            disk[at + 511] = 0xAA;
+        }
+        disk
+    }
+
+    #[test]
+    fn the_last_logical_grows_through_the_table_editor() {
+        let sectors = 40_000u64;
+        let mut disk = logical_disk(sectors, &[(2111, 4000), (6112, 3000)]);
+        let table = PartitionTable::detect(&mut Cursor::new(&disk[..])).unwrap();
+        let parts = table.partitions();
+        let plans = compute_resize_plan(&parts, &[(5, 20_000 * 512)], 2048, sectors * 512).unwrap();
+        let p = plans.iter().find(|p| p.index == 5).unwrap();
+        assert!(!p.needs_data_move);
+        let edits = [PartitionTableEdit::ResizeEntry {
+            index: 5,
+            new_size_bytes: 20_000 * 512,
+        }];
+        editor::validate_edits(&table, &edits, sectors * 512).unwrap();
+        editor::apply_edits(
+            &mut Cursor::new(&mut disk[..]),
+            &table,
+            &edits,
+            sectors * 512,
+            &mut |_| {},
+        )
+        .unwrap();
+        let after = PartitionTable::detect(&mut Cursor::new(&disk[..])).unwrap();
+        let sizes: Vec<_> = after
+            .partitions()
+            .iter()
+            .map(|p| (p.index, p.start_lba, p.size_bytes / 512))
+            .collect();
+        assert!(sizes.contains(&(5, 6112, 20_000)), "{sizes:?}");
+        assert!(sizes.contains(&(1, 2048, 26_112 - 2048)), "{sizes:?}");
+    }
+
+    #[test]
+    fn a_logical_with_another_after_it_is_refused() {
+        let sectors = 40_000u64;
+        let disk = logical_disk(sectors, &[(2111, 4000), (6112, 3000)]);
+        let table = PartitionTable::detect(&mut Cursor::new(&disk[..])).unwrap();
+        let err = compute_resize_plan(&table.partitions(), &[(4, 5000 * 512)], 2048, sectors * 512)
+            .unwrap_err();
+        assert!(err.to_string().contains("partition 6 follows it"), "{err}");
+    }
+
+    #[test]
+    fn a_logical_whose_container_moves_is_refused() {
+        let sectors = 40_000u64;
+        let disk = logical_disk(sectors, &[(2111, 4000)]);
+        let table = PartitionTable::detect(&mut Cursor::new(&disk[..])).unwrap();
+        let sizes = [(0, 4000 * 512), (4, 8000 * 512)];
+        let err = compute_resize_plan(&table.partitions(), &sizes, 0, sectors * 512).unwrap_err();
+        assert!(err.to_string().contains("stays where it is"), "{err}");
     }
 }

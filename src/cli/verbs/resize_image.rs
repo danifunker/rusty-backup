@@ -144,15 +144,13 @@ pub fn run(args: ResizeImageArgs) -> Result<()> {
     c.apply(A::Next);
 
     for (n, mode, text) in wanted {
-        let index =
-            c.rows().get(n - 1).map(|r| r.index).ok_or_else(|| {
-                anyhow!("--part {n}: the image has {} partition(s)", c.rows().len())
-            })?;
+        let pos = c.row_by_idx(n).map_err(|e| anyhow!("--part {n}: {e}"))?;
+        let index = c.rows()[pos].index;
         match text {
             Some(text) => c.apply(A::SetSizeText { index, text }),
             None => c.apply(A::SetMode { index, mode }),
         };
-        let row = &c.rows()[n - 1];
+        let row = &c.rows()[pos];
         if row.mode != mode {
             bail!("--part {n}: {} ({})", mode.label(), row.note());
         }

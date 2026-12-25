@@ -99,6 +99,10 @@ pub fn check_type(part: &PartitionInfo) -> u8 {
 /// Check the partition at `offset` of `path`, read-only.
 pub fn check_partition(path: &Path, offset: u64, part: &PartitionInfo) -> Verdict {
     let ts = part.partition_type_string.as_deref();
+    // A boot blob or swap has nothing to check, which must not read as a failed check.
+    if is_raw_partition(path, offset, part) {
+        return Verdict::NoChecker;
+    }
     match crate::model::fsck_runner::run_fsck(path, offset, check_type(part), ts) {
         Ok(None) => Verdict::NoChecker,
         Ok(Some(r)) if r.errors.is_empty() => Verdict::Clean,
@@ -107,6 +111,21 @@ pub fn check_partition(path: &Path, offset: u64, part: &PartitionInfo) -> Verdic
             repairable: r.repairable,
         },
         Err(e) => Verdict::Failed(format!("{e:#}")),
+    }
+}
+
+/// No filesystem a resize could fall out of step with: nothing detected, or a swap area.
+fn is_raw_partition(path: &Path, offset: u64, part: &PartitionInfo) -> bool {
+    if part.type_name.to_ascii_lowercase().contains("swap") && part.partition_type_byte != 0x82 {
+        return true;
+    }
+    let ts = part.partition_type_string.as_deref();
+    match open_source(path) {
+        Ok(mut f) => matches!(
+            crate::fs::in_place_resize_support(&mut f, offset, ts),
+            crate::fs::InPlaceResize::NoFilesystem
+        ),
+        Err(_) => false,
     }
 }
 
@@ -418,7 +437,8 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
     let data_end = req
         .partitions
         .iter()
-        .filter(|p| !p.is_logical)
+        // A logical counts once it is resized; until then its container covers it.
+        .filter(|p| !p.is_logical || plans.iter().any(|r| r.index == p.index))
         .map(|p| match plans.iter().find(|r| r.index == p.index) {
             Some(r) => r.new_start_lba * SECTOR + r.new_size_bytes,
             None => p.byte_offset() + p.size_bytes,

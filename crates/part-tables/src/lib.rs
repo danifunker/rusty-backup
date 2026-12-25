@@ -45,6 +45,8 @@ pub mod gpt;
 pub mod lvm;
 #[cfg(feature = "mbr")]
 pub mod mbr;
+#[cfg(feature = "mbr")]
+pub mod mbr_logical;
 #[cfg(feature = "md")]
 pub mod md;
 #[cfg(feature = "next")]

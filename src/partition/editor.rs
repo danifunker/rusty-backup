@@ -208,7 +208,7 @@ pub fn apply_edits(
         }
     }
     match current_table {
-        PartitionTable::Mbr(mbr) => apply_mbr_edits(file, mbr, edits, log_cb),
+        PartitionTable::Mbr(mbr) => apply_mbr_edits(file, mbr, edits, disk_size_bytes, log_cb),
         PartitionTable::Gpt { gpt, .. } => {
             apply_gpt_edits(file, gpt, edits, disk_size_bytes, log_cb)
         }
@@ -302,8 +302,10 @@ fn apply_mbr_edits(
     file: &mut (impl Read + Write + Seek),
     mbr: &Mbr,
     edits: &[PartitionTableEdit],
+    disk_size_bytes: u64,
     log_cb: &mut impl FnMut(&str),
 ) -> Result<()> {
+    let mut logical_resizes = Vec::new();
     // Read current MBR
     file.seek(SeekFrom::Start(0))?;
     let mut mbr_bytes = [0u8; 512];
@@ -334,9 +336,13 @@ fn apply_mbr_edits(
                 index,
                 new_size_bytes,
             } => {
-                // A skipped edit used to return Ok, so the caller believed it applied (PAR-013).
+                // A logical lives in an EBR, rewritten once the MBR sector is (it may touch both).
                 if *index >= 4 {
-                    bail!("cannot resize logical partition {index}: EBR editing is not supported");
+                    let Some(l) = mbr.logical_partitions.get(index - 4) else {
+                        bail!("logical partition {} not found", index + 1);
+                    };
+                    logical_resizes.push((u64::from(l.start_lba) * 512, *new_size_bytes));
+                    continue;
                 }
                 let offset = 446 + index * 16;
                 let start_lba = u32::from_le_bytes(mbr_bytes[offset + 8..offset + 12].try_into()?);
@@ -482,6 +488,15 @@ fn apply_mbr_edits(
     file.write_all(&mbr_bytes)?;
     file.flush()?;
 
+    for (offset, size) in logical_resizes {
+        part_tables::mbr_logical::resize_logical_partition(
+            file,
+            offset,
+            size,
+            disk_size_bytes,
+            log_cb,
+        )?;
+    }
     Ok(())
 }
 

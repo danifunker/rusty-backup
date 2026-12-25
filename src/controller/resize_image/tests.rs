@@ -306,3 +306,67 @@ fn a_next_pressed_while_the_disk_is_read_goes_through_after() {
     }
     assert_eq!(c.page(), Page::Check);
 }
+
+/// A 64 MiB MBR disk: a 16 MiB FAT primary, then an extended partition with one 16 MiB FAT logical.
+fn logical_disk(dir: &Path) -> PathBuf {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut d = vec![0u8; 512];
+    let entry = |d: &mut [u8], at: usize, ty: u8, start: u32, len: u32| {
+        d[at + 4] = ty;
+        d[at + 8..at + 12].copy_from_slice(&start.to_le_bytes());
+        d[at + 12..at + 16].copy_from_slice(&len.to_le_bytes());
+    };
+    entry(&mut d, 446, 0x0C, 2048, 32768);
+    entry(&mut d, 462, 0x0F, 34816, 2048 + 32768);
+    d[510] = 0x55;
+    d[511] = 0xAA;
+    let mut ebr = vec![0u8; 512];
+    entry(&mut ebr, 446, 0x0C, 2048, 32768);
+    ebr[510] = 0x55;
+    ebr[511] = 0xAA;
+    let path = dir.join("logical.img");
+    let mut f = std::fs::File::create(&path).unwrap();
+    f.set_len(64 * MIB).unwrap();
+    f.write_all(&d).unwrap();
+    f.seek(SeekFrom::Start(34816 * 512)).unwrap();
+    f.write_all(&ebr).unwrap();
+    for at in [2048u64, 36864] {
+        f.seek(SeekFrom::Start(at * 512)).unwrap();
+        f.write_all(&crate::controller::test_fixtures::blank_fat(16 * MIB, None))
+            .unwrap();
+    }
+    path
+}
+
+#[test]
+fn the_last_logical_partition_fills_a_grown_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = logical_disk(dir.path());
+    let mut c = wizard(&src);
+    assert_eq!(
+        c.rows().len(),
+        2,
+        "the logical is a row; its container is not"
+    );
+    assert_eq!(c.row_by_idx(3), Ok(1));
+    assert!(c.row_by_idx(2).unwrap_err().contains("extended"));
+    c.apply(A::SetDiskSize("96M".into()));
+    c.apply(A::Next);
+    c.wait_idle();
+    c.apply(A::Next);
+    c.apply(A::SetMode {
+        index: 4,
+        mode: PartMode::Fill,
+    });
+    c.apply(A::Next);
+    c.wait_idle();
+    assert_eq!(c.page(), Page::Review, "{:?}", c.plan_error());
+    c.apply(A::Start);
+    c.wait_idle();
+    assert_eq!(c.outcome(), Some(&Ok(())));
+    let out = dir.path().join("logical-resized.img");
+    let t =
+        crate::partition::PartitionTable::detect(&mut std::fs::File::open(&out).unwrap()).unwrap();
+    let logical = t.partitions().into_iter().find(|p| p.is_logical).unwrap();
+    assert_eq!(logical.byte_offset() + logical.size_bytes, 96 * MIB);
+}
