@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use rusty_backup::controller::app::{
     about, app_version, elevation_button_hover, elevation_button_label, elevation_confirm,
-    elevation_gate, ids, AppAction, AppController, AppTab, ElevationGate, Notify,
+    elevation_gate, exit_waits_for, ids, quit_running_message, AppAction, AppController, AppTab,
+    ElevationGate, Notify,
 };
 // The in-app update needs the network, which only some builds have; without it, no banner.
 #[cfg(feature = "update")]
@@ -131,6 +132,8 @@ pub struct MainWindow {
     log_shown: Cell<usize>,
     banner_shape: RefCell<Vec<bool>>,
     sync: SyncGuard,
+    /// Where a close stands in its questions: the work it stops, Commander's edits, Inspect's.
+    quit_step: Cell<u8>,
 }
 
 /// Answers to the app controller's own questions.
@@ -342,6 +345,7 @@ impl MainWindow {
                 log_shown: Cell::new(0),
                 banner_shape: RefCell::default(),
                 sync: SyncGuard::default(),
+                quit_step: Cell::new(0),
             }
         });
         let me = app.me.clone();
@@ -369,6 +373,12 @@ impl MainWindow {
                 app.relayout();
             }
         }));
+        let me = app.me.clone();
+        app.host.on_quit(Rc::new(move || {
+            if let Some(app) = me.upgrade() {
+                app.quit_next();
+            }
+        }));
         #[cfg(feature = "update")]
         app.ctrl.borrow_mut().start_update_check();
         app.ui.present(app.window);
@@ -378,8 +388,32 @@ impl MainWindow {
     }
 
     fn apply(&self, action: AppAction) {
-        let effects = self.ctrl.borrow_mut().apply(action);
+        let blocker = self.exit_blocker();
+        let effects = {
+            let mut c = self.ctrl.borrow_mut();
+            c.set_exit_blocker(blocker);
+            c.apply(action)
+        };
         self.after(effects);
+    }
+
+    /// What a restart would cut off or lose now (W32-002).
+    fn exit_blocker(&self) -> Option<String> {
+        if let Some(job) = self.unfinished() {
+            return Some(exit_waits_for(job));
+        }
+        self.inspect.quit_needs_asking().then(|| {
+            "Apply or discard the edits in Inspect's browse view before restarting.".to_string()
+        })
+    }
+
+    /// The work an exit would cut off: the screens' disk jobs, Commander's writes, an extraction.
+    fn unfinished(&self) -> Option<&'static str> {
+        let commander = self.commander.borrow().clone();
+        let writing = commander.is_some_and(|c| c.writing());
+        self.running_job()
+            .or(writing.then_some("Commander"))
+            .or(self.archives.is_running().then_some("Archives"))
     }
 
     /// Run the controllers, as a wake asks.
@@ -457,29 +491,55 @@ impl MainWindow {
         self.player_timer();
     }
 
-    /// The window asked to close: Commander's staged edits would be lost, so its controller asks.
     /// Whether quitting now has a question to ask first; Quit goes straight on otherwise.
     pub fn quit_held(&self) -> bool {
         let commander = self.commander.borrow().clone();
-        commander.is_some_and(|c| c.holds_quit()) || self.running_job().is_some()
+        self.unfinished().is_some()
+            || commander.is_some_and(|c| c.holds_quit())
+            || self.inspect.quit_needs_asking()
     }
 
-    /// The close button and Quit both land here (APK-003).
+    /// The close button and Quit both land here (APK-003, W32-001).
     pub fn close_asked(&self) {
-        let held = self.commander.borrow().clone();
-        if let Some(c) = held.filter(|c| c.holds_quit()) {
-            c.hold_quit();
-            return;
-        }
-        // Quitting stops a disk job part way, so it is asked for.
-        if let Some(what) = self.running_job() {
-            let buttons = ["Keep Running".to_string(), "Quit Anyway".to_string()];
-            let message = format!("{what} is still running. Quitting now stops it part way.");
-            if self.ui.ask("A job is still running", &message, &buttons) != Some(1) {
-                return;
+        self.quit_step.set(0);
+        self.quit_next();
+    }
+
+    /// The next thing a close must ask: the work it stops, Commander's edits, then Inspect's. An
+    /// edits question is its controller's, whose yes comes back here through `Effect::Quit`.
+    fn quit_next(&self) {
+        loop {
+            let step = self.quit_step.get();
+            self.quit_step.set(step + 1);
+            match step {
+                0 => {
+                    if let Some(job) = self.unfinished() {
+                        let buttons = ["Keep Running".to_string(), "Quit Anyway".to_string()];
+                        let message = quit_running_message(job);
+                        if self.ui.ask("A job is still running", &message, &buttons) != Some(1) {
+                            return;
+                        }
+                    }
+                }
+                1 => {
+                    let commander = self.commander.borrow().clone();
+                    if let Some(c) = commander.filter(|c| c.holds_quit()) {
+                        c.hold_quit();
+                        return;
+                    }
+                }
+                2 => {
+                    if self.inspect.quit_needs_asking() {
+                        self.inspect.hold_quit();
+                        return;
+                    }
+                }
+                _ => {
+                    self.ui.quit();
+                    return;
+                }
             }
         }
-        self.ui.quit();
     }
 
     /// Files dropped on the window at `(x, y)`: Commander takes them by pane, else the screen on

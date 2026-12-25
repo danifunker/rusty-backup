@@ -284,7 +284,8 @@ pub(super) struct ShellState {
     devices_job: Option<Job<Vec<DiskDevice>>>,
     shared_backup: Option<PathBuf>,
     elevation_prompt: bool,
-    #[cfg(target_os = "linux")]
+    /// The elevated copy being waited for: this one quits once it is up.
+    #[cfg(any(windows, target_os = "linux"))]
     elevation: Option<Job<()>>,
 }
 
@@ -392,7 +393,7 @@ impl AppController {
         effects
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn poll_elevation(&mut self) -> Vec<Effect> {
         let Some(done) = self.shell.elevation.as_ref().and_then(job_outcome) else {
             return Vec::new();
@@ -407,7 +408,7 @@ impl AppController {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn poll_elevation(&mut self) -> Vec<Effect> {
         Vec::new()
     }
@@ -416,10 +417,24 @@ impl AppController {
     pub(super) fn request_elevation(&mut self) {
         #[cfg(windows)]
         {
-            self.log.info("Requesting administrator privileges...");
-            if let Err(e) = crate::os::windows::request_elevation() {
+            if self.shell.elevation.is_some() {
                 self.log
-                    .error(format!("Elevation request failed or was cancelled: {e}"));
+                    .info("Still waiting for the administrator copy to start.");
+                return;
+            }
+            self.log.info("Requesting administrator privileges...");
+            match crate::os::windows::request_elevation() {
+                Ok(launch) => {
+                    let job = Job::spawn(
+                        "Restarting as administrator...",
+                        self.notify(),
+                        move |ctx| launch.wait(|| ctx.is_cancelled()),
+                    );
+                    self.shell.elevation = Some(job);
+                }
+                Err(e) => self
+                    .log
+                    .error(format!("Elevation request failed or was cancelled: {e}")),
             }
         }
         // The relaunch discards unsaved edits, so the shell's dialog says so first.

@@ -1448,16 +1448,16 @@ pub fn available_space(path: &Path) -> Option<u64> {
 
 /// Request elevation by relaunching the application with administrator privileges.
 ///
-/// On Windows, uses `ShellExecuteW` with the "runas" verb to trigger the UAC dialog.
+/// On Windows, uses `ShellExecuteExW` with the "runas" verb to trigger the UAC dialog.
 /// On macOS, could use Authorization Services (not yet implemented).
 /// On Linux, could use pkexec or sudo (not yet implemented).
 ///
-/// This function will exit the current process if elevation is successful.
+/// Only starts the elevated copy: the app controller waits for it and quits this one.
 pub fn request_elevation() -> Result<()> {
     ensure_physical_enabled()?;
     #[cfg(target_os = "windows")]
     {
-        windows::request_elevation()
+        windows::request_elevation().map(drop)
     }
     #[cfg(not(target_os = "windows"))]
     {
