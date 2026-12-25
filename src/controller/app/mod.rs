@@ -120,6 +120,9 @@ pub struct AppController {
 impl AppController {
     /// An app view-model waking the shell through `notify` and persisting to the user's config.json.
     pub fn new(notify: Arc<dyn Notify>) -> Self {
+        // A root copy started by "Unlock Physical Devices" tells the copy that started it to quit.
+        #[cfg(target_os = "linux")]
+        crate::os::linux::announce_elevated_ready();
         AppController {
             log: LogStore::default(),
             log_auto_scroll: true,
@@ -261,11 +264,10 @@ impl Controller for AppController {
 
     fn tick(&mut self) -> Vec<Effect> {
         self.log.extend_from_capture(capture::drain());
-        self.poll_shell();
+        let effects = self.poll_shell();
         #[cfg(any(feature = "gui", feature = "tui-update"))]
-        return self.poll_update();
-        #[cfg(not(any(feature = "gui", feature = "tui-update")))]
-        Vec::new()
+        let effects = [effects, self.poll_update()].concat();
+        effects
     }
 }
 

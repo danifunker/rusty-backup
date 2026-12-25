@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use super::AppController;
-use crate::controller::job_outcome;
+use crate::controller::{job_outcome, Effect};
 use crate::model::job::{Job, Snapshot};
 
 pub use crate::device::DiskDevice;
@@ -284,6 +284,8 @@ pub(super) struct ShellState {
     devices_job: Option<Job<Vec<DiskDevice>>>,
     shared_backup: Option<PathBuf>,
     elevation_prompt: bool,
+    #[cfg(target_os = "linux")]
+    elevation: Option<Job<()>>,
 }
 
 impl AppController {
@@ -359,7 +361,9 @@ impl AppController {
         self.shell.devices_job.as_ref().map(Job::snapshot)
     }
 
-    pub(super) fn poll_shell(&mut self) {
+    /// The device listing and, on Linux, a root relaunch: `Quit` once the root copy is up.
+    pub(super) fn poll_shell(&mut self) -> Vec<Effect> {
+        let effects = self.poll_elevation();
         if let Some(done) = self.shell.devices_job.as_ref().and_then(job_outcome) {
             self.shell.devices_job = None;
             // The same words as the start-up listing, now that shells list through this job.
@@ -385,6 +389,27 @@ impl AppController {
                     .warn(format!("Could not list the disk devices: {e}")),
             }
         }
+        effects
+    }
+
+    #[cfg(target_os = "linux")]
+    fn poll_elevation(&mut self) -> Vec<Effect> {
+        let Some(done) = self.shell.elevation.as_ref().and_then(job_outcome) else {
+            return Vec::new();
+        };
+        self.shell.elevation = None;
+        match done {
+            Ok(()) => vec![Effect::Quit],
+            Err(why) => {
+                self.log.error(why);
+                Vec::new()
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn poll_elevation(&mut self) -> Vec<Effect> {
+        Vec::new()
     }
 
     /// The top bar's elevation button: Windows asks UAC now, Linux asks the user first.
@@ -421,9 +446,22 @@ impl AppController {
         }
         #[cfg(target_os = "linux")]
         {
-            self.log.info("Relaunching with elevated privileges...");
-            if let Err(e) = crate::os::linux::relaunch_with_elevation() {
-                self.log.error(format!("Failed to elevate: {}", e));
+            if self.shell.elevation.is_some() {
+                self.log.info("Still waiting for the root copy to start.");
+                return;
+            }
+            match crate::os::linux::relaunch_with_elevation() {
+                Ok(launch) => {
+                    self.log.info(
+                        "Restarting as root: enter your password in the prompt. \
+                         This window closes once the root copy is open.",
+                    );
+                    let job = Job::spawn("Restarting as root...", self.notify(), move |ctx| {
+                        launch.wait(|| ctx.is_cancelled())
+                    });
+                    self.shell.elevation = Some(job);
+                }
+                Err(e) => self.log.error(format!("Failed to elevate: {e:#}")),
             }
         }
     }
