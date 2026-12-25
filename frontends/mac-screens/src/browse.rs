@@ -373,6 +373,21 @@ impl BrowseView {
         self.active.get()
     }
 
+    /// The open volume is being written (an apply, a tool, an Edit Mode save).
+    pub fn writing(&self) -> bool {
+        self.active.get() && self.ctrl.borrow().writing()
+    }
+
+    /// Closing the window now would lose edits, so `hold_quit` asks. A write is the app's question.
+    pub fn quit_needs_asking(&self) -> bool {
+        let c = self.ctrl.borrow();
+        self.active.get() && c.quit_needs_asking() && !c.writing()
+    }
+
+    pub fn hold_quit(&self) {
+        self.apply(A::RequestQuit);
+    }
+
     /// Called when the view opens or closes, for the screen that shows it.
     pub fn on_change(&self, f: Rc<dyn Fn()>) {
         *self.on_change.borrow_mut() = Some(f);

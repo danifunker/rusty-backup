@@ -1535,6 +1535,7 @@ fn password_dialog(apfs: bool, send: &SendFn) -> adw::Dialog {
         .build();
     body.append(&entry);
     let unlock = gtk::Button::with_label("Unlock");
+    unlock.add_css_class("suggested-action");
     let to_mode = send.clone();
     let field = entry.clone();
     unlock.connect_clicked(move |_| {
@@ -1549,7 +1550,10 @@ fn password_dialog(apfs: bool, send: &SendFn) -> adw::Dialog {
     row.append(&unlock);
     body.append(&row);
     let title = if apfs { "Passphrase" } else { "Password" };
-    window(title, 420, -1, &body)
+    let dialog = window(title, 420, -1, &body);
+    // Enter in the field presses Unlock.
+    dialog.set_default_widget(Some(&unlock));
+    dialog
 }
 
 /// The journal viewer: a window of its own, which the pane hands over once and forgets.
@@ -1697,18 +1701,23 @@ pub fn present_editor(doc: TextDoc, host: &EffectHost, save: SaveText) {
     row.append(&cancel);
     body.append(&row);
     let dialog = window(&format!("Edit  {}", doc.name), 720, 520, &body);
-    let closing = dialog.clone();
+    // Weak: both buttons belong to the dialog, so a strong one would keep it after it closed.
+    let closing = dialog.downgrade();
     cancel.connect_clicked(move |_| {
-        closing.force_close();
+        if let Some(d) = closing.upgrade() {
+            d.force_close();
+        }
     });
-    let closing = dialog.clone();
+    let closing = dialog.downgrade();
     let (name, folder) = (doc.name, doc.folder);
     save_button.connect_clicked(move |_| {
         let buffer = view.buffer();
         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         match save(name.clone(), folder.clone(), text.to_string(), shape.get()) {
             Ok(_) => {
-                closing.force_close();
+                if let Some(d) = closing.upgrade() {
+                    d.force_close();
+                }
             }
             Err(why) => status.set_label(&plain(&why)),
         }
@@ -1776,13 +1785,15 @@ fn metadata_dialog(d: &PaneDialogs, form: &MetadataForm) -> (adw::Dialog, gtk::L
         for (label, t, c) in known_type_creators() {
             let b = gtk::Button::with_label(&label);
             b.add_css_class("flat");
-            let (ty, cr, p) = (type_code.clone(), creator.clone(), pop.clone());
+            let (ty, cr, p) = (type_code.clone(), creator.clone(), pop.downgrade());
             let code = |b: [u8; 4]| b.iter().map(|&c| c as char).collect::<String>();
             let (tt, ct) = (code(t), code(c));
             b.connect_clicked(move |_| {
                 ty.set_text(&plain(&tt));
                 cr.set_text(&plain(&ct));
-                p.popdown();
+                if let Some(p) = p.upgrade() {
+                    p.popdown();
+                }
             });
             list.append(&b);
         }

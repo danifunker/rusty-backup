@@ -185,6 +185,10 @@ impl ResizeImageWindow {
         self.ctrl.borrow().is_open()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.ctrl.borrow().is_running()
+    }
+
     pub fn take_disk_changed(&self) -> bool {
         self.ctrl.borrow_mut().take_disk_changed()
     }

@@ -15,8 +15,8 @@ use rusty_backup::controller::app::{
     unelevated_device_note, DiskDevice, Notify, RecentHandle, RecentMode, Snapshot,
 };
 use rusty_backup::controller::inspect::{
-    format_size, ids, labels, purpose, HostRequest, InspectAction, InspectController, InspectServices,
-    InspectSource, JobRegistry, LayoutSegment, MinCell, PartitionRow,
+    format_size, ids, labels, purpose, HostRequest, InspectAction, InspectController,
+    InspectServices, InspectSource, JobRegistry, LayoutSegment, MinCell, PartitionRow,
 };
 use rusty_backup::controller::log::LogLevel;
 use rusty_backup::controller::remote_pick::{
@@ -394,11 +394,13 @@ impl InspectScreen {
     }
 
     pub fn apply(&self, action: InspectAction) {
+        self.release_disks();
         let effects = self.ctrl.borrow_mut().apply(action);
         self.after(effects);
     }
 
     pub fn tick(&self) {
+        self.release_disks();
         self.browse.tick();
         self.remote.tick();
         let hfs = self.hfs.borrow().clone();
@@ -518,6 +520,7 @@ impl InspectScreen {
         if self.resize.borrow().as_ref().is_some_and(|d| d.is_open()) {
             return;
         }
+        self.release_disks();
         // The browse view's staged edits counted first, then its close and any refusal carried out.
         self.after(Vec::new());
         let plan = self.ctrl.borrow_mut().begin_resize();
@@ -531,6 +534,21 @@ impl InspectScreen {
             );
             d.set_devices(&self.devices.borrow());
             *self.resize.borrow_mut() = Some(d);
+            // Inspect neither browses nor writes the disk while the window rewrites it (W32-003).
+            self.ctrl.borrow_mut().hold_disk();
+        }
+    }
+
+    /// Let the disk go once neither resize window is up.
+    fn release_disks(&self) {
+        let up = self.resize.borrow().as_ref().is_some_and(|d| d.is_open())
+            || self
+                .resize_image
+                .borrow()
+                .as_ref()
+                .is_some_and(|d| d.is_open());
+        if !up {
+            self.ctrl.borrow_mut().release_disks();
         }
     }
 
@@ -544,6 +562,9 @@ impl InspectScreen {
         {
             return;
         }
+        self.release_disks();
+        // The browse view's staged edits counted first: they refuse the resize.
+        self.after(Vec::new());
         let source = self.ctrl.borrow_mut().resize_image_source();
         match source {
             Ok(source) => {
@@ -554,6 +575,9 @@ impl InspectScreen {
                     source,
                 );
                 *self.resize_image.borrow_mut() = Some(d);
+                self.ctrl.borrow_mut().hold_disk();
+                // The browse view closes before the image changes under it.
+                self.after(Vec::new());
             }
             Err(e) => self.ui.log(vec![(LogLevel::Error, e)]),
         }
@@ -622,6 +646,17 @@ impl InspectScreen {
     pub fn running_job(&self) -> Option<&'static str> {
         if let Some(job) = self.ctrl.borrow().running_job() {
             Some(job)
+        } else if self.browse.writing() {
+            Some("Inspect: Browse")
+        } else if self
+            .resize_image
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.is_running())
+        {
+            Some("Inspect: Expand Image")
+        } else if self.alto.borrow().as_ref().is_some_and(|d| d.is_running()) {
+            Some("Inspect: Resize Alto Disk")
         } else if self
             .resize
             .borrow()
@@ -641,6 +676,15 @@ impl InspectScreen {
         } else {
             None
         }
+    }
+
+    /// Closing the window now would lose the browse view's edits.
+    pub fn quit_needs_asking(&self) -> bool {
+        self.browse.quit_needs_asking()
+    }
+
+    pub fn hold_quit(&self) {
+        self.browse.hold_quit();
     }
 
     /// A control's action, by its controller id; the menu bar's items come here too.
@@ -833,6 +877,12 @@ impl InspectScreen {
             HostRequest::BackupClosed => {
                 self.backup_closed.set(true);
                 None
+            }
+            // One at a time: a second window would orphan the first, even mid-write (W32-012).
+            HostRequest::ExpandHfs(_)
+                if self.hfs.borrow().as_ref().is_some_and(|d| d.is_open()) =>
+            {
+                Some("Close the open Expand HFS window first.".to_string())
             }
             HostRequest::ExpandHfs(source) => {
                 let d = ExpandHfsWindow::open(

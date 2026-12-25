@@ -62,3 +62,8 @@ action = "OpenImage"
 arg = "/nonexistent/rb-ui-scenario/missing.img"
 settle = true
 expect = { source = "image", error = "Source not found." }
+
+# Start asks afresh whether the file is still there (GTK-006, W32-041).
+[[step]]
+action = "Start"
+expect = { result = "Source not found." }

@@ -49,6 +49,8 @@ struct Inner {
     /// A question waits for a turn of its own, not the action that raised it.
     posted: Cell<bool>,
     queue: RefCell<VecDeque<(Effect, ReplyFn)>>,
+    /// A controller's go-ahead to quit goes back to the window's close sequence, as Win32's does.
+    on_quit: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 fn is_question(e: &Effect) -> bool {
@@ -71,8 +73,14 @@ impl EffectHost {
                 busy: Cell::new(false),
                 posted: Cell::new(false),
                 queue: RefCell::new(VecDeque::new()),
+                on_quit: RefCell::new(None),
             }),
         }
+    }
+
+    /// Where `Effect::Quit` goes; without one it quits at once.
+    pub fn on_quit(&self, f: Rc<dyn Fn()>) {
+        *self.inner.on_quit.borrow_mut() = Some(f);
     }
 
     /// True while a dialog the host opened is up.
@@ -175,7 +183,13 @@ impl EffectHost {
             Effect::OpenUrl(url) => host.open_url(&url),
             Effect::CopyToClipboard(text) => host.copy_text(&text),
             Effect::CloseScreen => reply(Reply::CloseScreen),
-            Effect::Quit => host.quit(),
+            Effect::Quit => {
+                let next = self.inner.on_quit.borrow().clone();
+                match next {
+                    Some(next) => next(),
+                    None => host.quit(),
+                }
+            }
         }
     }
 }

@@ -16,9 +16,10 @@ use windows::Win32::Storage::FileSystem::{
     GetVolumeInformationW, GetVolumePathNamesForVolumeNameW, QueryDosDeviceW,
     FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
+use windows::Win32::System::Threading::GetExitCodeProcess;
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::UI::Shell::{ShellExecuteW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-use windows::Win32::UI::WindowsAndMessaging::{SHOW_WINDOW_CMD, SW_SHOW};
+use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
 use crate::device::{DiskDevice, MountedPartition};
 
@@ -249,9 +250,8 @@ fn join_cmdline_args<I: IntoIterator<Item = String>>(args: I) -> Option<String> 
 
 /// Request elevation by relaunching the application with UAC prompt.
 ///
-/// This uses `ShellExecuteW` with the "runas" verb to trigger the UAC dialog.
-/// The current process will exit after launching the elevated instance.
-pub fn request_elevation() -> Result<()> {
+/// The "runas" verb raises the UAC dialog; this copy keeps running until [`ElevatedLaunch::wait`] says.
+pub fn request_elevation() -> Result<ElevatedLaunch> {
     super::ensure_physical_enabled()?;
     let exe_path = env::current_exe().context("failed to get executable path")?;
     let exe_path_wide = to_wide(&exe_path.to_string_lossy());
@@ -281,38 +281,35 @@ pub fn request_elevation() -> Result<()> {
         ..Default::default()
     };
 
-    unsafe {
-        if shell_execute_ex_w(&mut exec_info).is_ok() {
-            // Successfully launched elevated instance; exit this one
-            std::process::exit(0);
-        } else {
-            bail!("failed to request elevation - user may have cancelled UAC prompt");
-        }
+    // SAFETY: `exec_info` and the wide strings it points at outlive the call.
+    match unsafe { ShellExecuteExW(&mut exec_info) } {
+        Ok(()) => Ok(ElevatedLaunch(SafeHandle(exec_info.hProcess))),
+        Err(_) => bail!("failed to request elevation - user may have cancelled UAC prompt"),
     }
 }
 
-/// ShellExecuteExW is actually ShellExecuteW in the windows crate.
-/// This wrapper provides the correct signature.
-unsafe fn shell_execute_ex_w(info: *mut SHELLEXECUTEINFOW) -> windows::core::Result<()> {
-    // windows 0.61 made the hwnd param `Option<HWND>`; 0.58 (vintage Win7) takes
-    // the bare `HWND`.
-    #[cfg(not(feature = "windows-legacy"))]
-    let hwnd_arg = Some((*info).hwnd);
-    #[cfg(feature = "windows-legacy")]
-    let hwnd_arg = (*info).hwnd;
-    let result = ShellExecuteW(
-        hwnd_arg,
-        PCWSTR((*info).lpVerb.0),
-        PCWSTR((*info).lpFile.0),
-        PCWSTR((*info).lpParameters.0),
-        PCWSTR((*info).lpDirectory.0),
-        SHOW_WINDOW_CMD((*info).nShow),
-    );
-    // ShellExecuteW returns > 32 on success
-    if result.0 as usize > 32 {
+/// The elevated copy UAC started: this copy quits once it has stayed up a moment.
+pub struct ElevatedLaunch(SafeHandle);
+
+// SAFETY: a process handle is a kernel object usable from any thread.
+unsafe impl Send for ElevatedLaunch {}
+
+impl ElevatedLaunch {
+    /// Ok once the elevated copy has run 5 s; its exit code if it ended sooner. Run it in a job.
+    pub fn wait(self, cancelled: impl Fn() -> bool) -> Result<()> {
+        const STILL_ACTIVE: u32 = 259;
+        for _ in 0..25 {
+            if cancelled() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut code = STILL_ACTIVE;
+            // SAFETY: the handle is open until `self` drops; `code` is a valid out pointer.
+            if unsafe { GetExitCodeProcess(self.0 .0, &mut code) }.is_ok() && code != STILL_ACTIVE {
+                bail!("The administrator copy exited with code {code} before its window opened.");
+            }
+        }
         Ok(())
-    } else {
-        Err(windows::core::Error::from(std::io::Error::last_os_error()))
     }
 }
 

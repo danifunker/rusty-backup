@@ -1268,7 +1268,7 @@ impl RestoreScreen {
                 .recent_files
                 .borrow()
                 .get(i)
-                .map(|p| RestoreAction::OpenDropped(PathBuf::from(p))),
+                .map(|p| RestoreAction::OpenRecent(PathBuf::from(p))),
             K::PickImage => Some(RestoreAction::PickSourceImage),
             K::Source => {
                 let index = f.picked(k).and_then(|i| i.checked_sub(1)).and_then(|i| {

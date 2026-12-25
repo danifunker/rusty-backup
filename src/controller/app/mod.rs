@@ -15,9 +15,9 @@ pub use shell::{
     about, app_version, busy_elsewhere, busy_elsewhere_notice, elevation_button_hover,
     elevation_button_label, elevation_confirm, elevation_gate, exit_waits_for,
     host_known_older_than, install_appimage_entry, no_devices_hint, physical_devices_available,
-    picker_start_folder, progress_text, quit_running_message, running_elevated,
-    unelevated_device_note, AppTab, DiskDevice, DropRoute, DropTargets, ElevationGate, ShareStep,
-    MENU_SHORTCUTS, PHYSICAL_DEVICES_DISABLED,
+    picker_start_folder, progress_text, quit_running_confirm, quit_running_message,
+    running_elevated, unelevated_device_note, AppTab, DiskDevice, DropRoute, DropTargets,
+    ElevationGate, ShareStep, MENU_SHORTCUTS, PHYSICAL_DEVICES_DISABLED,
 };
 #[cfg(any(feature = "gui", feature = "tui-update"))]
 pub use update::{InstallState, UpdateBar, UpdateButton, UpdateInfo};
@@ -120,6 +120,9 @@ pub struct AppController {
 impl AppController {
     /// An app view-model waking the shell through `notify` and persisting to the user's config.json.
     pub fn new(notify: Arc<dyn Notify>) -> Self {
+        // A root copy started by "Unlock Physical Devices" tells the copy that started it to quit.
+        #[cfg(target_os = "linux")]
+        crate::os::linux::announce_elevated_ready();
         AppController {
             log: LogStore::default(),
             log_auto_scroll: true,
@@ -261,11 +264,10 @@ impl Controller for AppController {
 
     fn tick(&mut self) -> Vec<Effect> {
         self.log.extend_from_capture(capture::drain());
-        self.poll_shell();
+        let effects = self.poll_shell();
         #[cfg(any(feature = "gui", feature = "tui-update"))]
-        return self.poll_update();
-        #[cfg(not(any(feature = "gui", feature = "tui-update")))]
-        Vec::new()
+        let effects = [effects, self.poll_update()].concat();
+        effects
     }
 }
 

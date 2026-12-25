@@ -80,7 +80,7 @@ impl SourceRows {
         });
         let s = send.clone();
         picker.connect_pick(move |pick| match pick {
-            Pick::Recent(path) => s(RestoreAction::OpenDropped(path)),
+            Pick::Recent(path) => s(RestoreAction::OpenRecent(path)),
             Pick::OpenBackup => s(RestoreAction::PickBackupFolder),
             // This picker offers nothing else.
             Pick::Device(_) | Pick::OpenFile | Pick::OpenFolder | Pick::Connect => {}

@@ -9,8 +9,8 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use rusty_backup::controller::app::{
     about, app_version, busy_elsewhere, elevation_button_hover, elevation_button_label,
-    elevation_confirm, elevation_gate, ids, AppAction, AppController, AppTab, DropRoute,
-    DropTargets, ElevationGate, ShareStep,
+    elevation_confirm, elevation_gate, exit_waits_for, ids, quit_running_confirm, AppAction,
+    AppController, AppTab, DropRoute, DropTargets, ElevationGate, ShareStep,
 };
 use rusty_backup::controller::backup::BackupAction;
 use rusty_backup::controller::inspect::{InspectAction, InspectSource};
@@ -64,6 +64,8 @@ pub struct App {
     log_shown: Cell<usize>,
     auto_scroll: gtk::CheckButton,
     sync: SyncGuard,
+    /// The user said Quit Anyway: the next close goes through.
+    quitting: Cell<bool>,
 }
 
 thread_local! {
@@ -156,12 +158,19 @@ fn reply() -> ReplyFn {
         let Some(app) = APP.with(|a| a.borrow().clone()) else {
             return;
         };
-        if let Reply::Confirmed {
-            purpose: "elevate",
-            yes,
-        } = reply
-        {
-            app.apply(AppAction::ConfirmElevation(yes));
+        match reply {
+            Reply::Confirmed {
+                purpose: "elevate",
+                yes,
+            } => app.apply(AppAction::ConfirmElevation(yes)),
+            Reply::Confirmed {
+                purpose: "quit_running",
+                yes: true,
+            } => {
+                app.quitting.set(true);
+                app.host_window().close();
+            }
+            _ => {}
         }
     })
 }
@@ -378,6 +387,7 @@ impl App {
             log_shown: Cell::new(0),
             auto_scroll: auto_scroll.clone(),
             sync: SyncGuard::default(),
+            quitting: Cell::new(false),
         });
 
         *target.borrow_mut() = Rc::downgrade(&app);
@@ -439,10 +449,23 @@ impl App {
         app.screens.add_controller(drop);
         let a = app.clone();
         app.host_window().connect_close_request(move |_| {
+            if a.quitting.get() {
+                return glib::Propagation::Proceed;
+            }
             let screen = a.commander.borrow().clone();
-            match screen.is_some_and(|s| s.hold_quit()) {
-                true => glib::Propagation::Stop,
-                false => glib::Propagation::Proceed,
+            if screen.is_some_and(|s| s.hold_quit()) || a.inspect.hold_quit() {
+                return glib::Propagation::Stop;
+            }
+            // Quitting stops a disk job part way, so it is asked for, as AppKit does.
+            match a.unfinished() {
+                Some(job) => {
+                    // The browse view's yes was for this close; one kept open asks it again.
+                    a.inspect.quit_refused();
+                    a.host
+                        .run(vec![Effect::Confirm(quit_running_confirm(job))], &reply());
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
             }
         });
         app
@@ -495,8 +518,35 @@ impl App {
     }
 
     fn apply(&self, action: AppAction) {
-        let effects = self.ctrl.borrow_mut().apply(action);
+        let blocker = self.exit_blocker();
+        let effects = {
+            let mut c = self.ctrl.borrow_mut();
+            c.set_exit_blocker(blocker);
+            c.apply(action)
+        };
         self.after(effects);
+    }
+
+    /// The work an exit would cut off: the tabs' disk jobs, Commander's writes, an extraction.
+    fn unfinished(&self) -> Option<&'static str> {
+        let commander = self
+            .commander
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.writing());
+        self.running_job()
+            .or(commander.then_some("Commander"))
+            .or(self.archives.is_running().then_some("Archives"))
+    }
+
+    /// What a relaunch as root would cut off or lose now (W32-002).
+    fn exit_blocker(&self) -> Option<String> {
+        if let Some(job) = self.unfinished() {
+            return Some(exit_waits_for(job));
+        }
+        self.inspect.quit_needs_asking().then(|| {
+            "Apply or discard the edits in Inspect's browse view before restarting.".to_string()
+        })
     }
 
     fn tick(&self) {
@@ -566,7 +616,6 @@ impl App {
         }
     }
 
-    /// The top bar's Close Backup: it closes on both tabs.
     /// Files dropped on the window; true when a screen took them.
     fn dropped(&self, paths: Vec<PathBuf>) -> bool {
         let Some(first) = paths.first().cloned() else {
@@ -641,6 +690,7 @@ impl App {
         self.archives.forget_recents();
     }
 
+    /// The top bar's Close Backup: it closes on both tabs.
     fn close_backup(&self) {
         self.ctrl.borrow_mut().close_shared_backup();
         self.restore.clear_backup();
@@ -649,17 +699,27 @@ impl App {
         self.refresh();
     }
 
-    /// One disk job at a time: each tab hears who else runs.
-    fn lock_tabs(&self) {
+    /// Each tab's running job, by name.
+    fn jobs(&self) -> [(AppTab, Option<&'static str>); 6] {
         let on = |running: bool, name| running.then_some(name);
-        let running = [
+        [
             (AppTab::Backup, on(self.backup.is_running(), "Backup")),
             (AppTab::Restore, on(self.restore.is_running(), "Restore")),
             (AppTab::Build, on(self.build.is_running(), "Build Disk")),
             (AppTab::Optical, on(self.optical.is_running(), "Optical")),
             (AppTab::Inspect, self.inspect.running_job()),
             (AppTab::Convert, on(self.convert.is_running(), "Convert")),
-        ];
+        ]
+    }
+
+    /// The first running job, which closing the window would stop.
+    fn running_job(&self) -> Option<&'static str> {
+        self.jobs().into_iter().find_map(|(_, job)| job)
+    }
+
+    /// One disk job at a time: each tab hears who else runs.
+    fn lock_tabs(&self) {
+        let running = self.jobs();
         self.backup
             .set_busy(busy_elsewhere(AppTab::Backup, &running));
         self.restore

@@ -715,7 +715,6 @@ mod tests {
 // Privileged disk access implementation
 // ---------------------------------------------------------------------------
 
-use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 /// Pick the binary pkexec should elevate: `$APPIMAGE` when set, because inside
@@ -732,31 +731,106 @@ fn elevation_target_path() -> Result<PathBuf> {
     ))
 }
 
-/// Relaunch the application with pkexec for elevated privileges.
-///
-/// This function never returns on success - the current process is replaced.
-pub fn relaunch_with_elevation() -> Result<()> {
+/// Names the file the elevated copy creates once it is up, so the first copy knows to quit.
+pub const ELEVATED_READY_ENV: &str = "RUSTY_BACKUP_ELEVATED_READY";
+
+/// A pkexec relaunch under way: this copy stays open until the root copy is up or pkexec fails.
+pub struct ElevatedLaunch {
+    child: std::process::Child,
+    dir: PathBuf,
+}
+
+impl ElevatedLaunch {
+    /// Block until the root copy is up (Ok) or pkexec gives up (the reason); run it in a job.
+    pub fn wait(mut self, cancelled: impl Fn() -> bool) -> Result<()> {
+        loop {
+            if self.dir.join("ready").exists() {
+                return Ok(());
+            }
+            if let Some(status) = self.child.try_wait()? {
+                let said = fs::read_to_string(self.dir.join("stderr.log")).unwrap_or_default();
+                let _ = fs::remove_dir_all(&self.dir);
+                bail!("{}", elevation_failure(status.code(), &said));
+            }
+            if cancelled() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+/// The log line for a relaunch that ended: pkexec's own codes first, then what it printed.
+fn elevation_failure(code: Option<i32>, stderr: &str) -> String {
+    let why = match code {
+        Some(126) => "the password prompt was dismissed or the password was refused".to_string(),
+        Some(127) => "pkexec could not authorize it (no polkit agent in this session?)".to_string(),
+        Some(c) => format!("the root copy exited with code {c} before its window opened"),
+        None => "the root copy was killed before its window opened".to_string(),
+    };
+    let tail: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("MESA"))
+        .collect();
+    let tail = tail[tail.len().saturating_sub(3)..].join(" | ");
+    if tail.is_empty() {
+        format!("Could not restart as root: {why}.")
+    } else {
+        format!("Could not restart as root: {why}. pkexec said: {tail}")
+    }
+}
+
+#[cfg(test)]
+mod elevation_tests {
+    use super::elevation_failure;
+
+    #[test]
+    fn a_failed_relaunch_says_why() {
+        let dismissed = elevation_failure(
+            Some(126),
+            "Error executing command as another user: Request dismissed\n",
+        );
+        assert!(dismissed.contains("dismissed or the password was refused"));
+        assert!(dismissed
+            .ends_with("pkexec said: Error executing command as another user: Request dismissed"));
+        let crashed =
+            elevation_failure(Some(1), "MESA: noise\n\nGtk-WARNING cannot open display\n");
+        assert!(crashed.contains("exited with code 1"));
+        assert!(crashed.ends_with("pkexec said: Gtk-WARNING cannot open display"));
+        assert_eq!(
+            elevation_failure(None, ""),
+            "Could not restart as root: the root copy was killed before its window opened."
+        );
+    }
+}
+
+/// In the root copy: say the window is up, so the copy that asked for it quits.
+pub fn announce_elevated_ready() {
+    if let Some(file) = std::env::var_os(ELEVATED_READY_ENV) {
+        std::env::remove_var(ELEVATED_READY_ENV);
+        let _ = File::create(file);
+    }
+}
+
+/// Start a root copy of this application through pkexec; this copy keeps running until it is up.
+pub fn relaunch_with_elevation() -> Result<ElevatedLaunch> {
     super::ensure_physical_enabled()?;
     let target = elevation_target_path()?;
     // `args()` panicked on a non-UTF-8 argument (OSL-005); pkexec starts in /root (OSL-006).
     let args = super::args_for_relaunch();
 
-    // Check if pkexec is available
     // Searched on PATH directly; minimal distros ship no `which` (OSL-011).
     let on_path = std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("pkexec").is_file()));
     if !on_path {
-        anyhow::bail!(
+        bail!(
             "pkexec not found. Please install policykit-1 or run manually: sudo {}",
             target.display()
         );
     }
 
-    // Preserve environment variables since pkexec strips the environment.
-    // Display vars allow the elevated process to connect to X11/Wayland.
-    // User identity vars allow resolving the real user's home/config paths.
-    // APPIMAGE/ARGV0 keep the elevated process aware that it's running from
-    // an AppImage so subsequent code paths (e.g. update check) behave correctly.
+    // pkexec strips the environment: these let the root copy reach this display and the real user's files.
     let passthrough_vars = [
         "DISPLAY",
         "WAYLAND_DISPLAY",
@@ -778,24 +852,53 @@ pub fn relaunch_with_elevation() -> Result<()> {
             env_args.push(format!("{}={}", var, val));
         }
     }
-
-    // Capture real user identity before elevation replaces the process
     if let Ok(user) = std::env::var("USER") {
         env_args.push(format!("SUDO_USER={}", user));
     }
     env_args.push(format!("SUDO_UID={}", sys::real_uid()));
     env_args.push(format!("SUDO_GID={}", sys::real_gid()));
 
-    // Use "env" to inject variables. Exec replaces current process — never
-    // returns on success.
-    let err = Command::new("pkexec")
+    let dir = elevation_handshake_dir()?;
+    env_args.push(format!(
+        "{ELEVATED_READY_ENV}={}",
+        dir.join("ready").display()
+    ));
+    let stderr = File::create(dir.join("stderr.log"))?;
+    let child = Command::new("pkexec")
         .arg("env")
         .args(&env_args)
         .arg(&target)
         .args(&args)
-        .exec();
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr)
+        .spawn();
+    match child {
+        Ok(child) => Ok(ElevatedLaunch { child, dir }),
+        Err(e) => {
+            let _ = fs::remove_dir_all(&dir);
+            Err(anyhow::anyhow!(e).context("Failed to start pkexec"))
+        }
+    }
+}
 
-    Err(anyhow::anyhow!(err).context("Failed to relaunch with pkexec"))
+/// A fresh private folder for the ready file and pkexec's output; `create_dir` refuses one planted early.
+fn elevation_handshake_dir() -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let dir = base.join(format!(
+        "rusty-backup-elevate-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(dir)
 }
 
 /// Returns the real (non-root) user's home directory when running elevated.

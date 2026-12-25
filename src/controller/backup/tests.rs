@@ -83,8 +83,14 @@ fn a_missing_image_is_not_found() {
         &mut ctl,
         PathBuf::from("/nonexistent/rb-backup-test/missing.img"),
     );
-    assert_eq!(ctl.validate(), Err("Source not found.".to_string()));
     assert!(ctl.load_error().is_some());
+    assert_eq!(ctl.validate(), Err("Source not found.".to_string()));
+    // Start asks again rather than trust the remembered answer (W32-041).
+    ctl.apply(BackupAction::Start(None));
+    assert_eq!(
+        ctl.last_result(),
+        Some(&Err("Source not found.".to_string()))
+    );
 }
 
 #[test]

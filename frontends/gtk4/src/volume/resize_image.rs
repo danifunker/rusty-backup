@@ -136,7 +136,9 @@ impl ResizeImageDialog {
             // Partitions
             let before = PartitionBar::build(|_| {});
             before.hide_legend();
+            before.root().set_widget_name(ids::BAR);
             let after = PartitionBar::build(|_| {});
+            after.root().set_widget_name("resize_image.bar_after");
             let grid = gtk::Grid::builder()
                 .row_spacing(4)
                 .column_spacing(8)

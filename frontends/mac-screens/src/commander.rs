@@ -652,9 +652,15 @@ impl CommanderScreen {
         }
     }
 
-    /// A quit would lose or cut off something here: staged edits, a write, an unsaved Edit Mode.
+    /// A quit would lose staged edits or an unsaved Edit Mode here; a write is the app's question.
     pub fn holds_quit(&self) -> bool {
-        self.ctrl.borrow().quit_needs_asking()
+        let c = self.ctrl.borrow();
+        c.quit_needs_asking() && !c.writing()
+    }
+
+    /// A copy, an apply or an Edit Mode save is writing.
+    pub fn writing(&self) -> bool {
+        self.ctrl.borrow().writing()
     }
 
     /// The window is closing with edits staged: ask the controller, which may quit after.

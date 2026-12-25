@@ -713,7 +713,7 @@ impl BackupController {
         !self.run.running() && !self.run.pending_start && self.src.idle() && self.validate().is_ok()
     }
 
-    /// Why Start Backup cannot run now, or `Ok`.
+    /// Why Start Backup cannot run now, or `Ok`; shells ask every refresh, so it touches no disk.
     pub fn validate(&self) -> Result<(), String> {
         if !self.has_source() {
             return Err("Select a source first.".into());

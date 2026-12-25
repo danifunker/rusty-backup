@@ -83,6 +83,7 @@ pub struct ConvertScreen {
     busy: Cell<Option<&'static str>>,
     root: gtk::ScrolledWindow,
     source: adw::ActionRow,
+    clear: gtk::Button,
     recursive: adw::SwitchRow,
     output: adw::ActionRow,
     output_button: gtk::Button,
@@ -136,6 +137,9 @@ impl ConvertScreen {
         pick_folder.set_valign(gtk::Align::Center);
         let source = path_row("Image or folder", &pick_file);
         source.add_suffix(&pick_folder);
+        let clear = button("Clear", ids::CLEAR);
+        clear.set_valign(gtk::Align::Center);
+        source.add_suffix(&clear);
         source_group.add(&source);
         let recursive = switch("Include subfolders", ids::RECURSIVE);
         recursive.set_subtitle(hints::RECURSIVE);
@@ -308,6 +312,7 @@ impl ConvertScreen {
                 busy: Cell::new(None),
                 root,
                 source,
+                clear,
                 recursive,
                 output,
                 output_button,
@@ -432,6 +437,7 @@ impl ConvertScreen {
         };
         on(pick_file, || ConvertAction::PickSourceFile);
         on(pick_folder, || ConvertAction::PickSourceFolder);
+        on(&self.clear, || ConvertAction::Clear);
         on(&self.output_button, || ConvertAction::PickOutput);
         on(all, || ConvertAction::SelectAll);
         on(none, || ConvertAction::SelectNone);
@@ -572,6 +578,8 @@ impl ConvertScreen {
             self.strip_bar.set_text(Some(&plain(text)));
         }
         set_subtitle(&self.source, &s.source);
+        self.clear.set_visible(s.has_source);
+        self.clear.set_sensitive(!s.running);
         self.recursive.set_visible(s.folder);
         set_switch(&self.recursive, s.recursive);
         self.output.set_visible(s.has_source);

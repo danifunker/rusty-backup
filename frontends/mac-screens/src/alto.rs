@@ -118,6 +118,10 @@ impl AltoWindow {
         self.ctrl.borrow().is_open()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.ctrl.borrow().is_writing()
+    }
+
     /// Send `action` once the current handler returns: the window may close with it.
     fn send(&self, action: AltoResizeAction) {
         let me = self.me.clone();

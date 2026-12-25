@@ -383,8 +383,8 @@ impl BuildDiskScreen {
             .set_sensitive(enabled && s.step != Step::Kind && !s.running);
         self.next.set_sensitive(s.can_next);
         let label = match s.step {
-            Step::Review => "Create Disk",
-            _ => "Next",
+            Step::Review => rusty_backup::controller::build_disk::labels::CREATE,
+            _ => rusty_backup::controller::build_disk::labels::NEXT,
         };
         if self.next.label().as_deref() != Some(label) {
             self.next.set_label(label);

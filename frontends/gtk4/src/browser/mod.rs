@@ -88,6 +88,10 @@ pub struct BrowseView {
     follow_timer: Cell<bool>,
     /// The user asked for the File Info window, beyond what the side panel shows.
     info_asked: Cell<bool>,
+    /// A quit question is up, so a second close does not ask again.
+    quit_asked: Cell<bool>,
+    /// The controller said quit: the window's next close goes through.
+    quit_ok: Cell<bool>,
     on_change: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
@@ -280,6 +284,8 @@ impl BrowseView {
                 generation: Cell::new(0),
                 follow_timer: Cell::new(false),
                 info_asked: Cell::new(false),
+                quit_asked: Cell::new(false),
+                quit_ok: Cell::new(false),
                 on_change: RefCell::default(),
             }
         })
@@ -293,7 +299,6 @@ impl BrowseView {
         self.active.get()
     }
 
-    /// Closing or switching the source would lose work.
     /// Files dropped from the file manager: staged into the open volume while editing.
     pub fn drop_paths(&self, paths: Vec<PathBuf>) -> bool {
         if !self.ctrl.borrow().edit_mode() {
@@ -303,8 +308,38 @@ impl BrowseView {
         true
     }
 
+    /// Closing or switching the source would lose work.
     pub fn has_unsaved_edits(&self) -> bool {
         self.active.get() && self.ctrl.borrow().has_unsaved_edits()
+    }
+
+    /// The open volume is being written (an apply, a tool, an Edit Mode save).
+    pub fn writing(&self) -> bool {
+        self.active.get() && self.ctrl.borrow().writing()
+    }
+
+    /// A later question kept the window open, so the next close asks about the edits again.
+    pub fn quit_refused(&self) {
+        self.quit_ok.set(false);
+    }
+
+    /// Closing the window would stop a write or drop staged or unsaved edits (W32-001).
+    pub fn quit_needs_asking(&self) -> bool {
+        self.active.get() && !self.quit_ok.get() && self.ctrl.borrow().quit_needs_asking()
+    }
+
+    /// The window is closing: `true` holds it while the controller asks, as Commander does.
+    pub fn hold_quit(&self) -> bool {
+        if !self.quit_needs_asking() {
+            return false;
+        }
+        if !self.quit_asked.replace(true) {
+            let fx = self.ctrl.borrow_mut().apply(A::RequestQuit);
+            self.quit_asked
+                .set(fx.iter().any(|e| matches!(e, Effect::Confirm(_))));
+            self.after(fx);
+        }
+        true
     }
 
     /// Called when the view opens or closes, for the screen that shows it.
@@ -442,7 +477,10 @@ impl BrowseView {
             };
             let action = match reply {
                 Reply::Picked { purpose, path } => A::Picked { purpose, path },
-                Reply::Confirmed { purpose, yes } => A::Confirmed { purpose, yes },
+                Reply::Confirmed { purpose, yes } => {
+                    view.quit_asked.set(false);
+                    A::Confirmed { purpose, yes }
+                }
                 Reply::Answered { purpose, text } => A::Answered { purpose, text },
                 Reply::Chose { purpose, choice } => A::Chose { purpose, choice },
                 Reply::CloseScreen => A::Mode(ModeAction::RequestClose),
@@ -452,6 +490,9 @@ impl BrowseView {
     }
 
     fn after(&self, effects: Vec<Effect>) {
+        if effects.iter().any(|e| matches!(e, Effect::Quit)) {
+            self.quit_ok.set(true);
+        }
         self.host.run(effects, &self.reply());
         if self.ctrl.borrow_mut().take_close_request() {
             self.close();

@@ -226,12 +226,15 @@ impl EffectHost {
         dialog.set_response_enabled("ok", spec.validate(&spec.initial).is_ok());
 
         let purpose = spec.purpose;
-        let check = dialog.clone();
+        // Weak: the entry belongs to the dialog, so a strong one would keep both forever.
+        let check = dialog.downgrade();
         let shown = error.clone();
         entry.connect_changed(move |e| {
             let verdict = spec.validate(&e.text());
             shown.set_text(&plain(verdict.as_ref().err().map_or("", |m| m.as_str())));
-            check.set_response_enabled("ok", verdict.is_ok());
+            if let Some(d) = check.upgrade() {
+                d.set_response_enabled("ok", verdict.is_ok());
+            }
         });
         dialog.connect_response(None, move |_, id| {
             let text = (id == "ok").then(|| entry.text().to_string());

@@ -109,9 +109,12 @@ impl SettingsWindow {
         clear.connect_clicked(move |_| s(SettingsAction::ClearRecent));
         let s = send(&me);
         save.connect_clicked(move |_| s(SettingsAction::Save));
-        let d = dialog.clone();
+        // Weak: Cancel belongs to the dialog, so a strong one would keep it after it closed.
+        let d = dialog.downgrade();
         cancel.connect_clicked(move |_| {
-            d.close();
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
         });
         let weak = Rc::downgrade(&me);
         dialog.connect_closed(move |_| {
