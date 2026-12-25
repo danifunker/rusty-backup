@@ -3,7 +3,7 @@
 //! | Feature | Modules | Filesystem |
 //! |---|---|---|
 //! | `ext` | [`ext`], [`ext_csum`], [`ext_format`], [`ext_fsck`] | ext2 / ext3 / ext4: read, edit, create, check |
-//! | `ufs` | [`ufs`], [`ufs_format`], [`ufs_fsck`], [`ufs_resize`] | UFS1 / UFS2 / 4.3BSD FFS, either endianness: read, edit, create, check; grow UFS1 |
+//! | `ufs` | [`ufs`], [`ufs_format`], [`ufs_fsck`], [`ufs_resize`] | UFS1 / UFS2 / 4.3BSD FFS, either endianness: read, edit, create, check, grow |
 //! | `efs` | [`efs`], [`efs_fsck`], [`efs_resize`], [`efs_v1`], [`efs_v1_fsck`], [`efs_v1_resize`] | SGI EFS (IRIX) and the IRIS 3000 EFS v1: read, edit, check, resize |
 //! | `jfs` | [`jfs`], [`jfs_fsck`], [`jfs1`] | JFS2 (Linux / OS/2 / AIX 5): read, edit, check; AIX JFS1, read-only |
 //! | `btrfs` | [`btrfs`] | btrfs, read-only |

@@ -9,7 +9,7 @@ the AGPL app, so everything it needs is in `crates/`.
 | Part | Crate (version) | Public API | Covers |
 |---|---|---|---|
 | Logical partitions | `part-tables` 0.4.0 | `mbr_logical::resize_logical_partition(file, partition_offset, new_size_bytes, disk_size_bytes, log_cb)`, `plan_logical_resize` | The last logical partition of an MBR extended partition: its EBR, the link in the EBR before it, the extended entry. Boot code and disk signature untouched; CHS ends move only when the old ones fit a common geometry. Refused before any write when another logical or a primary follows. |
-| UFS | `fs-unix` 0.3.8 | `ufs_resize::resize_ufs_in_place(file, partition_offset, new_size_bytes, log_cb)`, `plan_ufs_grow`, `ufs_grow_blocker`, `ufs_size_limit`, `ufs_superblock_is_stale` | UFS1 in three shapes and both byte orders: 4.3BSD static groups (SunOS 4.0, NeXTSTEP), Tahoe dynamic groups (SunOS 4.1, Solaris SPARC / x86 / PowerPC), 4.4BSD (NetBSD, OpenBSD, FreeBSD UFS1). |
+| UFS | `fs-unix` 0.3.8 (0.3.9 adds UFS2) | `ufs_resize::resize_ufs_in_place(file, partition_offset, new_size_bytes, log_cb)`, `plan_ufs_grow`, `ufs_grow_blocker`, `ufs_size_limit`, `ufs_superblock_is_stale` | UFS1 in three shapes and both byte orders: 4.3BSD static groups (SunOS 4.0, NeXTSTEP), Tahoe dynamic groups (SunOS 4.1, Solaris SPARC / x86 / PowerPC), 4.4BSD (NetBSD, OpenBSD, FreeBSD UFS1); and UFS2 (FreeBSD), check-hashes included. |
 | Labels for UFS | `part-tables` 0.4.0 | `sun::resize_label`, `bsd::resize_label`, `solaris_x86::resize_geometry`, `mbr_logical::resize_primary_entry`, `next::grow_geometry`; NeXT slots through the existing `next::set_partition_extent` / `write_copies` | The label's slices, its whole-disk slice (`c`, slot 2, backup), its geometry (Sun `ncyl` / `pcyl` and the ASCII `cyl N`; BSD `d_secperunit` / `d_ncylinders`; NeXT `d_ncylinders`, which NeXTSTEP's driver bounds I/O by; Solaris x86 `pcyl` / `ncyl` and the MBR entry that hosts it). |
 | OpenVMS | `fs-dec` 0.1.3 | `ods::resize::resize_ods_in_place(file, partition_offset, new_size_bytes, log_cb)`, `ods_grow_blocker`; `OdsFilesystem::check` (also through `Filesystem::fsck`) | ODS-2. A read-only check first, then the grow. |
 | UFS check | `fs-unix` 0.3.8 | `ufs_fsck::fsck_ufs` | Now reserves the cylinder summary where a 4.3BSD-family fsck does, and reports a swap slice over an old file system as one finding. |
@@ -139,13 +139,12 @@ MiSTer boot test answers both; run `ANALYZE/DISK_STRUCTURE DKA0:` after the firs
 
 Grow in place today: FAT12/16/32, NTFS, exFAT, HFS (up to its block size's limit; rebuilt past
 it), HFS+, ext2/3/4, btrfs, SGI EFS and EFS v1, AFFS, PFS3, SFS, ProDOS, Human68k, QDOS (QXL.WIN),
-**UFS1 (new)**, **ODS-2 (new)**.
+**UFS1 and UFS2 (new)**, **ODS-2 (new)**. FreeBSD 15.1's `fsck_ffs` passed a FreeBSD UFS1 volume grown from 4 to 32 groups and a check-hashed UFS2 one from 4 to 16.
 
 Could grow, roughly in order of value for effort:
 
 | File system | What a grow needs | Effort |
 |---|---|---|
-| UFS2 (FreeBSD) | The UFS1 code with 64-bit fields, lazily initialised inode tables (`cg_initediblk`) and FreeBSD's check-hashes restamped | small |
 | QNX 4 | Extend `/.bitmap` and the root's size fields | small |
 | OS-9 RBF | Grow `DD.TOT` and the allocation map if its sectors have room | small |
 | RT-11 | Grow the volume size; directory segments are fixed, so only up to its 65,535-block limit | small |

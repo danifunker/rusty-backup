@@ -232,3 +232,47 @@ fn not_ufs_is_left_alone() {
     );
     assert!(img.iter().all(|b| *b == 0));
 }
+
+fn fixture(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name);
+    zstd::stream::decode_all(std::fs::File::open(&path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_ufs2_volume_grows_with_lazily_initialised_groups() {
+    let mut img = fixture("test_ufs2.img.zst");
+    let before = tree(Cursor::new(&img));
+    let old = open_vol(&mut Cursor::new(&img), 0).unwrap().unwrap();
+    assert_eq!(old.flavour, UfsFlavour::Ufs2);
+    let size = (img.len() as u64 * 6).next_multiple_of(old.fpg * old.fsize);
+    img.resize(size as usize, 0);
+    let plan = resize_ufs_in_place(&mut Cursor::new(&mut img), 0, size, &mut |_| {})
+        .unwrap()
+        .unwrap();
+    assert!(plan.new_groups > old.ncg, "{plan:?}");
+    assert_eq!(tree(Cursor::new(&img)), before);
+    assert_clean(Cursor::new(&img), "UFS2");
+    assert_tables(&mut Cursor::new(&img), "UFS2");
+    let v = open_vol(&mut Cursor::new(&img), 0).unwrap().unwrap();
+    let cg = read_cg(&mut Cursor::new(&img), 0, &v, v.ncg - 1).unwrap();
+    assert_eq!(
+        read_i32(&cg.hdr, CG_INITEDIBLK, v.endian) as u64,
+        v.initedi()
+    );
+    let mut fs = UfsFilesystem::open(Cursor::new(&mut img), 0).unwrap();
+    let root = fs.root().unwrap();
+    let big = vec![0x5Au8; (size / 2) as usize];
+    fs.create_file(
+        &root,
+        "big",
+        &mut &big[..],
+        big.len() as u64,
+        &Default::default(),
+    )
+    .unwrap();
+    fs.sync_metadata().unwrap();
+    drop(fs);
+    assert_clean(Cursor::new(&img), "UFS2, filled");
+}

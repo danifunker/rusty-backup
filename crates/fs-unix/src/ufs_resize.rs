@@ -22,9 +22,11 @@
 //! * **Tahoe dynamic groups with rotational tables** (`fs_postblformat` 1, `fs_nrpos` 8):
 //!   SunOS 4.1 and Solaris, SPARC and x86 / PowerPC.
 //! * **4.4BSD UFS1** with cluster maps: NetBSD, OpenBSD, FreeBSD's UFS1.
+//! * **UFS2** (FreeBSD 5 and later): 64-bit sizes, and new groups start with two blocks of
+//!   inodes initialised, as `growfs` leaves them. FreeBSD's CRC32C check-hashes on groups and
+//!   the superblock are restamped.
 //!
-//! Refused: UFS2, HP-UX HFS, FreeBSD check-hashes, soft-updates journals and snapshots,
-//! and shrinking. Memory is one group header, one summary area and one block of zeros; the
+//! Refused: HP-UX HFS, soft-updates journals, gjournal, WAPBL, snapshots, and shrinking. Memory is one group header, one summary area and one block of zeros; the
 //! new groups' data areas are never written, and an inode table that already reads as zeros
 //! (the new end of a sparse file) is not written either.
 
@@ -75,6 +77,16 @@ const FS_DSIZE64: usize = 1088;
 const FS_CSADDR64: usize = 1096;
 const FS_SNAPINUM: usize = 1116;
 const FS_METACKHASH: usize = 1308;
+const FS_CKHASH: usize = 1304;
+const CK_SUPERBLOCK: u32 = 1;
+const CK_CYLGRP: u32 = 2;
+const CK_INODE: u32 = 4;
+const CK_INDIR: u32 = 8;
+const CK_DIR: u32 = 16;
+const CG_CKHASH: usize = 132;
+const CG_INITEDIBLK: usize = 120;
+/// `di_gen` in a UFS2 dinode, which FreeBSD's newfs randomises on every inode it initialises.
+const DI2_GEN: usize = 80;
 const FS_CONTIGSUMSIZE: usize = 1316;
 const FS_POSTBLFORMAT: usize = 1356;
 const FS_NRPOS: usize = 1360;
@@ -98,7 +110,6 @@ const CG_FREEOFF: usize = 96;
 const CG_CLUSTERSUMOFF: usize = 104;
 const CG_CLUSTEROFF: usize = 108;
 const CG_NCLUSTERBLKS: usize = 112;
-const CG_NIBLK44: usize = 116;
 // 4.3BSD static `cg_btot[MAXCPG]` and `cg_b[MAXCPG][NRPOS]`.
 const CG43_BTOT: usize = 84;
 const CG43_B: usize = 212;
@@ -111,6 +122,8 @@ pub enum UfsFlavour {
     Static43,
     Tahoe,
     Bsd44,
+    /// FreeBSD 5 and later: 64-bit sizes, lazily initialised inode tables.
+    Ufs2,
 }
 
 impl UfsFlavour {
@@ -119,6 +132,7 @@ impl UfsFlavour {
             UfsFlavour::Static43 => "4.3BSD (static cylinder groups: SunOS 4.0, NeXTSTEP)",
             UfsFlavour::Tahoe => "Tahoe dynamic (SunOS 4.1, Solaris)",
             UfsFlavour::Bsd44 => "4.4BSD UFS1",
+            UfsFlavour::Ufs2 => "UFS2",
         }
     }
 }
@@ -164,6 +178,10 @@ struct Vol {
     /// The last group's `cg_ncyl` is `ncyl % cpg` (4.3BSD and SunOS mkfs, zero when it divides),
     /// not what is left (Solaris, 4.4BSD, which call a zero impossible).
     last_ncyl_mod: bool,
+    /// Where the primary superblock sits: 8192, or 65536 on UFS2.
+    sbo: u64,
+    /// FreeBSD's `fs_metackhash`: CRC32C check-hashes to restamp on what changes.
+    metackhash: u32,
     /// 4.4BSD kernels stopped keeping the old rotational tables: NetBSD leaves newfs's counts,
     /// FreeBSD zeros. They are carried as they are, and a new group gets newfs's (or zeros).
     rot_frozen: bool,
@@ -171,6 +189,30 @@ struct Vol {
 }
 
 impl Vol {
+    /// 4.4BSD-era volumes, whose fsck follows `fs_csaddr` and keeps no rotational tables.
+    fn modern(&self) -> bool {
+        matches!(self.flavour, UfsFlavour::Bsd44 | UfsFlavour::Ufs2)
+    }
+    /// A group header with its `cg_ckhash` restamped, when the volume asks for one.
+    fn stamped(&self, hdr: &[u8]) -> Vec<u8> {
+        let mut h = hdr.to_vec();
+        if self.metackhash & CK_CYLGRP != 0 && h.len() >= CG_CKHASH + 4 {
+            h[CG_CKHASH..CG_CKHASH + 4].fill(0);
+            let sum = !crc32c::crc32c(&h);
+            write_u32(&mut h, CG_CKHASH, sum, self.endian);
+        }
+        h
+    }
+    /// Inodes a new UFS2 group starts with initialised: two blocks' worth, as newfs and growfs do.
+    fn initedi(&self) -> u64 {
+        self.ipg.min(2 * self.fsize * self.frag / 256)
+    }
+    fn inode_size(&self) -> u64 {
+        match self.flavour {
+            UfsFlavour::Ufs2 => 256,
+            _ => DINODE1,
+        }
+    }
     fn cgbase(&self, c: u64) -> u64 {
         c * self.fpg
     }
@@ -198,7 +240,7 @@ impl Vol {
     }
     fn ncg_for(&self, size: u64) -> u64 {
         match self.flavour {
-            UfsFlavour::Bsd44 => size.div_ceil(self.fpg),
+            UfsFlavour::Bsd44 | UfsFlavour::Ufs2 => size.div_ceil(self.fpg),
             _ => self.ncyl_for(size).div_ceil(self.cpg),
         }
     }
@@ -249,20 +291,15 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
                 UfsEndian::Big => u32::from_be_bytes(magic),
                 UfsEndian::Little => u32::from_le_bytes(magic),
             };
-            if m == MAGIC_UFS2 {
-                return Err(unsupported(
-                    "UFS2 cannot grow here yet (only UFS1 is handled)",
-                ));
-            }
-            if m == MAGIC_UFS1 && sbo == SB_OFFSET_UFS1 {
-                found = Some((sb.clone(), endian));
+            if m == MAGIC_UFS2 || (m == MAGIC_UFS1 && sbo == SB_OFFSET_UFS1) {
+                found = Some((sb.clone(), endian, sbo, m == MAGIC_UFS2));
             }
         }
         if found.is_some() {
             break;
         }
     }
-    let Some((sb, e)) = found else {
+    let Some((sb, e, sbo, ufs2)) = found else {
         return Ok(None);
     };
     let g = |o: usize| read_i32(&sb, o, e);
@@ -279,7 +316,7 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
         ));
     }
     let sb = match sbsize as usize > sb.len() {
-        true => read_at(r, part + SB_OFFSET_UFS1, sbsize as usize)?,
+        true => read_at(r, part + sbo, sbsize as usize)?,
         false => sb[..sbsize as usize].to_vec(),
     };
     let mut v = Vol {
@@ -311,8 +348,16 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
         rot_frozen: false,
         rot_zero: false,
         last_ncyl_mod: false,
+        sbo,
+        metackhash: 0,
         sb,
     };
+    if ufs2 {
+        v.size = read_i64(&v.sb, FS_SIZE64, e).max(0) as u64;
+        v.csaddr = read_i64(&v.sb, FS_CSADDR64, e).max(0) as u64;
+        // No cylinders on UFS2: a group is the unit, as 4.4BSD's synthetic one-cylinder group is.
+        (v.cpg, v.spc, v.nspf, v.nsect, v.ncyl) = (1, v.fpg, 1, v.fpg, v.ncg);
+    }
     if v.ncg == 0 || v.fpg == 0 || v.ipg == 0 || v.cpg == 0 || v.spc == 0 || v.nspf == 0 {
         return Err(bad(
             "the UFS superblock has a zero group, cylinder or sector count",
@@ -324,7 +369,12 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
         ));
     }
     let hdr = read_at(r, part + v.cgtod(0) * fsize, v.cgsize as usize)?;
-    v.flavour = if v.cgsize as usize > CG43_OFF_MAGIC + 4
+    v.flavour = if ufs2 {
+        if read_u32(&hdr, CG_OFF_MAGIC, e) != CG_MAGIC {
+            return Err(bad("UFS2 cylinder group 0 has no magic"));
+        }
+        UfsFlavour::Ufs2
+    } else if v.cgsize as usize > CG43_OFF_MAGIC + 4
         && read_u32(&hdr, CG43_OFF_MAGIC, e) == CG_MAGIC
         && read_u32(&hdr, CG_OFF_MAGIC, e) != CG_MAGIC
     {
@@ -351,8 +401,13 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
             v.contigsumsize = u(FS_CONTIGSUMSIZE);
             v.wide = v.sb[FS_OLD_FLAGS] & FS_FLAGS_UPDATED != 0;
         }
+        UfsFlavour::Ufs2 => {
+            v.nrpos = 1;
+            v.contigsumsize = u(FS_CONTIGSUMSIZE);
+            v.wide = true;
+        }
     }
-    if v.flavour == UfsFlavour::Bsd44 {
+    if v.modern() {
         let cg = cg_layout(&v, 0, hdr)?;
         let n = (cg.rot_cyls * 4) as usize;
         v.rot_frozen = true;
@@ -369,7 +424,7 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
         _ => match v.flavour {
             UfsFlavour::Static43 => true,
             UfsFlavour::Tahoe => read_i32(&v.sb, 1336, e) == 0,
-            UfsFlavour::Bsd44 => false,
+            UfsFlavour::Bsd44 | UfsFlavour::Ufs2 => false,
         },
     };
     if v.flavour == UfsFlavour::Static43 && (v.cpg > CG43_MAXCPG || v.ipg > 2048) {
@@ -377,10 +432,11 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
             "a 4.3BSD group holds at most 32 cylinders and 2048 inodes",
         ));
     }
-    if v.flavour == UfsFlavour::Bsd44 {
-        if read_u32(&v.sb, FS_METACKHASH, e) != 0 {
+    if v.modern() {
+        v.metackhash = read_u32(&v.sb, FS_METACKHASH, e);
+        if v.metackhash & !(CK_SUPERBLOCK | CK_CYLGRP | CK_INODE | CK_INDIR | CK_DIR) != 0 {
             return Err(unsupported(
-                "FreeBSD metadata check-hashes are not handled by the grower",
+                "this volume asks for check-hashes the grower does not know",
             ));
         }
         if read_i32(&v.sb, FS_FLAGS, e) & FS_UNHANDLED_FLAGS != 0 {
@@ -392,11 +448,11 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
             return Err(unsupported("a volume with snapshots cannot grow here"));
         }
     }
-    if v.flavour != UfsFlavour::Bsd44 && !(1..=8).contains(&v.nrpos) {
+    if !v.modern() && !(1..=8).contains(&v.nrpos) {
         return Err(bad("the rotational-position count is out of range"));
     }
     // The size rules below have to give back what the volume says before they are trusted.
-    if v.ncyl_for(v.size) != v.ncyl && v.flavour != UfsFlavour::Bsd44 {
+    if v.ncyl_for(v.size) != v.ncyl && !v.modern() {
         return Err(unsupported(format!(
             "fs_ncyl is {} where {} fragments make {} cylinders",
             v.ncyl,
@@ -691,7 +747,11 @@ fn check_groups<R: Read + Seek>(r: &mut R, part: u64, v: &Vol) -> Result<(), Fil
         seen.push(c);
         let cg = read_cg(r, part, v, c)?;
         let copy = read_at(r, part + v.cgsblock(c) * v.fsize + MAGIC_OFF as u64, 4)?;
-        if read_u32(&copy, 0, v.endian) != MAGIC_UFS1 {
+        let magic = match v.flavour {
+            UfsFlavour::Ufs2 => MAGIC_UFS2,
+            _ => MAGIC_UFS1,
+        };
+        if read_u32(&copy, 0, v.endian) != magic {
             return Err(unsupported(format!(
                 "cylinder group {c} keeps no superblock copy where FFS puts one"
             )));
@@ -772,7 +832,7 @@ fn target_size(v: &Vol, new_size_bytes: u64) -> Result<(u64, u64), FilesystemErr
     let mut target = new_size_bytes / v.fsize;
     // Sun and SunOS volumes end on a cylinder; keep a grown one doing so.
     let cyl_frags = v.spc / v.nspf;
-    if v.flavour != UfsFlavour::Bsd44 && v.spc % v.nspf == 0 && v.size % cyl_frags == 0 {
+    if !v.modern() && v.spc % v.nspf == 0 && v.size % cyl_frags == 0 {
         target -= target % cyl_frags;
     }
     if target < v.size {
@@ -840,7 +900,7 @@ fn summary_place<R: Read + Seek>(
     if new <= old {
         return Ok(Summary::InPlace);
     }
-    let old_fsck = v.flavour != UfsFlavour::Bsd44;
+    let old_fsck = !v.modern();
     // SunOS, Solaris and NeXTSTEP's fsck reserve `cgdmin(0)..+cssize` whatever fs_csaddr says.
     if old_fsck && v.csaddr != v.cgdmin(0) {
         return Err(unsupported(
@@ -1079,7 +1139,7 @@ pub fn resize_ufs_in_place<F: Read + Write + Seek>(
     let new_cssize = (ncg * CSUM_SIZE).next_multiple_of(v.fsize);
     let (old_csf, new_csf) = (v.cs_frags(v.cssize), v.cs_frags(new_cssize));
     let ncyl = match v.flavour {
-        UfsFlavour::Bsd44 => ncg,
+        UfsFlavour::Bsd44 | UfsFlavour::Ufs2 => ncg,
         _ => v.ncyl_for(target),
     };
 
@@ -1102,7 +1162,9 @@ pub fn resize_ufs_in_place<F: Read + Write + Seek>(
         tail.set_free(f, true);
     }
     write_i32(&mut tail.hdr, CG_NDBLK, new_nd as i32, e);
-    write_i16(&mut tail.hdr, CG_NCYL, v.cg_ncyl(last, ncg, ncyl) as i16, e);
+    if v.flavour != UfsFlavour::Ufs2 {
+        write_i16(&mut tail.hdr, CG_NCYL, v.cg_ncyl(last, ncg, ncyl) as i16, e);
+    }
     changed.push(tail);
 
     // 2. The summary: extended where it is, or moved into the first new group.
@@ -1175,15 +1237,23 @@ pub fn resize_ufs_in_place<F: Read + Write + Seek>(
 
     // 3. The superblock, every copy the same.
     let mut sb = v.sb.clone();
-    let dsize = i64::from(read_i32(&sb, FS_DSIZE, e)) + (target - v.size) as i64
+    let ufs2 = v.flavour == UfsFlavour::Ufs2;
+    let old_dsize = match ufs2 {
+        true => read_i64(&sb, FS_DSIZE64, e),
+        false => i64::from(read_i32(&sb, FS_DSIZE, e)),
+    };
+    let dsize = old_dsize + (target - v.size) as i64
         - ((ncg - v.ncg) * (v.dblkno - v.sblkno)) as i64
         - (new_csf - old_csf) as i64;
-    write_i32(&mut sb, FS_SIZE, target as i32, e);
-    write_i32(&mut sb, FS_DSIZE, dsize as i32, e);
+    // UFS2 keeps its sizes in the 64-bit fields and leaves the old ones zero.
+    if !ufs2 {
+        write_i32(&mut sb, FS_SIZE, target as i32, e);
+        write_i32(&mut sb, FS_DSIZE, dsize as i32, e);
+        write_i32(&mut sb, FS_NCYL, ncyl as i32, e);
+        write_i32(&mut sb, FS_CSADDR, csaddr as i32, e);
+    }
     write_i32(&mut sb, FS_NCG, ncg as i32, e);
-    write_i32(&mut sb, FS_NCYL, ncyl as i32, e);
     write_i32(&mut sb, FS_CSSIZE, new_cssize as i32, e);
-    write_i32(&mut sb, FS_CSADDR, csaddr as i32, e);
     let old32 = [0, 1, 2, 3].map(|i| i64::from(read_i32(&sb, FS_CSTOTAL + i * 4, e)));
     if v.wide {
         let old64 = [0, 1, 2, 3].map(|i| read_i64(&sb, FS_CSTOTAL64 + i * 8, e));
@@ -1234,22 +1304,34 @@ pub fn resize_ufs_in_place<F: Read + Write + Seek>(
         ));
     }
     for cg in &fresh {
-        zero_unless_zero(
-            file,
-            part + v.cgimin(cg.c) * v.fsize,
-            v.ipg * DINODE1,
-            &zeros,
-        )?;
-        write_at(file, part + v.cgtod(cg.c) * v.fsize, &cg.hdr)?;
+        let table = part + v.cgimin(cg.c) * v.fsize;
+        match v.flavour {
+            // UFS2 initialises its inode tables lazily: only the first blocks, each with a di_gen.
+            UfsFlavour::Ufs2 => {
+                let mut blk = vec![0u8; (v.initedi() * 256) as usize];
+                for i in 0..v.initedi() {
+                    let gen = 0x9E37_79B9u32.wrapping_mul((cg.c * v.ipg + i + 1) as u32) | 1;
+                    write_u32(&mut blk, (i * 256) as usize + DI2_GEN, gen, e);
+                }
+                write_at(file, table, &blk)?;
+            }
+            _ => zero_unless_zero(file, table, v.ipg * v.inode_size(), &zeros)?,
+        }
+        write_at(file, part + v.cgtod(cg.c) * v.fsize, &v.stamped(&cg.hdr))?;
     }
     for cg in &changed {
-        write_at(file, part + v.cgtod(cg.c) * v.fsize, &cg.hdr)?;
+        write_at(file, part + v.cgtod(cg.c) * v.fsize, &v.stamped(&cg.hdr))?;
     }
     write_at(file, part + csaddr * v.fsize, &summary)?;
+    if v.metackhash & CK_SUPERBLOCK != 0 {
+        sb[FS_CKHASH..FS_CKHASH + 4].fill(0);
+        let h = !crc32c::crc32c(&sb);
+        write_u32(&mut sb, FS_CKHASH, h, e);
+    }
     for c in 0..ncg {
         write_at(file, part + v.cgsblock(c) * v.fsize, &sb)?;
     }
-    write_at(file, part + SB_OFFSET_UFS1, &sb)?;
+    write_at(file, part + v.sbo, &sb)?;
     file.flush()?;
     Ok(Some(UfsGrowPlan {
         flavour: v.flavour,
@@ -1280,17 +1362,20 @@ fn new_group(v: &Vol, template: &Cg, c: u64, size: u64, ncg: u64, ncyl: u64) -> 
     g.c = c;
     let ndblk = v.ndblk(c, size);
     write_i32(&mut g.hdr, CG_CGX, c as i32, e);
-    write_i16(&mut g.hdr, CG_NCYL, v.cg_ncyl(c, ncg, ncyl) as i16, e);
-    write_i16(&mut g.hdr, CG_NIBLK, v.ipg as i16, e);
+    // UFS2 leaves the old 16-bit counts zero; the template carries each flavour's cg_niblk.
+    if v.flavour != UfsFlavour::Ufs2 {
+        write_i16(&mut g.hdr, CG_NCYL, v.cg_ncyl(c, ncg, ncyl) as i16, e);
+        write_i16(&mut g.hdr, CG_NIBLK, v.ipg as i16, e);
+    }
     write_i32(&mut g.hdr, CG_NDBLK, ndblk as i32, e);
+    if v.flavour == UfsFlavour::Ufs2 {
+        write_i32(&mut g.hdr, CG_INITEDIBLK, v.initedi() as i32, e);
+    }
     for i in 0..4 {
         write_i32(&mut g.hdr, CG_CS + i * 4, 0, e);
     }
     for i in 0..3 {
         write_i32(&mut g.hdr, CG_ROTOR + i * 4, 0, e);
-    }
-    if v.flavour == UfsFlavour::Bsd44 {
-        write_u32(&mut g.hdr, CG_NIBLK44, v.ipg as u32, e);
     }
     let n = v.ipg.div_ceil(8) as usize;
     g.hdr[g.iused..g.iused + n].fill(0);

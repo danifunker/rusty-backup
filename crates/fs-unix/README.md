@@ -5,7 +5,7 @@ Unix-family filesystems, one Cargo feature each:
 | Feature | Filesystem | Support |
 |---|---|---|
 | `ext` | ext2 / ext3 / ext4 | read, edit, create, check |
-| `ufs` | UFS1 / UFS2 / 4.3BSD FFS, big or little endian | read, edit, create, check; grow UFS1 in place (`ufs_resize`) |
+| `ufs` | UFS1 / UFS2 / 4.3BSD FFS, big or little endian | read, edit, create, check; grow UFS1 and UFS2 in place (`ufs_resize`) |
 | `efs` | SGI EFS (IRIX) and IRIS 3000 EFS v1 | read, edit, check, resize |
 | `jfs` | JFS2 (Linux, OS/2, AIX 5); AIX JFS1 | JFS2 read, edit, check; JFS1 read |
 | `btrfs` | btrfs | read |
