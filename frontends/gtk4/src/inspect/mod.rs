@@ -645,6 +645,17 @@ impl InspectScreen {
         let running = |d: &Option<Rc<ResizeDialog>>| d.as_ref().is_some_and(|d| d.is_running());
         if let Some(job) = self.ctrl.borrow().running_job() {
             Some(job)
+        } else if self.browse.writing() {
+            Some("Inspect: Browse")
+        } else if self
+            .resize_image
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.is_running())
+        {
+            Some("Inspect: Expand Image")
+        } else if self.alto.borrow().as_ref().is_some_and(|d| d.is_running()) {
+            Some("Inspect: Resize Alto Disk")
         } else if running(&self.resize.borrow()) {
             Some("Inspect: Resize")
         } else if self.hfs.borrow().as_ref().is_some_and(|d| d.is_running()) {
@@ -670,6 +681,11 @@ impl InspectScreen {
     /// The browse view would lose a write or its edits if the window closed now.
     pub fn quit_needs_asking(&self) -> bool {
         self.browse.quit_needs_asking()
+    }
+
+    /// The job question kept the window open after the browse view's yes.
+    pub fn quit_refused(&self) {
+        self.browse.quit_refused();
     }
 
     /// The window is closing: `true` holds it while the browse view asks.

@@ -491,9 +491,15 @@ impl App {
             self.missed.set(true);
             return;
         };
-        let effects = c.tick();
+        let mut effects = c.tick();
         drop(c);
+        // The elevated copy is up: the close asks from the start, as a click on X would.
+        let quit = effects.iter().any(|e| matches!(e, Effect::Quit));
+        effects.retain(|e| !matches!(e, Effect::Quit));
         self.after(effects);
+        if quit {
+            self.close_asked();
+        }
     }
 
     /// Each tab's disk job, by name.

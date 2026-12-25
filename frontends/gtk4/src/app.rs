@@ -457,8 +457,10 @@ impl App {
                 return glib::Propagation::Stop;
             }
             // Quitting stops a disk job part way, so it is asked for, as AppKit does.
-            match a.running_job() {
+            match a.unfinished() {
                 Some(job) => {
+                    // The browse view's yes was for this close; one kept open asks it again.
+                    a.inspect.quit_refused();
                     a.host
                         .run(vec![Effect::Confirm(quit_running_confirm(job))], &reply());
                     glib::Propagation::Stop
@@ -525,14 +527,21 @@ impl App {
         self.after(effects);
     }
 
-    /// What a relaunch as root would cut off or lose now (W32-002).
-    fn exit_blocker(&self) -> Option<String> {
+    /// The work an exit would cut off: the tabs' disk jobs, Commander's writes, an extraction.
+    fn unfinished(&self) -> Option<&'static str> {
         let commander = self
             .commander
             .borrow()
             .as_ref()
             .is_some_and(|c| c.writing());
-        if let Some(job) = self.running_job().or(commander.then_some("Commander")) {
+        self.running_job()
+            .or(commander.then_some("Commander"))
+            .or(self.archives.is_running().then_some("Archives"))
+    }
+
+    /// What a relaunch as root would cut off or lose now (W32-002).
+    fn exit_blocker(&self) -> Option<String> {
+        if let Some(job) = self.unfinished() {
             return Some(exit_waits_for(job));
         }
         self.inspect.quit_needs_asking().then(|| {

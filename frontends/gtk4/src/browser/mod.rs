@@ -313,6 +313,16 @@ impl BrowseView {
         self.active.get() && self.ctrl.borrow().has_unsaved_edits()
     }
 
+    /// The open volume is being written (an apply, a tool, an Edit Mode save).
+    pub fn writing(&self) -> bool {
+        self.active.get() && self.ctrl.borrow().writing()
+    }
+
+    /// A later question kept the window open, so the next close asks about the edits again.
+    pub fn quit_refused(&self) {
+        self.quit_ok.set(false);
+    }
+
     /// Closing the window would stop a write or drop staged or unsaved edits (W32-001).
     pub fn quit_needs_asking(&self) -> bool {
         self.active.get() && !self.quit_ok.get() && self.ctrl.borrow().quit_needs_asking()
