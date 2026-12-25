@@ -1,0 +1,187 @@
+# Growing disks: what grows, what DiskDB can call, and what is left
+
+Written 2026-12-25, for DiskDB (`DiskDB_MiSTer`), which installs hard-disk images on a MiSTer and
+can make a disk bigger as it does. DiskDB links this repository's MIT crates from crates.io, never
+the AGPL app, so everything it needs is in `crates/`.
+
+## 1. What landed
+
+| Part | Crate (version) | Public API | Covers |
+|---|---|---|---|
+| Logical partitions | `part-tables` 0.4.0 | `mbr_logical::resize_logical_partition(file, partition_offset, new_size_bytes, disk_size_bytes, log_cb)`, `plan_logical_resize` | The last logical partition of an MBR extended partition: its EBR, the link in the EBR before it, the extended entry. Boot code and disk signature untouched; CHS ends move only when the old ones fit a common geometry. Refused before any write when another logical or a primary follows. |
+| UFS | `fs-unix` 0.3.8 | `ufs_resize::resize_ufs_in_place(file, partition_offset, new_size_bytes, log_cb)`, `plan_ufs_grow`, `ufs_grow_blocker`, `ufs_size_limit`, `ufs_superblock_is_stale` | UFS1 in three shapes and both byte orders: 4.3BSD static groups (SunOS 4.0, NeXTSTEP), Tahoe dynamic groups (SunOS 4.1, Solaris SPARC / x86 / PowerPC), 4.4BSD (NetBSD, OpenBSD, FreeBSD UFS1). |
+| Labels for UFS | `part-tables` 0.4.0 | `sun::resize_label`, `bsd::resize_label`, `solaris_x86::resize_geometry`, `mbr_logical::resize_primary_entry`, `next::grow_geometry`; NeXT slots through the existing `next::set_partition_extent` / `write_copies` | The label's slices, its whole-disk slice (`c`, slot 2, backup), its geometry (Sun `ncyl` / `pcyl` and the ASCII `cyl N`; BSD `d_secperunit` / `d_ncylinders`; NeXT `d_ncylinders`, which NeXTSTEP's driver bounds I/O by; Solaris x86 `pcyl` / `ncyl` and the MBR entry that hosts it). |
+| OpenVMS | `fs-dec` 0.1.3 | `ods::resize::resize_ods_in_place(file, partition_offset, new_size_bytes, log_cb)`, `ods_grow_blocker`; `OdsFilesystem::check` (also through `Filesystem::fsck`) | ODS-2. A read-only check first, then the grow. |
+| UFS check | `fs-unix` 0.3.8 | `ufs_fsck::fsck_ufs` | Now reserves the cylinder summary where a 4.3BSD-family fsck does, and reports a swap slice over an old file system as one finding. |
+
+`rb-cli resize-image` and the Resize Image wizard offer all of it; `rb-cli resize IMG@N` does the
+file system alone. In the app, Sun and BSD labels are now editable for moves and resizes (the
+editor used to refuse them), a swap slice of a Sun, BSD or Solaris label moves in the label
+without its contents being copied, and `--part N` takes the `idx` `rb-cli inspect` prints.
+
+Every function writes nothing until every refusal has been decided, holds only metadata in memory
+(a group header, a summary area, a bitmap block), and never writes the new free space, so a
+sparse image stays sparse.
+
+## 2. How DiskDB grows each disk
+
+The order is always: grow the image file (sparse), rewrite the table, grow the file system.
+
+| Disk shape | Calls |
+|---|---|
+| NT on ARC (FAT system partition, NTFS in the last logical) | `mbr_logical::resize_logical_partition`, then `fs_pc::ntfs::resize_ntfs_in_place` and `ntfs::ensure_backup_boot_sector` |
+| Sun label, UFS slice last | `sun::resize_label` (slot, start, sectors; the slot's start stays on its cylinder), then `resize_ufs_in_place` at the slice's offset |
+| NetBSD/sparc (Sun label with a NetBSD label at 128 in the same sector) | `bsd::resize_label` on sector 0, then `sun::resize_label` on the same buffer (it restamps the Sun checksum last), then `resize_ufs_in_place` |
+| BSD label (hp300 behind LIF at 1024) | `bsd::resize_label` on the head bytes, then `resize_ufs_in_place` |
+| NeXT label | `next::set_partition_extent` and `next::grow_geometry` on the label buffer, `NextDiskLabel::stamp_checksum`, `next::write_copies`, then `resize_ufs_in_place` |
+| Solaris x86 VTOC in an MBR | `mbr_logical::resize_primary_entry` (the Solaris partition, when last), `solaris_x86::resize_geometry` and `set_slice` on the label sector, `stamp_checksum`, `write_label`, then `resize_ufs_in_place` |
+| OpenVMS (no table) | `resize_ods_in_place(file, 0, new_size, ..)` |
+
+Swap that follows the grown slice: move its slot to start right after the new end, keeping its
+size; nothing in it needs copying (Sun, BSD and Solaris swap has no header). Linux swap (MBR type
+0x82) is the exception: it keeps a signature page.
+
+## 3. The DiskDB disks
+
+Checked here: our own fsck before and after, every file and symlink byte-identical (`rb-cli tar` of
+the volume before and after), a byte comparison of each UFS volume showing only superblocks, group
+headers and the summary changed, and the real operating system where we have it in an emulator.
+
+| Disk | Grown | Our fsck | Real OS check | Ready for a MiSTer boot test |
+|---|---|---|---|---|
+| `mister-decalpha/Windows/AlphaNT4_2GB.zip` | 2 GB to 4 GB, NTFS in logical 5 | clean (the source was not shut down cleanly: `$LogFile` has transactions to replay, before and after) | none (no NT emulator here) | Yes. Let NT run chkdsk once. |
+| `rs6000_mister/NT4_ppc_arc.img.zip` | 2 GB to 4 GB, NTFS in logical 6 | clean | none | Yes |
+| `MiSTer_Sun/.../Sun-2-1g-SunOS_4.img.zip` | 1 GB to 2 GB, `/usr` (slot 6); two `/usr` symlinks moved for the summary | clean | Solaris 9 cannot read SunOS 4.0's static-group format (its fsck rejects the original too) | Yes, with care: nothing else has judged a grown 4.0 volume |
+| `MiSTer_Sun/.../Sun3-SunOS4_11_with-Bash.img.zip` | 1 GB to 2 GB, slot 6 (`/usr`); two symlinks (`/usr/boot`, `/usr/ucbinclude`) moved for the summary | clean | Solaris 9: every phase clean, but see the last-group note | Yes; run SunOS's own `fsck -n` first |
+| `MiSTer_Sun/.../sol8-ss20.zip` | 2.8 GB to 4 GB, slot 7 (`/home`) | clean | Solaris 9: fsck clean, a 64 MB write into the new space, fsck clean again | Yes |
+| `MiSTer_Sun/.../NeXTSTEP3-3-SPARC_Sun_FIrmware.zip` | 2,097,152,000 bytes to 2 GiB at most, the only partition (`/`), 1000 to 1024 groups | clean | NeXTSTEP 3.3 (68k, in Previous): fsck clean at 2 GiB; at 4 GiB it stops with CANNOT SEEK (see the 2 GiB note) | Yes, but it gains only about 50 MB |
+| `MiSTer_Sun/.../netbsd11.zip` | 2 GB to 4 GB, `a`, swap `b` moved | the one orphan inode the source already has, no more | none (no NetBSD emulator here) | Yes |
+| `hp9k715-mister-images/385-NetBSD92.zip` | 640 MB to 2 GB, `a`, swap `b` moved | clean | none | Yes |
+| `rs6000_mister/Solaris_ppc.zip` | 2 GB to 4 GB, `s0`, swap `s1` moved, Solaris MBR partition and VTOC geometry grown; seven small files moved for the summary | clean | none (little-endian UFS; the Solaris 9 oracle is SPARC) | Yes |
+| `mister-decalpha/VMS62_2GB_20261108.zip` | 2 GB to 4 GB, storage bitmap moved into the new space | clean (new checker) | none (no Alpha emulator here) | Yes, see section 4 |
+| `mister-decalpha/VMS73_2GB_20261108.zip` (also offered) | 2 GB to 4 GB, storage bitmap moved | clean | none | Yes, see section 4 |
+| `mister-decalpha/VMS84_4GB_20261108.zip` (also offered) | 4 GB to 8 GB, inside the preallocated bitmap | clean | none | Yes, see section 4 |
+
+Growing is not finished until each system has checked and booted its disk on a MiSTer:
+`chkdsk` on NT, `fsck -n` on SunOS / Solaris / NetBSD / NeXTSTEP, `ANALYZE/DISK_STRUCTURE` on
+OpenVMS.
+
+**The Sun-3 swap slice.** Its second partition reported 1993 errors because it is swap written
+over a small UFS: the superblock survives (a 7 MB file system in a 63.5 MB slice, which is what a
+SunOS install leaves behind after running its miniroot from the swap slice), but group 0 and
+the root directory are gone. The checker now reports it as one finding (`Cg0Missing`), Resize Image
+treats such a slice as raw, and the grower refuses it.
+
+**2 GiB.** NeXTSTEP 3.3 and SunOS 4.x seek their raw disks with a 32-bit signed `off_t`. On the
+NeXTSTEP disk grown to 4 GiB, NeXTSTEP mounted the volume but its fsck stopped at the last
+group's superblock with "CANNOT SEEK". The grower now refuses to take a 4.3BSD-static or SunOS
+4.1 volume past 2 GiB (`ufs_size_limit` says so up front), which leaves the NeXTSTEP disk about 50
+MB of room and the Sun-2 and Sun-3 `/usr` slices at 1.9 GiB on 2 GiB disks; a bigger SunOS disk
+needs its new space as a new slice.
+
+**The last group's cylinder count.** SunOS 4.1's `newfs`, like 4.3BSD's, gives the last group
+`cg_ncyl = ncyl % cpg`, which is 0 when the cylinders divide evenly; Solaris's fsck calls that
+impossible (it refuses the untouched Sun-3 `/usr` for that reason alone, and says "file system
+state in superblock is wrong" of every SunOS 4 volume). The grower writes the rule the volume
+already uses, read off its last group, so the grown Sun-3 `/usr` again ends on a group with 0
+cylinders, as SunOS's own fsck expects. Solaris 9 checked a build that wrote Solaris's rule
+instead: every phase clean, no duplicates, the summary and maps right.
+
+**The summary rule.** SunOS, Solaris and NeXTSTEP's fsck reserve the cylinder summary at group 0's
+data start, whatever `fs_csaddr` says; only 4.4BSD fsck follows `fs_csaddr`. A first version moved
+the summary on every flavour and Solaris 9 found duplicate blocks; now the summary stays and the
+few direct-block runs in its way move instead (`/boot` as a regular file is refused, since a
+SunOS boot block lists its blocks), and our own fsck checks the rule. NeXTSTEP 3.3's fsck also passed a NeXT volume grown from 8 to 200 groups, which moved three
+directories out of the summary's way; Solaris 9's passed the grown Sun-3 `/usr`, which moved two
+symlinks.
+
+## 4. OpenVMS: what is verified and what is not
+
+Read off the three disks (6.2, 7.3, 8.4):
+
+- The volume size is in one place, `scb$l_volsize`. The home block (and its alternates at LBN
+  1..9 and 1030..1034) holds the cluster factor, the index-file bitmap and the file limit, none of
+  them derived from the size. `INDEXF.SYS` holds nothing size-derived except `BITMAP.SYS`'s header.
+- 6.2 and 7.3 size `BITMAP.SYS` to the disk (210 blocks, room for 2.04 GB at 5-block clusters), so
+  a grow past that moves it; 8.4 preallocates 65,040 blocks (room for 2 TB at 16-block clusters),
+  which is what `SET VOLUME/SIZE` grows into, and there the grow only flips bits.
+- `INIT` writes `BITMAP.SYS` contiguous (the contiguous flag is set) and gives the partial last
+  cluster to `BADBLK.SYS`. The grower keeps the bitmap contiguous, rounds the new size down to
+  whole clusters (so there is no new partial cluster), and leaves the old partial cluster with
+  `BADBLK.SYS`.
+- The control block's geometry (`scb$l_cylinders`) follows the new device size, as `INIT` would
+  write it.
+
+Not verified, because no OpenVMS runs here: whether 6.2's `MOUNT` accepts a volume size smaller
+than the device (it should: `BACKUP/IMAGE/NOINITIALIZE` onto a bigger disk makes exactly that
+volume), and whether any version checks the control block's geometry against the drive's. The
+MiSTer boot test answers both; run `ANALYZE/DISK_STRUCTURE DKA0:` after the first boot.
+
+## 5. Survey: every format we read, and whether it grows
+
+### Partition tables
+
+| Table | Grow a partition | Notes |
+|---|---|---|
+| MBR | Yes | Primaries move and resize; the last logical resizes (new) |
+| GPT | Yes | |
+| APM | Yes | |
+| Sun | Yes (new) | Moves and resizes; `ncyl` / `pcyl` follow the disk |
+| BSD | Yes (new) | Including NetBSD/sparc's inside a Sun label, and hp300's behind LIF |
+| NeXT | Yes | |
+| Solaris x86 | Yes | The hosting MBR entry and the label's geometry now follow the disk (new) |
+| SGI volume header, SGI DkLabel | Yes | |
+| Amiga RDB | No | Only `set-bootable`. AFFS, PFS3 and SFS all grow in place, so this is the gap for Minimig hard files: grow the last PART's `de_HighCyl` and the RDSK's cylinder counts. The restore-time patcher (`src/partition/restore_patch.rs` `patch_rdb`) already rewrites them, so the editor can reuse it. **Next.** |
+| Atari AHDI, X68000 | No | Same story: Human68k and FAT grow, the restore-time patchers exist, the editor refuses. **Next.** |
+| Old Apple TS map, Apollo, PC-98, overlays (OnTrack, EZ-Drive), Xbox, HP-UX LVM, AIX LVM, MD | No | Xbox partitions are fixed by the console. The two LVMs would need their volume-group tables grown too, which is why the AIX and HP-UX disks are out. |
+
+### File systems
+
+Grow in place today: FAT12/16/32, NTFS, exFAT, HFS (up to its block size's limit; rebuilt past
+it), HFS+, ext2/3/4, btrfs, SGI EFS and EFS v1, AFFS, PFS3, SFS, ProDOS, Human68k, QDOS (QXL.WIN),
+**UFS1 (new)**, **ODS-2 (new)**.
+
+Could grow, roughly in order of value for effort:
+
+| File system | What a grow needs | Effort |
+|---|---|---|
+| UFS2 (FreeBSD) | The UFS1 code with 64-bit fields, lazily initialised inode tables (`cg_initediblk`) and FreeBSD's check-hashes restamped | small |
+| QNX 4 | Extend `/.bitmap` and the root's size fields | small |
+| OS-9 RBF | Grow `DD.TOT` and the allocation map if its sectors have room | small |
+| RT-11 | Grow the volume size; directory segments are fixed, so only up to its 65,535-block limit | small |
+| Minix | Free up to what its existing zone-bitmap blocks cover; past that the inode table would have to move | small / hard |
+| HPFS | New 16 MB bands with their bitmaps, the bitmap index list and the spare block | medium |
+| BeOS BFS | Its block bitmap follows the superblock, so it can only grow into room the bitmap already has | medium |
+| HP-UX HFS | The 4.3BSD static-group grower with HP's superblock; only useful outside LVM | medium |
+| XFS | `growfs`: new allocation groups with their headers and B+trees, v4 and v5 (CRCs) | hard |
+| JFS2 | `extendfs`: the block map grows and the inline log moves | hard |
+| AdvFS, VxFS, APFS | Domain / volume managers of their own | hard |
+
+Do not grow (fixed by design): every floppy format (Apple DOS 3.3, CBM, Atari DOS, TR-DOS, TI-99,
+Oric, DragonDOS, RS-DOS, Acorn DFS, UCSD, CP/M, MFS, Lisa, Alto, LIF), read-only images
+(SquashFS, cramfs, EROFS, romfs, ISO 9660 and friends), tapes (`dump`, Sun QIC), flash file systems
+(JFFS2, UBIFS), cluster and log-structured ones (OCFS2, GFS2, F2FS, NILFS2), and the rest we only
+read (ReiserFS, System V / Xenix, extfs, xiafs, UnixWare BFS, OMFS, FATX).
+
+## 6. Could `src/partition/resize.rs` and `editor.rs` move to an MIT crate?
+
+By authorship, yes. Every commit to `resize.rs`, `editor.rs` and `restore_patch.rs` is Dani
+Sarfati's (as "Dani Sarfati" and "Dani S"), with Claude as co-author; no one else has touched
+them, and the licence audit (`docs/license_audit.md`) lists nothing in them derived from GPL code.
+You can relicense them as MIT.
+
+What has to change first is their dependencies, not their licence:
+
+- `editor.rs` edits `PartitionTable`, the app's enum over the crate's labels. The per-scheme
+  functions (`apply_mbr_edits`, `apply_gpt_edits`, `apply_apm_edits`, `apply_next_edits`,
+  `apply_sun_edits`, `apply_bsd_edits`, `apply_solaris_x86_edits`, `apply_sgi_edits`) only touch
+  bytes and `part_tables` types, so they can move as they are; the dispatcher would move with an
+  enum of its own in `part-tables` or stay in the app.
+- `resize.rs`'s `compute_resize_plan` is pure and moves as is. `apply_resize` calls
+  `crate::fs::resize_filesystem_for` and `patch_hidden_sectors_for` (every file system the app
+  knows) and `dsk_vm` for VHD footers; in a crate it would take the file-system step as a
+  callback, so DiskDB passes the resizers it links.
+- `restore_patch.rs`'s patchers (Sun, NeXT, SGI, RDB, AHDI, X68k, APM-TS) are byte-level and would
+  move the same way; they are also what the RDB, AHDI and X68k editors above need.
+
+DiskDB's own small Apple-map resizer could then be replaced by `apply_apm_edits`.

@@ -720,8 +720,14 @@ impl<R: Read + Seek + Send> Filesystem for OdsFilesystem<R> {
     fn allocation_unit(&self) -> Option<u64> {
         Some(self.home.cluster as u64 * BLOCK64)
     }
+
+    fn fsck(&mut self) -> Option<Result<disk_core::fsck::FsckResult, FilesystemError>> {
+        Some(self.check())
+    }
 }
 
+mod check;
+pub mod resize;
 mod write;
 
 #[cfg(test)]

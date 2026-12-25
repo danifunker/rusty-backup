@@ -279,6 +279,9 @@ pub fn resize_filesystem_for(
     if detected == "ufs" {
         fs_unix::ufs_resize::resize_ufs_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     }
+    if detected == "ods" {
+        fs_dec::ods::resize::resize_ods_in_place(file, partition_offset, new_size_bytes, log_cb)?;
+    }
     btrfs::resize_btrfs_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     sfs::resize_sfs_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     pfs3::resize_pfs3_in_place(file, partition_offset, new_size_bytes, log_cb)?;
@@ -290,12 +293,12 @@ pub fn resize_filesystem_for(
     Ok(())
 }
 
-/// A grow of this filesystem reads the new space, so it must be zeroed first. FAT, exFAT and UFS
-/// (which zeroes its own inode tables) never trust what is there, so need no zero-fill.
+/// A grow of this filesystem reads the new space, so it must be zeroed first. FAT, exFAT, ODS-2
+/// and UFS (which zeroes its own inode tables) never trust what is there, so need no zero-fill.
 pub(crate) fn grow_reads_new_space<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> bool {
     !matches!(
         detect_filesystem_type(reader, partition_offset),
-        "fat" | "exfat" | "ufs"
+        "fat" | "exfat" | "ufs" | "ods"
     )
 }
 
@@ -326,7 +329,7 @@ pub enum InPlaceResize {
 /// [`in_place_resize_support`] checks separately.
 const IN_PLACE_RESIZABLE: &[&str] = &[
     "fat", "ntfs", "exfat", "hfs", "hfsplus", "ext", "btrfs", "efs", "efs_v1", "qdos", "affs",
-    "prodos", "human68k", "ufs",
+    "prodos", "human68k", "ufs", "ods",
 ];
 
 /// Classify the filesystem at `partition_offset` for in-place resizing.
@@ -381,6 +384,13 @@ pub fn in_place_resize_support<R: Read + Seek>(
             return InPlaceResize::Unsupported(why);
         }
     }
+    if detected == "ods"
+        && fs_dec::ods::resize::ods_grow_blocker(reader, partition_offset).is_some()
+    {
+        return InPlaceResize::Unsupported(
+            "Files-11 ODS (this volume cannot grow; see the reason given)",
+        );
+    }
     if detected == "ufs" && fs_unix::ufs_resize::ufs_superblock_is_stale(reader, partition_offset) {
         return InPlaceResize::NoFilesystem;
     }
@@ -404,6 +414,8 @@ pub fn in_place_resize_reason<R: Read + Seek>(
     match detect_filesystem_type(reader, partition_offset) {
         "ufs" => fs_unix::ufs_resize::ufs_grow_blocker(reader, partition_offset)
             .map(|why| format!("UFS: {why}")),
+        "ods" => fs_dec::ods::resize::ods_grow_blocker(reader, partition_offset)
+            .map(|why| format!("Files-11: {why}")),
         _ => None,
     }
 }

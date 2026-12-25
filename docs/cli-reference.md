@@ -2120,7 +2120,7 @@ Usage: repack [OPTIONS] <IMAGE>
 
 ### `resize`
 
-Resize the filesystem at IMG@N to a new size (FAT/NTFS/exFAT/HFS+/ ext/btrfs/SFS/PFS3/AFFS/EFS/UFS - whichever magic matches)
+Resize the filesystem at IMG@N to a new size (FAT/NTFS/exFAT/HFS+/ ext/btrfs/SFS/PFS3/AFFS/EFS/UFS/ODS-2 - whichever magic matches)
 
 ```
 Usage: resize [OPTIONS] --size <SIZE> <IMAGE>
