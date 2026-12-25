@@ -213,13 +213,18 @@ pub fn apply_edits(
             apply_gpt_edits(file, gpt, edits, disk_size_bytes, log_cb)
         }
         PartitionTable::Apm(apm) => apply_apm_edits(file, apm, edits, disk_size_bytes, log_cb),
-        PartitionTable::Rdb(rdb) => apply_rdb_edits(file, rdb, edits, log_cb),
+        PartitionTable::Rdb(rdb) if edits_only_bootable(edits) => {
+            apply_rdb_edits(file, rdb, edits, log_cb)
+        }
+        PartitionTable::Rdb(_) => {
+            apply_head_patch(file, current_table, "RDB", edits, disk_size_bytes, log_cb)
+        }
         PartitionTable::Sgi(vh) => apply_sgi_edits(file, vh, edits, log_cb),
         PartitionTable::Ahdi(_) => {
-            bail!("AHDI partition-table editing is not yet implemented")
+            apply_head_patch(file, current_table, "AHDI", edits, disk_size_bytes, log_cb)
         }
         PartitionTable::X68k { .. } => {
-            bail!("X68000 partition-table editing is not yet implemented")
+            apply_head_patch(file, current_table, "X68k", edits, disk_size_bytes, log_cb)
         }
         PartitionTable::Sun(_) => apply_sun_edits(file, edits, disk_size_bytes, log_cb),
         PartitionTable::Next(label) => {
@@ -415,6 +420,91 @@ fn apply_bsd_edits(
 /// (resize / add / delete) is out of scope until we have a clean story for
 /// AmigaDOS DosEnv geometry and the PFS/SFS block-size constraints. Any
 /// other edit variant produces an error so the caller can surface it.
+fn edits_only_bootable(edits: &[PartitionTableEdit]) -> bool {
+    edits
+        .iter()
+        .all(|e| matches!(e, PartitionTableEdit::SetBootable { .. }))
+}
+
+/// Move and resize through the restore-time patcher of a table backups carry verbatim (RDB,
+/// AHDI, X68k): it rewrites the head region before the first partition, counts and checksums.
+fn apply_head_patch(
+    file: &mut (impl Read + Write + Seek),
+    table: &PartitionTable,
+    kind: &str,
+    edits: &[PartitionTableEdit],
+    disk_size_bytes: u64,
+    log_cb: &mut impl FnMut(&str),
+) -> Result<()> {
+    let parts: Vec<_> = table
+        .partitions()
+        .into_iter()
+        .filter(|p| !p.is_extended_container && p.size_bytes > 0)
+        .collect();
+    let changes = extent_edits(
+        edits,
+        |i| {
+            parts
+                .iter()
+                .find(|p| p.index == i)
+                .map(|p| (p.start_lba, p.size_bytes / 512))
+        },
+        kind,
+    )?;
+    let overrides: Vec<super::PartitionSizeOverride> = parts
+        .iter()
+        .map(|p| {
+            let (start, sectors) = changes
+                .iter()
+                .find(|c| c.0 == p.index)
+                .map_or((p.start_lba, p.size_bytes / 512), |c| (c.1, c.2));
+            let mut o = super::PartitionSizeOverride::size_only(
+                p.index,
+                p.start_lba,
+                p.size_bytes,
+                sectors * 512,
+            );
+            o.new_start_lba = (start != p.start_lba).then_some(start);
+            o
+        })
+        .collect();
+    let head_len = parts.iter().map(|p| p.start_lba * 512).min().unwrap_or(0);
+    if head_len == 0 || head_len > 64 << 20 {
+        bail!("{kind}: the table's head region before the first partition is {head_len} bytes");
+    }
+    let mut head = vec![0u8; head_len as usize];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut head)?;
+    let size = match disk_size_bytes {
+        0 => file.seek(SeekFrom::End(0))?,
+        n => n,
+    };
+    let patched =
+        super::restore_patch::patch_head_for_restore(kind, &head, &overrides, size, &mut |m| {
+            log_cb(m)
+        })?;
+    // The patcher lays partitions on its table's grid; a plan off that grid is refused, not bent.
+    for (want, got) in overrides.iter().zip(&patched.overrides) {
+        if want.export_size != got.export_size
+            || want.effective_start_lba() != got.effective_start_lba()
+        {
+            bail!(
+                "{kind}: partition {} would be {} bytes at LBA {}, but the table only holds \
+                 {} bytes at LBA {} (its cylinders); pick a size on that grid",
+                want.index + 1,
+                want.export_size,
+                want.effective_start_lba(),
+                got.export_size,
+                got.effective_start_lba()
+            );
+        }
+    }
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&patched.head)?;
+    file.flush()?;
+    Ok(())
+}
+
 fn apply_rdb_edits(
     file: &mut (impl Read + Write + Seek),
     rdb: &part_tables::rdb::Rdb,

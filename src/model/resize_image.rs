@@ -61,6 +61,9 @@ fn records_disk_size(table: &PartitionTable) -> bool {
             | PartitionTable::Next(_)
             | PartitionTable::Sun(_)
             | PartitionTable::Bsd(_)
+            | PartitionTable::Rdb(_)
+            | PartitionTable::Ahdi(_)
+            | PartitionTable::X68k { .. }
     )
 }
 

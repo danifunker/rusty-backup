@@ -131,8 +131,8 @@ MiSTer boot test answers both; run `ANALYZE/DISK_STRUCTURE DKA0:` after the firs
 | NeXT | Yes | |
 | Solaris x86 | Yes | The hosting MBR entry and the label's geometry now follow the disk (new) |
 | SGI volume header, SGI DkLabel | Yes | |
-| Amiga RDB | No | Only `set-bootable`. AFFS, PFS3 and SFS all grow in place, so this is the gap for Minimig hard files: grow the last PART's `de_HighCyl` and the RDSK's cylinder counts. The restore-time patcher (`src/partition/restore_patch.rs` `patch_rdb`) already rewrites them, so the editor can reuse it. **Next.** |
-| Atari AHDI, X68000 | No | Same story: Human68k and FAT grow, the restore-time patchers exist, the editor refuses. **Next.** |
+| Amiga RDB | Yes (new, app) | Moves and resizes go through the restore-time patcher, on the PART blocks' cylinders; the RDSK's counts follow the disk. The byte work is the crate's `rdb::Rdb::patch_for_restore`, so DiskDB can call it. Checked: a Workbench 1.3 hard file grown from 3 MB to 64 MB, AFFS clean after. PFS3 still refuses to grow past what its existing bitmap blocks cover (the cd32saves fixture by more than about 2 MB). |
+| Atari AHDI, X68000 | Yes (new, app) | The same, through `restore_patch.rs`'s `patch_ahdi` / `patch_x68k`, which are app-side; moving them into `part-tables` (section 6) is what DiskDB would need. Checked: an AHDI disk's BGM partition grown from 16 to 56 MiB, FAT clean after. |
 | Old Apple TS map, Apollo, PC-98, overlays (OnTrack, EZ-Drive), Xbox, HP-UX LVM, AIX LVM, MD | No | Xbox partitions are fixed by the console. The two LVMs would need their volume-group tables grown too, which is why the AIX and HP-UX disks are out. |
 
 ### File systems

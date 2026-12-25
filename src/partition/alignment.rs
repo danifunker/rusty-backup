@@ -87,6 +87,13 @@ pub fn detect_alignment(table: &PartitionTable) -> PartitionAlignment {
     // Sun slices start on cylinders; a BSD or Solaris x86 label's starts and sizes share theirs.
     let cylinder = match table {
         PartitionTable::Sun(l) => l.sectors_per_cylinder,
+        // RDB PART blocks count whole cylinders.
+        PartitionTable::Rdb(r) => r
+            .partitions
+            .iter()
+            .map(|p| p.surfaces as u64 * p.blk_per_trk as u64 * p.fs_block_size() / 512)
+            .max()
+            .unwrap_or(0),
         PartitionTable::Bsd(_) | PartitionTable::SolarisX86 { .. } => partitions
             .iter()
             .filter(|p| p.index < super::SOLARIS_MBR_INDEX_BASE)

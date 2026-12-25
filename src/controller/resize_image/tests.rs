@@ -370,3 +370,51 @@ fn the_last_logical_partition_fills_a_grown_disk() {
     let logical = t.partitions().into_iter().find(|p| p.is_logical).unwrap();
     assert_eq!(logical.byte_offset() + logical.size_bytes, 96 * MIB);
 }
+
+/// Grow the last of two FAT partitions on a `kind` disk from 64 to 96 MiB through the wizard.
+fn grow_last_on(kind: TableKind) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::controller::test_fixtures::fat_disk(dir.path(), kind, 64, &[16, 16]);
+    let before = sizes(&src);
+    let mut c = wizard(&src);
+    let last = c.rows().last().unwrap().index;
+    c.apply(A::SetDiskSize("96M".into()));
+    // The fixture puts FAT in every partition, which an RDB or X68k type checks as something else.
+    c.apply(A::SetCheck(false));
+    c.apply(A::Next);
+    c.wait_idle();
+    c.apply(A::Next);
+    c.apply(A::SetMode {
+        index: last,
+        mode: PartMode::Fill,
+    });
+    c.apply(A::Next);
+    c.wait_idle();
+    assert_eq!(
+        c.page(),
+        Page::Review,
+        "{kind:?}: {:?} {:?}",
+        c.plan_error(),
+        c.live_error()
+    );
+    c.apply(A::Start);
+    c.wait_idle();
+    assert_eq!(c.outcome(), Some(&Ok(())), "{kind:?}");
+    let out = dir.path().join("disk-resized.img");
+    let t =
+        crate::partition::PartitionTable::detect(&mut std::fs::File::open(&out).unwrap()).unwrap();
+    let grown = t
+        .partitions()
+        .into_iter()
+        .find(|p| p.index == last)
+        .unwrap();
+    assert!(grown.size_bytes > 40 * MIB, "{kind:?}: {grown:?}");
+    assert_eq!(sizes(&src), before, "{kind:?}: the source is untouched");
+}
+
+#[test]
+fn the_last_partition_of_an_rdb_ahdi_or_x68k_disk_grows() {
+    for kind in [TableKind::Rdb, TableKind::Atari, TableKind::X68k] {
+        grow_last_on(kind);
+    }
+}
