@@ -119,6 +119,11 @@ pub struct SolarisX86Label {
     /// Length of the Solaris MBR partition, in 512-byte sectors.
     pub partition_sectors: u64,
     pub slices: Vec<SolarisSlice>,
+    /// The geometry tail's alternate cylinders and sectors per cylinder; zero when it has none.
+    #[serde(default)]
+    pub acyl: u16,
+    #[serde(default)]
+    pub sectors_per_cylinder: u64,
 }
 
 impl SolarisX86Label {
@@ -173,6 +178,11 @@ impl SolarisX86Label {
             partition_start_lba,
             partition_sectors,
             slices,
+            acyl: match buf.len() >= 512 {
+                true => LittleEndian::read_u16(&buf[OFF_ACYL..OFF_ACYL + 2]),
+                false => 0,
+            },
+            sectors_per_cylinder: sectors_per_cylinder(buf).unwrap_or(0),
         })
     }
 }
@@ -281,6 +291,61 @@ pub fn data_area_sectors(sector: &[u8]) -> Option<u64> {
     (total > 0).then_some(total)
 }
 
+/// Sectors per cylinder in a label sector's geometry tail, or `None` when it has none.
+pub fn sectors_per_cylinder(sector: &[u8]) -> Option<u64> {
+    if sector.len() < 512 {
+        return None;
+    }
+    let nhead = u64::from(LittleEndian::read_u32(&sector[OFF_NHEAD..OFF_NHEAD + 4]));
+    let nsect = u64::from(LittleEndian::read_u32(&sector[OFF_NSECT..OFF_NSECT + 4]));
+    Some(nhead * nsect).filter(|n| *n > 0)
+}
+
+/// Give a label sector the geometry of a Solaris partition of `partition_sectors`: whole
+/// cylinders, the alternates kept at the end, the backup slice spanning the data cylinders and
+/// the ASCII label's `cyl N` to match. Returns the data area in sectors; restamps the checksum.
+pub fn resize_geometry(sector: &mut [u8], partition_sectors: u64) -> Result<u64, PartitionError> {
+    let bad = |m: String| PartitionError::InvalidMbr(format!("Solaris x86 VTOC: {m}"));
+    let spc =
+        sectors_per_cylinder(sector).ok_or_else(|| bad("the label has no geometry".into()))?;
+    let acyl = u64::from(LittleEndian::read_u16(&sector[OFF_ACYL..OFF_ACYL + 2]));
+    let old_ncyl = LittleEndian::read_u32(&sector[OFF_NCYL..OFF_NCYL + 4]);
+    let pcyl = partition_sectors / spc;
+    let ncyl = pcyl.checked_sub(acyl).filter(|n| *n > 0).ok_or_else(|| {
+        bad(format!(
+            "{partition_sectors} sectors leave no data cylinders"
+        ))
+    })?;
+    let (pcyl32, ncyl32) = match (u32::try_from(pcyl), u32::try_from(ncyl)) {
+        (Ok(p), Ok(n)) => (p, n),
+        _ => return Err(bad("more cylinders than the label counts".into())),
+    };
+    LittleEndian::write_u32(&mut sector[OFF_PCYL..OFF_PCYL + 4], pcyl32);
+    LittleEndian::write_u32(&mut sector[OFF_NCYL..OFF_NCYL + 4], ncyl32);
+    let data = ncyl * spc;
+    for slot in 0..N_SLICES {
+        if let Some((tag, flag, 0, _)) = get_slice(sector, slot) {
+            if tag == SUN_TAG_WHOLE_DISK {
+                set_slice(sector, slot, tag, flag, 0, data as u32);
+            }
+        }
+    }
+    let ascii = &mut sector[VTOC_OFF_ASCIILABEL..VTOC_OFF_ASCIILABEL + 128];
+    let end = ascii.iter().position(|b| *b == 0).unwrap_or(ascii.len());
+    if let Ok(text) = std::str::from_utf8(&ascii[..end]) {
+        let from = format!(" cyl {old_ncyl} ");
+        if let Some(at) = text.find(&from) {
+            let new = format!("{} cyl {ncyl} {}", &text[..at], &text[at + from.len()..]);
+            if new.len() < ascii.len() {
+                ascii[..new.len()].copy_from_slice(new.as_bytes());
+                ascii[new.len()..].fill(0);
+            }
+        }
+    }
+    stamp_checksum(sector);
+    Ok(data)
+}
+
 /// Write a whole label sector to `lba` + [`VTOC_SECTOR`].
 pub fn write_label<W: Write + Seek>(
     out: &mut W,
@@ -309,11 +374,17 @@ pub fn detect<R: Read + Seek>(reader: &mut R, mbr: &Mbr) -> Option<SolarisX86Lab
         if reader.seek(SeekFrom::Start(vtoc_at)).is_err() {
             continue;
         }
-        let mut buf = [0u8; VTOC_SIZE];
-        if reader.read_exact(&mut buf).is_err() {
+        // The whole sector when it is there: the geometry tail follows the 456-byte VTOC.
+        let mut buf = [0u8; 512];
+        let n = if vtoc_at + 512 <= disk_size {
+            512
+        } else {
+            VTOC_SIZE
+        };
+        if reader.read_exact(&mut buf[..n]).is_err() {
             continue;
         }
-        let label = match SolarisX86Label::parse(&buf, slot, start_lba, sectors) {
+        let label = match SolarisX86Label::parse(&buf[..n], slot, start_lba, sectors) {
             Ok(l) => l,
             Err(_) => continue,
         };
@@ -382,6 +453,42 @@ mod tests {
         assert_eq!(live[0].0, 0);
         assert_eq!(live[0].1.start_sector, 8064 + 100);
         assert_eq!(live[0].1.tag_name(), "root");
+    }
+
+    #[test]
+    fn resize_geometry_follows_a_grown_partition() {
+        let spec = SolarisLabelSpec {
+            pcyl: 4087,
+            ncyl: 4085,
+            acyl: 2,
+            nhead: 16,
+            nsect: 64,
+            rpm: 3600,
+            ascii_label: "DEFAULT cyl 4085 alt 2 hd 16 sec 64".to_string(),
+            slices: vec![
+                (0, 2, 0, 3072, 3950592),
+                (2, SUN_TAG_WHOLE_DISK, 0, 0, 4183040),
+            ],
+        };
+        let mut sector = build_label(&spec);
+        let data = resize_geometry(&mut sector, 8000 * 1024 + 100).unwrap();
+        assert_eq!(data, 7998 * 1024);
+        assert_eq!(data_area_sectors(&sector), Some(7998 * 1024));
+        assert_eq!(
+            get_slice(&sector, 2),
+            Some((SUN_TAG_WHOLE_DISK, 0, 0, 7998 * 1024))
+        );
+        assert_eq!(
+            get_slice(&sector, 0),
+            Some((2, 0, 3072, 3950592)),
+            "data slices are the caller's"
+        );
+        assert!(sector[VTOC_OFF_ASCIILABEL..].starts_with(b"DEFAULT cyl 7998 alt 2 hd 16 sec 64\0"));
+        let mut c = 0u16;
+        for w in sector.chunks_exact(2) {
+            c ^= LittleEndian::read_u16(w);
+        }
+        assert_eq!(c, 0);
     }
 
     #[test]

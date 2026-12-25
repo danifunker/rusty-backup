@@ -112,6 +112,9 @@ pub struct WireResizeJob {
     pub check_after: bool,
     pub rebuild: Vec<(usize, u32)>,
     pub expect: Vec<(usize, u64, u64)>,
+    /// `(index, errors)` the check before found and the user went on past; an older client sends none.
+    #[serde(default)]
+    pub known_errors: Vec<(usize, usize)>,
 }
 
 /// Client → server control messages.

@@ -66,9 +66,14 @@ pub fn run(args: ResizeArgs) -> Result<()> {
     ) {
         crate::fs::InPlaceResize::Supported(_) => {}
         crate::fs::InPlaceResize::Unsupported(name) => {
+            if let Some(why) = crate::fs::in_place_resize_reason(&mut ro_file, probe.offset) {
+                return Err(crate::cli::exit::usage(format!(
+                    "{why}; nothing was changed"
+                )));
+            }
             return Err(crate::cli::exit::usage(format!(
                 "{name} has no in-place resizer, so its size cannot be changed here"
-            )))
+            )));
         }
         crate::fs::InPlaceResize::NoFilesystem => {
             return Err(crate::cli::exit::usage(

@@ -230,7 +230,7 @@ pub enum Command {
     GetBinHex(verbs::binhex::GetBinHexArgs),
 
     /// Resize the filesystem at IMG@N to a new size (FAT/NTFS/exFAT/HFS+/
-    /// ext/btrfs/SFS/PFS3/AFFS/EFS - whichever magic matches).
+    /// ext/btrfs/SFS/PFS3/AFFS/EFS/UFS - whichever magic matches).
     Resize(verbs::resize::ResizeArgs),
 
     /// Defragment a Human68k (X68000) partition in place: clone it into a

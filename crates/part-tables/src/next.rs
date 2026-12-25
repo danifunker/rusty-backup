@@ -425,6 +425,24 @@ pub fn clear_partition(buf: &mut [u8], slot: usize) {
     }
 }
 
+/// Grow `d_ncylinders` to cover a disk of `disk_bytes` (NeXTSTEP refuses I/O past the label's
+/// cylinders) and return it; never shrinks it, and the caller restamps the checksum.
+pub fn grow_geometry(buf: &mut [u8], disk_bytes: u64) -> u32 {
+    let secsize = u64::from(BigEndian::read_u32(&buf[0x5C..0x60]));
+    let per_cyl = u64::from(BigEndian::read_u32(&buf[0x60..0x64]))
+        * u64::from(BigEndian::read_u32(&buf[0x64..0x68]));
+    let now = BigEndian::read_u32(&buf[0x68..0x6C]);
+    if secsize == 0 || per_cyl == 0 {
+        return now;
+    }
+    let fits = u32::try_from(disk_bytes / secsize / per_cyl).unwrap_or(u32::MAX);
+    if fits > now {
+        BigEndian::write_u32(&mut buf[0x68..0x6C], fits);
+        return fits;
+    }
+    now
+}
+
 /// Move slot `slot` without disturbing the filesystem geometry beside it.
 pub fn set_partition_extent(buf: &mut [u8], slot: usize, base: i32, size: i32) {
     let Some(e) = entry_mut(buf, slot) else {
@@ -627,6 +645,17 @@ fn printable_letter(b: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grow_geometry_covers_a_bigger_disk_and_never_shrinks() {
+        let mut b = vec![0u8; 1024];
+        BigEndian::write_u32(&mut b[0x5C..0x60], 1024);
+        BigEndian::write_u32(&mut b[0x60..0x64], 4);
+        BigEndian::write_u32(&mut b[0x64..0x68], 32);
+        BigEndian::write_u32(&mut b[0x68..0x6C], 16000);
+        assert_eq!(grow_geometry(&mut b, 4 << 30), 32768);
+        assert_eq!(grow_geometry(&mut b, 1 << 30), 32768);
+    }
 
     /// Minimal v3 label: one 4.3BSD partition on a 1024-byte-sector drive.
     fn synth_label() -> Vec<u8> {

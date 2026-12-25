@@ -1017,6 +1017,17 @@ impl ResizeImageController {
             disk_size: self.disk_size().ok()?,
             sizes,
             check_after: self.check,
+            known_errors: match self.continue_anyway {
+                true => self
+                    .checks
+                    .iter()
+                    .filter_map(|r| match r.verdict {
+                        Some(Verdict::Errors { count, .. }) => Some((r.index, count)),
+                        _ => None,
+                    })
+                    .collect(),
+                false => Vec::new(),
+            },
             rebuild: self
                 .rows
                 .iter()

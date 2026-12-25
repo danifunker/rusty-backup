@@ -83,6 +83,22 @@ fn move_chs_end(s: &mut [u8; 512], slot: usize, old_start: u64, old_end: u64, ne
     s[o + 7] = c as u8;
 }
 
+/// Set primary entry `slot`'s sector count in an MBR sector, moving its CHS end the same way.
+pub fn resize_primary_entry(mbr: &mut [u8; 512], slot: usize, new_sectors: u32) {
+    let start = u64::from(field(mbr, slot, 8));
+    let old_end = start + u64::from(field(mbr, slot, 12));
+    set_field(mbr, slot, 12, new_sectors);
+    if new_sectors > 0 && old_end > start {
+        move_chs_end(
+            mbr,
+            slot,
+            start,
+            old_end - 1,
+            start + u64::from(new_sectors) - 1,
+        );
+    }
+}
+
 /// Plan resizing the logical partition that starts at byte `partition_offset` to
 /// `new_size_bytes`, on a disk of `disk_size_bytes`. Reads only; see the module docs.
 pub fn plan_logical_resize<R: Read + Seek>(

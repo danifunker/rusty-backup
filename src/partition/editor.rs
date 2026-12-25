@@ -221,18 +221,17 @@ pub fn apply_edits(
         PartitionTable::X68k { .. } => {
             bail!("X68000 partition-table editing is not yet implemented")
         }
-        PartitionTable::Sun(_) => {
-            bail!("Sun disk-label editing is not yet implemented (read / browse / back up only)")
-        }
+        PartitionTable::Sun(_) => apply_sun_edits(file, edits, disk_size_bytes, log_cb),
         PartitionTable::Next(label) => {
             apply_next_edits(file, label, edits, disk_size_bytes, log_cb)
         }
         PartitionTable::ApmTs(_) => {
             bail!("old Apple TS partition-map editing is not implemented (read / browse / back up only)")
         }
-        PartitionTable::Bsd(_) => {
-            bail!("BSD disk-label editing is not yet implemented (read / browse / back up only)")
+        PartitionTable::Bsd(label) if label.label_offset == 128 && sun_label_at_0(file) => {
+            apply_sun_edits(file, edits, disk_size_bytes, log_cb)
         }
+        PartitionTable::Bsd(label) => apply_bsd_edits(file, label, edits, disk_size_bytes, log_cb),
         PartitionTable::Apollo(_) => {
             bail!("Apollo Domain/OS volume-label editing is not implemented (read / browse / back up only)")
         }
@@ -252,7 +251,7 @@ pub fn apply_edits(
             bail!("AIX LVM editing is not yet implemented (read / browse / back up only)")
         }
         PartitionTable::SolarisX86 { mbr, label } => {
-            apply_solaris_x86_edits(file, mbr, label, edits, log_cb)
+            apply_solaris_x86_edits(file, mbr, label, edits, disk_size_bytes, log_cb)
         }
         PartitionTable::SgiDkLabel(label) => {
             apply_sgi_dklabel_edits(file, label, edits, disk_size_bytes, log_cb)
@@ -262,6 +261,154 @@ pub fn apply_edits(
             bail!("cannot edit partition table on a double-sided DFS (.dsd) image")
         }
     }
+}
+
+/// The new `(start sector, sectors)` of each slot that `edits` resizes or moves; nothing else.
+fn extent_edits(
+    edits: &[PartitionTableEdit],
+    current: impl Fn(usize) -> Option<(u64, u64)>,
+    what: &str,
+) -> Result<Vec<(usize, u64, u64)>> {
+    let mut out: Vec<(usize, u64, u64)> = Vec::new();
+    for edit in edits {
+        let (index, start, size) = match edit {
+            PartitionTableEdit::ResizeEntry {
+                index,
+                new_size_bytes,
+            } => (*index, None, Some(*new_size_bytes / 512)),
+            PartitionTableEdit::MoveEntry {
+                index,
+                new_start_lba,
+            } => (*index, Some(*new_start_lba), None),
+            _ => bail!("{what} editing covers moving and resizing slots only"),
+        };
+        let now = match out.iter().find(|e| e.0 == index) {
+            Some(e) => (e.1, e.2),
+            None => {
+                current(index).ok_or_else(|| anyhow::anyhow!("{what}: there is no slot {index}"))?
+            }
+        };
+        out.retain(|e| e.0 != index);
+        out.push((index, start.unwrap_or(now.0), size.unwrap_or(now.1)));
+    }
+    Ok(out)
+}
+
+fn sun_label_at_0(file: &mut (impl Read + Seek)) -> bool {
+    let mut s = [0u8; 512];
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.read_exact(&mut s).is_ok()
+        && part_tables::sun::SunDiskLabel::detect(&s)
+}
+
+/// A Sun label, and the NetBSD/sparc disklabel kept inside its sector at 128 when there is one:
+/// both name the same slots, so both move. The disk size sets the data cylinders.
+fn apply_sun_edits(
+    file: &mut (impl Read + Write + Seek),
+    edits: &[PartitionTableEdit],
+    disk_size_bytes: u64,
+    log_cb: &mut impl FnMut(&str),
+) -> Result<()> {
+    use part_tables::bsd::{BsdDiskLabel, SlotExtent};
+    use part_tables::sun::{SliceExtent, SunDiskLabel};
+    let mut sector = [0u8; 512];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut sector)?;
+    let label = SunDiskLabel::parse(&sector)?;
+    let changes = extent_edits(
+        edits,
+        |i| {
+            label
+                .slices
+                .get(i)
+                .map(|s| (s.start_sector, u64::from(s.num_sectors)))
+        },
+        "Sun disk label",
+    )?;
+    if let Some(bsd) = BsdDiskLabel::parse_at(&sector, 128, false) {
+        if bsd.sector_size != 512 {
+            bail!(
+                "a NetBSD label in the Sun sector counts {}-byte sectors",
+                bsd.sector_size
+            );
+        }
+        let slots: Vec<SlotExtent> = changes
+            .iter()
+            .map(|c| SlotExtent {
+                slot: c.0,
+                offset: c.1,
+                size: c.2,
+            })
+            .collect();
+        part_tables::bsd::resize_label(&mut sector, &bsd, disk_size_bytes / 512, &slots)?;
+    }
+    let slices: Vec<SliceExtent> = changes
+        .iter()
+        .map(|c| SliceExtent {
+            slot: c.0,
+            start_sector: c.1,
+            num_sectors: c.2,
+        })
+        .collect();
+    part_tables::sun::resize_label(&mut sector, disk_size_bytes / 512, &slices)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&sector)?;
+    for c in &changes {
+        log_cb(&format!(
+            "Sun disk label: slice {} at sector {}, {} sectors",
+            c.0, c.1, c.2
+        ));
+    }
+    Ok(())
+}
+
+/// A BSD disklabel on its own (hp300 behind LIF, an i386 dedicated disk, vax).
+fn apply_bsd_edits(
+    file: &mut (impl Read + Write + Seek),
+    label: &part_tables::bsd::BsdDiskLabel,
+    edits: &[PartitionTableEdit],
+    disk_size_bytes: u64,
+    log_cb: &mut impl FnMut(&str),
+) -> Result<()> {
+    use part_tables::bsd::SlotExtent;
+    let ss = u64::from(label.sector_size);
+    let changes = extent_edits(
+        edits,
+        |i| {
+            label
+                .partitions
+                .get(i)
+                .map(|p| (u64::from(p.offset) * ss / 512, u64::from(p.size) * ss / 512))
+        },
+        "BSD disklabel",
+    )?;
+    let mut slots = Vec::new();
+    for c in &changes {
+        if (c.1 * 512) % ss != 0 || (c.2 * 512) % ss != 0 {
+            bail!("BSD disklabel: slot {} is not whole {ss}-byte sectors", c.0);
+        }
+        slots.push(SlotExtent {
+            slot: c.0,
+            offset: c.1 * 512 / ss,
+            size: c.2 * 512 / ss,
+        });
+    }
+    let len = label.label_offset as usize + 148 + label.partitions.len() * 16;
+    let mut head = vec![0u8; len];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut head)?;
+    part_tables::bsd::resize_label(&mut head, label, disk_size_bytes / ss, &slots)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&head)?;
+    for c in &changes {
+        log_cb(&format!(
+            "BSD disklabel: slot {} at sector {}, {} sectors",
+            (b'a' + c.0 as u8) as char,
+            c.1,
+            c.2
+        ));
+    }
+    Ok(())
 }
 
 /// RDB tables only support `SetBootable` edits for now — full RDB editing
@@ -963,6 +1110,16 @@ fn apply_next_edits(
         }
     }
 
+    // The driver bounds I/O by the label's cylinders, so a grown disk needs them too.
+    if disk_size_bytes > 0 {
+        let cyls = part_tables::next::grow_geometry(&mut buf, disk_size_bytes);
+        if cyls != label.ncylinders {
+            log_cb(&format!(
+                "NeXT disk label: d_ncylinders {} -> {cyls}",
+                label.ncylinders
+            ));
+        }
+    }
     check_next_layout(&buf, secsize, front, disk_size_bytes)?;
     // v1/v2 labels keep their checksum after dl_bad; stamping v3's offset
     // there left the real sum stale and every copy unreadable.
@@ -1025,6 +1182,7 @@ fn apply_solaris_x86_edits(
     mbr: &Mbr,
     label: &part_tables::solaris_x86::SolarisX86Label,
     edits: &[PartitionTableEdit],
+    disk_size_bytes: u64,
     log_cb: &mut impl FnMut(&str),
 ) -> Result<()> {
     use part_tables::solaris_x86::{
@@ -1037,11 +1195,17 @@ fn apply_solaris_x86_edits(
     let mut sector = [0u8; 512];
     file.read_exact(&mut sector)?;
 
+    // A Solaris partition last on the disk follows the disk: its MBR entry and the label's geometry.
+    let mut mbr0 = [0u8; 512];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut mbr0)?;
+    let grown = grow_solaris_partition(mbr, label, &mut sector, mbr0, disk_size_bytes / 512)?;
     // The label's own `dkl_ncyl` stops short of the alternate cylinders, so it
     // is the tighter bound; fall back to what the MBR entry says.
+    let part_sectors = grown.map_or(label.partition_sectors, |g| u64::from(g.0));
     let bound = data_area_sectors(&sector)
-        .filter(|n| *n <= label.partition_sectors)
-        .unwrap_or(label.partition_sectors);
+        .filter(|n| *n <= part_sectors)
+        .unwrap_or(part_sectors);
     let resolve = |raw: usize| -> Result<usize> {
         if label.browsable_slices().any(|(i, _)| i == raw) {
             Ok(raw)
@@ -1175,12 +1339,51 @@ fn apply_solaris_x86_edits(
         anyhow::bail!("Solaris x86 VTOC: the MBR entry hosting the label has gone");
     }
     stamp_checksum(&mut sector);
+    if let Some((sectors, mbr0)) = grown {
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&mbr0)?;
+        log_cb(&format!(
+            "MBR: the Solaris partition now holds {sectors} sectors (its label's cylinders follow)"
+        ));
+    }
     write_label(file, start, &sector)?;
     log_cb(&format!(
         "Solaris x86 VTOC: rewrote the label in sector {} of the Solaris partition",
         VTOC_SECTOR,
     ));
     Ok(())
+}
+
+/// The Solaris MBR partition's new size and MBR sector, when the disk has room past it and no
+/// other MBR entry follows; the label's geometry in `sector` is updated to match.
+fn grow_solaris_partition(
+    mbr: &Mbr,
+    label: &part_tables::solaris_x86::SolarisX86Label,
+    sector: &mut [u8; 512],
+    mut mbr0: [u8; 512],
+    disk_sectors: u64,
+) -> Result<Option<(u32, [u8; 512])>> {
+    use part_tables::solaris_x86::{resize_geometry, sectors_per_cylinder};
+    let start = label.partition_start_lba;
+    let end = start + label.partition_sectors;
+    let Some(spc) = sectors_per_cylinder(sector) else {
+        return Ok(None);
+    };
+    let follows = mbr
+        .entries
+        .iter()
+        .enumerate()
+        .any(|(i, e)| i != label.mbr_slot && !e.is_empty() && u64::from(e.start_lba) >= end);
+    let new_sectors = (disk_sectors.saturating_sub(start) / spc) * spc;
+    if follows || new_sectors <= label.partition_sectors {
+        return Ok(None);
+    }
+    let new32 = u32::try_from(new_sectors).map_err(|_| {
+        anyhow::anyhow!("the Solaris partition would be past what an MBR entry holds")
+    })?;
+    resize_geometry(sector, new_sectors)?;
+    part_tables::mbr_logical::resize_primary_entry(&mut mbr0, label.mbr_slot, new32);
+    Ok(Some((new32, mbr0)))
 }
 
 /// Reject a slice past the label's data area, or partially overlapping
@@ -2153,7 +2356,7 @@ mod tests {
             panic!("not a Solaris x86 disk");
         };
         let mut cur = Cursor::new(std::mem::take(img));
-        let r = apply_solaris_x86_edits(&mut cur, mbr, label, edits, &mut |_| {});
+        let r = apply_solaris_x86_edits(&mut cur, mbr, label, edits, 0, &mut |_| {});
         *img = cur.into_inner();
         r
     }

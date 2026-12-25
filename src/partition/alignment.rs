@@ -84,6 +84,29 @@ pub fn detect_alignment(table: &PartitionTable) -> PartitionAlignment {
         | PartitionTable::Dsd { .. } => (0, 0),
     };
 
+    // Sun slices start on cylinders; a BSD or Solaris x86 label's starts and sizes share theirs.
+    let cylinder = match table {
+        PartitionTable::Sun(l) => l.sectors_per_cylinder,
+        PartitionTable::Bsd(_) | PartitionTable::SolarisX86 { .. } => partitions
+            .iter()
+            .filter(|p| p.index < super::SOLARIS_MBR_INDEX_BASE)
+            .filter(|p| p.start_lba > 0 || p.size_bytes > 0)
+            .flat_map(|p| [p.start_lba, p.size_bytes / 512])
+            .filter(|n| *n > 0)
+            .reduce(gcd)
+            .unwrap_or(0),
+        _ => 0,
+    };
+    if cylinder > 1 {
+        return PartitionAlignment {
+            first_lba,
+            alignment_sectors: cylinder,
+            alignment_type: AlignmentType::Custom(cylinder),
+            heads,
+            sectors_per_track,
+        };
+    }
+
     // Check for DOS traditional alignment: first partition at LBA 63
     if first_lba == 63 {
         // Verify cylinder boundary alignment if we have multiple partitions

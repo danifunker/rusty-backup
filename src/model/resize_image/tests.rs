@@ -23,6 +23,7 @@ fn request(path: &Path, disk_mib: u64, sizes: &[(usize, u64)]) -> ResizeImageReq
         disk_size: disk_mib * MIB,
         sizes: sizes.iter().map(|&(i, m)| (i, m * MIB)).collect(),
         check_after: true,
+        known_errors: Vec::new(),
         rebuild: Vec::new(),
     }
 }

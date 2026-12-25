@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "sgi-disk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "disk-core",

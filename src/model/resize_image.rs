@@ -22,10 +22,16 @@ use disk_core::display::format_size;
 const SECTOR: u64 = 512;
 const COPY_CHUNK: usize = 1024 * 1024;
 
-/// Bytes a table keeps after its last partition: GPT's backup entries and header.
+/// Bytes a table keeps after its last partition: GPT's backup entries and header, Sun's alternates.
 pub fn table_tail(table: &PartitionTable) -> u64 {
     match table {
         PartitionTable::Gpt { .. } => 33 * SECTOR,
+        // A Sun label's alternate cylinders sit at the end of the disk, outside every slice.
+        PartitionTable::Sun(l) => u64::from(l.acyl) * l.sectors_per_cylinder * SECTOR,
+        // Solaris x86 keeps its alternates past the data cylinders, and its partition ends on one.
+        PartitionTable::SolarisX86 { label, .. } => {
+            (u64::from(label.acyl) + 1) * label.sectors_per_cylinder * SECTOR
+        }
         _ => 0,
     }
 }
@@ -50,7 +56,11 @@ fn icon_record<R: Read + Seek>(table: &PartitionTable, file: &mut R) -> Result<O
 fn records_disk_size(table: &PartitionTable) -> bool {
     matches!(
         table,
-        PartitionTable::Gpt { .. } | PartitionTable::Apm(_) | PartitionTable::Next(_)
+        PartitionTable::Gpt { .. }
+            | PartitionTable::Apm(_)
+            | PartitionTable::Next(_)
+            | PartitionTable::Sun(_)
+            | PartitionTable::Bsd(_)
     )
 }
 
@@ -207,7 +217,10 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
         let mut file = open_source(path)?;
         let hfs_block = classic_hfs_block(&mut file, p.byte_offset());
         let fixed = match crate::fs::in_place_resize_support(&mut file, p.byte_offset(), ts) {
-            InPlaceResize::Unsupported(name) => Some(name.to_string()),
+            InPlaceResize::Unsupported(name) => Some(
+                crate::fs::in_place_resize_reason(&mut file, p.byte_offset())
+                    .unwrap_or_else(|| name.to_string()),
+            ),
             _ => None,
         };
         let minimum = match fixed {
@@ -251,6 +264,9 @@ pub struct ResizeImageRequest {
     pub sizes: Vec<(usize, u64)>,
     /// Check every resized or moved filesystem once the write is done.
     pub check_after: bool,
+    /// `(index, errors)` the check before found and the user chose to resize anyway: the check
+    /// after passes a volume that has no more than these.
+    pub known_errors: Vec<(usize, usize)>,
     /// Classic HFS partitions rebuilt at a new allocation block size: `(index, block size)`.
     pub rebuild: Vec<(usize, u32)>,
 }
@@ -759,11 +775,27 @@ fn run_step(
         }
         Step::Check => {
             let checks = check_after(target, req, layout);
-            let bad = checks.iter().filter(|(_, v)| !v.passes()).count();
+            let known = |i: usize| {
+                req.known_errors
+                    .iter()
+                    .find(|k| k.0 == i)
+                    .map_or(0, |k| k.1)
+            };
+            let bad = checks
+                .iter()
+                .filter(|(i, v)| match v {
+                    Verdict::Errors { count, .. } => *count > known(*i),
+                    v => !v.passes(),
+                })
+                .count();
+            let carried = checks.iter().filter(|(_, v)| !v.passes()).count() - bad;
             crate::model::worker::lock_status(&**shared).checks = checks;
-            match bad {
-                0 => Ok("all clean".to_string()),
-                n => bail!("{n} volume(s) report problems"),
+            match (bad, carried) {
+                (0, 0) => Ok("all clean".to_string()),
+                (0, n) => Ok(format!(
+                    "no new problems ({n} volume(s) keep the errors they had before)"
+                )),
+                (n, _) => bail!("{n} volume(s) report problems"),
             }
         }
     }
@@ -1165,6 +1197,7 @@ fn wire_job(req: &ResizeImageRequest) -> crate::remote::protocol::WireResizeJob 
         check_after: req.check_after,
         rebuild: req.rebuild.clone(),
         expect: daemon::expect_of(&req.partitions),
+        known_errors: req.known_errors.clone(),
     }
 }
 

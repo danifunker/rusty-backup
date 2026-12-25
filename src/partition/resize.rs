@@ -73,7 +73,8 @@ pub fn compute_resize_plan(
 
         let new_start_lba = new_start_bytes / 512;
         let move_delta = new_start_bytes as i64 - old_start_bytes as i64;
-        let needs_move = move_delta != 0;
+        // A Unix swap slice holds nothing across a boot, so it moves in the label alone.
+        let needs_move = move_delta != 0 && !is_label_swap(p);
 
         // Check it fits on disk
         if new_start_bytes + new_size > disk_size_bytes {
@@ -121,6 +122,12 @@ pub fn compute_resize_plan(
 
     plan_logical_resizes(partitions, desired_sizes, disk_size_bytes, &mut plans)?;
     Ok(plans)
+}
+
+/// A swap slice of a Sun, BSD or Solaris label: no header, so its contents need not travel.
+/// MBR type 0x82 is left out: Linux swap keeps its signature in its first page.
+pub fn is_label_swap(p: &PartitionInfo) -> bool {
+    p.partition_type_byte == 0 && p.type_name.to_ascii_lowercase().contains("swap")
 }
 
 /// Add a plan for each logical partition in `desired_sizes`: only the last one, in a container

@@ -117,6 +117,9 @@ pub struct SunDiskLabel {
     pub volume: String,
     /// Data cylinder count.
     pub ncyl: u16,
+    /// Alternate cylinders past the data ones, which no slice may use.
+    #[serde(default)]
+    pub acyl: u16,
     /// Tracks (heads) per cylinder.
     pub ntrks: u16,
     /// Sectors per track.
@@ -209,6 +212,7 @@ impl SunDiskLabel {
         Ok(SunDiskLabel {
             volume,
             ncyl,
+            acyl: BigEndian::read_u16(&buf[434..436]),
             ntrks,
             nsect,
             sectors_per_cylinder: spc,
@@ -276,10 +280,208 @@ fn checksum_ok(label: &[u8]) -> bool {
     csum == 0
 }
 
+/// One slice's new extent, in 512-byte sectors from the start of the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SliceExtent {
+    pub slot: usize,
+    pub start_sector: u64,
+    pub num_sectors: u64,
+}
+
+/// Rewrite a Sun label in `buf` (sector 0) for a disk of `disk_sectors` and the slices in
+/// `changes`. The data cylinders become what the disk holds less the alternates, the
+/// whole-disk slice follows them, the ASCII label's `cyl N` follows too, and the checksum is
+/// restamped. Nothing else in the sector changes, so a NetBSD label kept at 128 survives.
+pub fn resize_label(
+    buf: &mut [u8],
+    disk_sectors: u64,
+    changes: &[SliceExtent],
+) -> Result<(), PartitionError> {
+    // All or nothing: a refusal leaves the caller's sector as it was.
+    let mut work = buf[..LABEL_SIZE].to_vec();
+    resize_label_into(&mut work, disk_sectors, changes)?;
+    buf[..LABEL_SIZE].copy_from_slice(&work);
+    Ok(())
+}
+
+fn resize_label_into(
+    buf: &mut [u8],
+    disk_sectors: u64,
+    changes: &[SliceExtent],
+) -> Result<(), PartitionError> {
+    let bad = |m: String| PartitionError::InvalidMbr(format!("Sun label: {m}"));
+    let label = SunDiskLabel::parse(buf)?;
+    let spc = label.sectors_per_cylinder;
+    if spc == 0 {
+        return Err(bad("zero sectors per cylinder".into()));
+    }
+    let acyl = u64::from(BigEndian::read_u16(&buf[434..436]));
+    let ncyl = (disk_sectors / spc).saturating_sub(acyl);
+    if ncyl > u64::from(u16::MAX) || ncyl + acyl > u64::from(u16::MAX) {
+        return Err(bad(format!(
+            "{ncyl} data cylinders of {spc} sectors are more than the label's 16-bit count holds"
+        )));
+    }
+    let mut ends: Vec<(usize, u64, u64)> = Vec::new();
+    for (i, sl) in label.slices.iter().enumerate() {
+        if label.is_whole_disk_slice(i) || sl.is_empty() {
+            continue;
+        }
+        ends.push((i, sl.start_sector, u64::from(sl.num_sectors)));
+    }
+    for c in changes {
+        if c.slot >= N_SLICES {
+            return Err(bad(format!("there is no slice {}", c.slot)));
+        }
+        if label.is_whole_disk_slice(c.slot) {
+            return Err(bad(format!("slice {} is the whole-disk alias", c.slot)));
+        }
+        if c.start_sector % spc != 0 {
+            return Err(bad(format!(
+                "slice {} would start at sector {}, which is not on a {spc}-sector cylinder",
+                c.slot, c.start_sector
+            )));
+        }
+        let n = u32::try_from(c.num_sectors)
+            .map_err(|_| bad(format!("slice {} is past 2 TiB", c.slot)))?;
+        let start_cyl = u32::try_from(c.start_sector / spc)
+            .map_err(|_| bad(format!("slice {} starts past cylinder 2^32", c.slot)))?;
+        let at = 444 + c.slot * 8;
+        BigEndian::write_u32(&mut buf[at..at + 4], start_cyl);
+        BigEndian::write_u32(&mut buf[at + 4..at + 8], n);
+        ends.retain(|e| e.0 != c.slot);
+        ends.push((c.slot, c.start_sector, u64::from(n)));
+    }
+    for &(i, start, n) in &ends {
+        if start + n > ncyl * spc {
+            return Err(bad(format!(
+                "slice {i} would end at sector {}, past the {} data cylinders",
+                start + n,
+                ncyl
+            )));
+        }
+        if let Some(o) = ends
+            .iter()
+            .find(|o| o.0 != i && n > 0 && o.2 > 0 && start < o.1 + o.2 && o.1 < start + n)
+        {
+            return Err(bad(format!("slices {i} and {} would overlap", o.0)));
+        }
+    }
+    for i in (0..N_SLICES).filter(|i| label.is_whole_disk_slice(*i)) {
+        let at = 444 + i * 8;
+        BigEndian::write_u32(&mut buf[at..at + 4], 0);
+        BigEndian::write_u32(&mut buf[at + 4..at + 8], (ncyl * spc) as u32);
+    }
+    let old_ncyl = label.ncyl;
+    BigEndian::write_u16(&mut buf[432..434], ncyl as u16);
+    BigEndian::write_u16(&mut buf[422..424], (ncyl + acyl) as u16);
+    set_ascii_cyl(&mut buf[..128], old_ncyl, ncyl as u16);
+    stamp_checksum(buf);
+    Ok(())
+}
+
+/// `format` writes "<name> cyl N alt A hd H sec S" into the ASCII label; keep N in step.
+fn set_ascii_cyl(ascii: &mut [u8], old: u16, new: u16) {
+    let end = ascii.iter().position(|b| *b == 0).unwrap_or(ascii.len());
+    let Ok(text) = std::str::from_utf8(&ascii[..end]) else {
+        return;
+    };
+    let from = format!(" cyl {old} ");
+    let Some(at) = text.find(&from) else {
+        return;
+    };
+    let updated = format!(
+        "{}{}{}",
+        &text[..at],
+        format_args!(" cyl {new} "),
+        &text[at + from.len()..]
+    );
+    if updated.len() < ascii.len() {
+        ascii[..updated.len()].copy_from_slice(updated.as_bytes());
+        ascii[updated.len()..].fill(0);
+    }
+}
+
+/// Make the 256 big-endian words of the label XOR to zero.
+pub fn stamp_checksum(buf: &mut [u8]) {
+    let mut csum: u16 = 0;
+    for w in buf[..510].chunks_exact(2) {
+        csum ^= BigEndian::read_u16(w);
+    }
+    BigEndian::write_u16(&mut buf[510..512], csum);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command;
+
+    /// A SunOS 4 style label: 16 x 64 geometry, 2 alternates, slices 0, 1, 2 (whole) and 6.
+    fn label(ncyl: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 512];
+        let ascii = format!("MiSTer cyl {ncyl} alt 2 hd 16 sec 64");
+        b[..ascii.len()].copy_from_slice(ascii.as_bytes());
+        BigEndian::write_u16(&mut b[422..424], ncyl + 2);
+        BigEndian::write_u16(&mut b[432..434], ncyl);
+        BigEndian::write_u16(&mut b[434..436], 2);
+        BigEndian::write_u16(&mut b[436..438], 16);
+        BigEndian::write_u16(&mut b[438..440], 64);
+        for (slot, cyl, n) in [
+            (0, 0u32, 63u32 * 1024),
+            (1, 63, 63 * 1024),
+            (2, 0, u32::from(ncyl) * 1024),
+            (6, 126, (u32::from(ncyl) - 126) * 1024),
+        ] {
+            BigEndian::write_u32(&mut b[444 + slot * 8..448 + slot * 8], cyl);
+            BigEndian::write_u32(&mut b[448 + slot * 8..452 + slot * 8], n);
+        }
+        BigEndian::write_u16(&mut b[508..510], SUN_LABEL_MAGIC);
+        stamp_checksum(&mut b);
+        b
+    }
+
+    #[test]
+    fn resize_label_grows_the_last_slice_and_the_whole_disk_one() {
+        let mut b = label(1000);
+        let disk = 2002 * 1024;
+        let change = SliceExtent {
+            slot: 6,
+            start_sector: 126 * 1024,
+            num_sectors: (2000 - 126) * 1024,
+        };
+        resize_label(&mut b, disk, &[change]).unwrap();
+        let l = SunDiskLabel::parse(&b).unwrap();
+        assert_eq!(l.ncyl, 2000);
+        assert_eq!(l.slices[6].num_sectors, (2000 - 126) * 1024);
+        assert_eq!(l.slices[2].num_sectors, 2000 * 1024);
+        assert_eq!(BigEndian::read_u16(&b[422..424]), 2002);
+        assert!(b.starts_with(b"MiSTer cyl 2000 alt 2 hd 16 sec 64\0"));
+    }
+
+    #[test]
+    fn resize_label_refuses_overlap_and_off_cylinder_starts() {
+        let mut b = label(1000);
+        let before = b.clone();
+        let over = SliceExtent {
+            slot: 1,
+            start_sector: 63 * 1024,
+            num_sectors: 100 * 1024,
+        };
+        assert!(resize_label(&mut b, 2002 * 1024, &[over]).is_err());
+        let skew = SliceExtent {
+            slot: 6,
+            start_sector: 126 * 1024 + 1,
+            num_sectors: 1024,
+        };
+        assert!(resize_label(&mut b, 2002 * 1024, &[skew]).is_err());
+        let past = SliceExtent {
+            slot: 6,
+            start_sector: 126 * 1024,
+            num_sectors: 5000 * 1024,
+        };
+        assert!(resize_label(&mut b, 2002 * 1024, &[past]).is_err());
+        assert_eq!(b, before, "a refusal writes nothing");
+    }
 
     fn have(tool: &str) -> bool {
         Command::new(tool).arg("--help").output().is_ok()
