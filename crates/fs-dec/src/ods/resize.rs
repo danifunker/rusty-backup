@@ -1,4 +1,5 @@
-//! Grow an ODS-2 volume in place: a larger volume size and a storage bitmap that maps it.
+//! Grow an ODS-2 volume in place: a larger volume size and a storage bitmap that maps it. A
+//! smaller size is `shrink.rs`'s.
 //!
 //! A volume's size lives in one place, `scb$l_volsize` in the storage control block (block 1 of
 //! `BITMAP.SYS`); the home block, `INDEXF.SYS` and the cluster factor and file limit `INIT`
@@ -17,16 +18,16 @@
 
 use super::*;
 
-const FH2_HIBLK: usize = 0x18;
-const FH2_EFBLK: usize = 0x1C;
-const FH2_FFBYTE: usize = 0x20;
-const FH2_MAP_INUSE: usize = 0x3A;
+pub(super) const FH2_HIBLK: usize = 0x18;
+pub(super) const FH2_EFBLK: usize = 0x1C;
+pub(super) const FH2_FFBYTE: usize = 0x20;
+pub(super) const FH2_MAP_INUSE: usize = 0x3A;
 const FH2_HIGHWATER: usize = 0x4C;
-const SCB_VOLSIZE: usize = 4;
-const SCB_SECTORS: usize = 12;
-const SCB_TRACKS: usize = 16;
-const SCB_CYLINDERS: usize = 20;
-const BITS_PER_BLOCK: u64 = 4096;
+pub(super) const SCB_VOLSIZE: usize = 4;
+pub(super) const SCB_SECTORS: usize = 12;
+pub(super) const SCB_TRACKS: usize = 16;
+pub(super) const SCB_CYLINDERS: usize = 20;
+pub(super) const BITS_PER_BLOCK: u64 = 4096;
 
 /// What a grow did (or would do).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,24 +39,24 @@ pub struct OdsGrowPlan {
     pub bitmap_moved: bool,
 }
 
-fn bad(m: impl Into<String>) -> FilesystemError {
+pub(super) fn bad(m: impl Into<String>) -> FilesystemError {
     FilesystemError::InvalidData(m.into())
 }
 
-fn unsupported(m: impl Into<String>) -> FilesystemError {
+pub(super) fn unsupported(m: impl Into<String>) -> FilesystemError {
     FilesystemError::Unsupported(m.into())
 }
 
-fn put16(b: &mut [u8], o: usize, v: u16) {
+pub(super) fn put16(b: &mut [u8], o: usize, v: u16) {
     b[o..o + 2].copy_from_slice(&v.to_le_bytes());
 }
 
-fn put32(b: &mut [u8], o: usize, v: u32) {
+pub(super) fn put32(b: &mut [u8], o: usize, v: u32) {
     b[o..o + 4].copy_from_slice(&v.to_le_bytes());
 }
 
 /// `fat$l_hiblk` / `fat$l_efblk` keep their high word first.
-fn put_swapped(b: &mut [u8], o: usize, v: u32) {
+pub(super) fn put_swapped(b: &mut [u8], o: usize, v: u32) {
     put16(b, o, (v >> 16) as u16);
     put16(b, o + 2, v as u16);
 }
@@ -64,13 +65,13 @@ fn get_swapped(b: &[u8], o: usize) -> u32 {
     (u16le(b, o) as u32) << 16 | u16le(b, o + 2) as u32
 }
 
-fn seal(b: &mut [u8]) {
+pub(super) fn seal(b: &mut [u8]) {
     let sum = word_sum(b, 255);
     put16(b, 0x1FE, sum);
 }
 
 /// One retrieval pointer, in the smallest of the three formats that holds it.
-fn retrieval_pointer(lbn: u64, count: u64) -> Vec<u8> {
+pub(super) fn retrieval_pointer(lbn: u64, count: u64) -> Vec<u8> {
     let n = count - 1;
     let mut out = Vec::new();
     if n < 256 && lbn < 1 << 22 {
@@ -117,15 +118,17 @@ pub fn ods_grow_blocker<R: Read + Seek>(reader: &mut R, partition_offset: u64) -
     preflight(&mut fs).err().map(|e| e.to_string())
 }
 
-struct Bitmap {
-    header_lbn: u64,
-    header: [u8; BLOCK],
-    lbn: u64,
-    blocks: u64,
-    scb: [u8; BLOCK],
+pub(super) struct Bitmap {
+    pub(super) header_lbn: u64,
+    pub(super) header: [u8; BLOCK],
+    pub(super) lbn: u64,
+    pub(super) blocks: u64,
+    pub(super) scb: [u8; BLOCK],
 }
 
-fn preflight<R: Read + Seek>(fs: &mut OdsFilesystem<R>) -> Result<Bitmap, FilesystemError> {
+pub(super) fn preflight<R: Read + Seek>(
+    fs: &mut OdsFilesystem<R>,
+) -> Result<Bitmap, FilesystemError> {
     if fs.home.level != 2 {
         return Err(unsupported(
             "ODS-5 volumes are read-only here, so they cannot grow",
@@ -177,7 +180,7 @@ fn grow<R: Read + Write + Seek>(
         if new_size_bytes / BLOCK64 >= volsize {
             return Ok(None);
         }
-        return Err(unsupported("a Files-11 volume cannot shrink in place"));
+        return super::shrink::shrink(fs, new_blocks / c, log_cb);
     }
     if new_blocks == volsize {
         log_cb("ODS-2: already this size");
@@ -298,7 +301,7 @@ fn grow<R: Read + Write + Seek>(
 }
 
 impl<R: Read + Write + Seek> OdsFilesystem<R> {
-    fn write_raw(&mut self, lbn: u64, buf: &[u8]) -> Result<(), FilesystemError> {
+    pub(super) fn write_raw(&mut self, lbn: u64, buf: &[u8]) -> Result<(), FilesystemError> {
         self.reader
             .seek(SeekFrom::Start(self.offset + lbn * BLOCK64))?;
         self.reader.write_all(buf)?;
@@ -308,4 +311,4 @@ impl<R: Read + Write + Seek> OdsFilesystem<R> {
 
 #[cfg(test)]
 #[path = "resize_tests.rs"]
-mod tests;
+pub(super) mod tests;

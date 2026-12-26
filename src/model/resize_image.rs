@@ -257,6 +257,13 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
                 _ => None,
             },
         };
+        // A filesystem that moves its own data on a shrink goes below its last used block.
+        let minimum = match fixed {
+            None => crate::fs::shrink_floor_for(&mut file, p.byte_offset())
+                .map(|f| f.min(p.size_bytes))
+                .or(minimum),
+            Some(_) => minimum,
+        };
         out.push(PartProbe {
             index: p.index,
             fixed,

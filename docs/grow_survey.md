@@ -11,7 +11,7 @@ the AGPL app, so everything it needs is in `crates/`.
 | Logical partitions | `part-tables` 0.4.0 | `mbr_logical::resize_logical_partition(file, partition_offset, new_size_bytes, disk_size_bytes, log_cb)`, `plan_logical_resize` | The last logical partition of an MBR extended partition: its EBR, the link in the EBR before it, the extended entry. Boot code and disk signature untouched; CHS ends move only when the old ones fit a common geometry. Refused before any write when another logical or a primary follows. |
 | UFS | `fs-unix` 0.3.8 (0.3.9 adds UFS2) | `ufs_resize::resize_ufs_in_place(file, partition_offset, new_size_bytes, log_cb)`, `plan_ufs_grow`, `ufs_grow_blocker`, `ufs_size_limit`, `ufs_superblock_is_stale` | UFS1 in three shapes and both byte orders: 4.3BSD static groups (SunOS 4.0, NeXTSTEP), Tahoe dynamic groups (SunOS 4.1, Solaris SPARC / x86 / PowerPC), 4.4BSD (NetBSD, OpenBSD, FreeBSD UFS1); and UFS2 (FreeBSD), check-hashes included. |
 | Labels for UFS | `part-tables` 0.4.0 | `sun::resize_label`, `bsd::resize_label`, `solaris_x86::resize_geometry`, `mbr_logical::resize_primary_entry`, `next::grow_geometry`; NeXT slots through the existing `next::set_partition_extent` / `write_copies` | The label's slices, its whole-disk slice (`c`, slot 2, backup), its geometry (Sun `ncyl` / `pcyl` and the ASCII `cyl N`; BSD `d_secperunit` / `d_ncylinders`; NeXT `d_ncylinders`, which NeXTSTEP's driver bounds I/O by; Solaris x86 `pcyl` / `ncyl` and the MBR entry that hosts it). |
-| OpenVMS | `fs-dec` 0.1.3 | `ods::resize::resize_ods_in_place(file, partition_offset, new_size_bytes, log_cb)`, `ods_grow_blocker`; `OdsFilesystem::check` (also through `Filesystem::fsck`) | ODS-2. A read-only check first, then the grow. |
+| OpenVMS | `fs-dec` 0.1.3 | `ods::resize::resize_ods_in_place(file, partition_offset, new_size_bytes, log_cb)`, `ods_grow_blocker`, `ods::shrink::ods_shrink_floor`; `OdsFilesystem::check` (also through `Filesystem::fsck`) | ODS-2. A read-only check first, then the grow or the shrink (which moves data). |
 | UFS check | `fs-unix` 0.3.8 | `ufs_fsck::fsck_ufs` | Now reserves the cylinder summary where a 4.3BSD-family fsck does, and reports a swap slice over an old file system as one finding. |
 
 `rb-cli resize-image` and the Resize Image wizard offer all of it; `rb-cli resize IMG@N` does the
@@ -119,6 +119,17 @@ Not verified, because no OpenVMS runs here: whether 6.2's `MOUNT` accepts a volu
 than the device (it should: `BACKUP/IMAGE/NOINITIALIZE` onto a bigger disk makes exactly that
 volume), and whether any version checks the control block's geometry against the drive's. The
 MiSTer boot test answers both; run `ANALYZE/DISK_STRUCTURE DKA0:` after the first boot.
+
+**Shrink** (`ods::shrink`, for exported copies). Block numbers live outside file headers in four
+places, all rewritten: the home block copies (`ibmaplbn`, `altidxlbn`, `alhomelbn`, both
+checksums), the alternate index-file header's map (a stale copy of `INDEXF.SYS`'s header, so only
+its map is copied over), the storage control block and bitmap, and the Alpha boot block's
+`APB.EXE` LBN (offset 488, quadword checksum at 504). `INIT` puts `INDEXF.SYS`'s bitmap, first
+headers and alternate header in the middle of the disk (about 1025 MiB on the 2 GB disks, 2155
+MiB on 8.4), so any shrink below the middle moves them. Measured floors, which are the used
+space: 6.2 520 MiB, 7.3 620 MiB, 8.4 950 MiB. Offline, the 7.3 disk shrunk to 1 GB keeps all
+13,024 directory entries byte-identical (only `INDEXF.SYS`, `BITMAP.SYS` and `BADBLK.SYS`
+change) and checks clean; booting it is the remaining check.
 
 ## 5. Survey: every format we read, and whether it grows
 

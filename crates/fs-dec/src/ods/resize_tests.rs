@@ -8,7 +8,7 @@ const VOL: usize = 128;
 /// The read tests' volume at 128 blocks, made whole enough to check clean: a real storage
 /// control block, the home block's first checksum, headers 1-12 that exist marked in use, and
 /// every cluster a file holds marked taken.
-fn clean_image() -> Vec<u8> {
+pub(crate) fn clean_image() -> Vec<u8> {
     let mut img = sample_volume();
     img.resize(VOL * BLOCK, 0);
     let put = |img: &mut Vec<u8>, lbn: usize, data: &[u8]| {
@@ -56,7 +56,7 @@ fn check(img: &[u8]) -> disk_core::fsck::FsckResult {
 }
 
 /// Every file's path and contents, but the two the grow itself rewrites.
-fn files(img: &[u8]) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn files(img: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut fs = OdsFilesystem::open(Cursor::new(img.to_vec()), 0).unwrap();
     let mut out = Vec::new();
     let mut todo = vec![fs.root().unwrap()];
@@ -139,11 +139,11 @@ fn a_grow_past_the_bitmap_moves_it_into_the_new_space() {
 }
 
 #[test]
-fn a_shrink_or_a_volume_that_does_not_check_clean_is_refused_before_a_write() {
+fn a_shrink_below_the_floor_or_a_volume_that_does_not_check_clean_is_refused_before_a_write() {
     let mut img = clean_image();
     let e =
-        resize_ods_in_place(&mut Cursor::new(&mut img), 0, 64 * BLOCK64, &mut |_| {}).unwrap_err();
-    assert!(e.to_string().contains("shrink"), "{e}");
+        resize_ods_in_place(&mut Cursor::new(&mut img), 0, 40 * BLOCK64, &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("at the least"), "{e}");
     // Mark a file's cluster free: the check finds it, and the grower writes nothing.
     img[21 * BLOCK + 30 / 8] |= 1 << (30 % 8);
     img.resize(1000 * BLOCK, 0);
