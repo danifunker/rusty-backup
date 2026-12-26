@@ -24,7 +24,7 @@ fn ident_off(h: &[u8]) -> usize {
 }
 
 /// A header's map area: `fh2$b_mpoffset` up to `fh2$b_acoffset` (the ACL), in bytes.
-fn map_area(h: &[u8]) -> Result<(usize, usize), FilesystemError> {
+pub(super) fn map_area(h: &[u8]) -> Result<(usize, usize), FilesystemError> {
     let start = h[1] as usize * 2;
     // An ACL offset before the map means no ACL area.
     let end = match (h[2] as usize * 2).min(MAP_END) {

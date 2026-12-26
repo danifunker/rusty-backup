@@ -110,3 +110,33 @@ fn a_shrink_with_nothing_to_move_only_cuts_the_bitmap() {
     assert!(check(&img).errors.is_empty());
     assert_eq!(files(&img), before);
 }
+
+#[test]
+fn a_shrink_cuts_bitmap_sys_back_to_the_size_init_gives_it() {
+    let mut img = clean_image();
+    let before = files(&img);
+    img.resize(9000 * BLOCK, 0);
+    resize_ods_in_place(&mut Cursor::new(&mut img), 0, 9000 * BLOCK64, &mut |_| {}).unwrap();
+    let bitmap = |img: &[u8]| {
+        let mut fs = OdsFilesystem::open(Cursor::new(img.to_vec()), 0).unwrap();
+        fs.file_info(FID_BITMAP).unwrap().extents
+    };
+    assert_eq!(bitmap(&img)[0].count, 4);
+    resize_ods_in_place(&mut Cursor::new(&mut img), 0, 300 * BLOCK64, &mut |_| {}).unwrap();
+    img.truncate(300 * BLOCK);
+    // One control block and one bitmap block cover 300 one-block clusters.
+    assert_eq!(bitmap(&img).iter().map(|x| x.count).sum::<u64>(), 2);
+    let raw = {
+        let mut fs = OdsFilesystem::open(Cursor::new(img.clone()), 0).unwrap();
+        let vbn = fs.home.ibmapvbn as u64 + fs.home.ibmapsize as u64 + FID_BITMAP as u64 - 1;
+        let lbn = OdsFilesystem::<Cursor<Vec<u8>>>::vbn_to_lbn(&fs.indexf, vbn).unwrap();
+        let mut b = [0u8; BLOCK];
+        fs.read_lbn(lbn, &mut b).unwrap();
+        b
+    };
+    assert_eq!(get_swapped(&raw, FH2_HIBLK), 2);
+    assert_eq!(get_swapped(&raw, FH2_EFBLK), 3);
+    let r = check(&img);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(files(&img), before);
+}

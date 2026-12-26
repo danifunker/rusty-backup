@@ -222,8 +222,7 @@ pub fn ods_shrink_floor<R: Read + Seek>(reader: &mut R, partition_offset: u64) -
 
 /// Rewrite the retrieval pointers of a header's map: in place where each new LBN fits its format.
 fn rewrite_map(b: &mut [u8; BLOCK], extents: &[Extent]) -> Result<(), FilesystemError> {
-    let mp = b[1] as usize * 2;
-    let ac = (b[2] as usize * 2).clamp(mp, BLOCK - 2);
+    let (mp, ac) = super::write::map_area(b)?;
     let words = b[FH2_MAP_INUSE] as usize;
     let end = (mp + words * 2).min(ac);
     let mut fits = true;
@@ -237,8 +236,14 @@ fn rewrite_map(b: &mut [u8; BLOCK], extents: &[Extent]) -> Result<(), Filesystem
             2 => 6,
             _ => 8,
         };
-        if w0 >> 14 != 0 {
+        if w0 >> 14 != 0 && i + size <= end {
+            let count = match w0 >> 14 {
+                1 => (w0 & 0xFF) as u64 + 1,
+                2 => (w0 & 0x3FFF) as u64 + 1,
+                _ => (((w0 & 0x3FFF) as u64) << 16 | u16le(b, i + 2) as u64) + 1,
+            };
             match extents.get(k) {
+                Some(x) if x.count != count => fits = false,
                 Some(x) if w0 >> 14 == 1 && x.lbn >= 1 << 22 => fits = false,
                 Some(_) => {}
                 None => fits = false,
@@ -363,6 +368,13 @@ pub(super) fn shrink<R: Read + Write + Seek>(
         for x in hdr.extents.iter_mut() {
             x.lbn = moved(x.lbn);
         }
+        // VMS 7.3's ANALYZE wants BITMAP.SYS exactly as big as INIT makes it; 8.x preallocates.
+        if hdr.fid == FID_BITMAP && hdr.extents.len() == 1 {
+            let exact = |n: u64| (1 + n.div_ceil(BITS_PER_BLOCK)).div_ceil(c) * c;
+            if hdr.extents[0].count == exact(layout.old_n) {
+                hdr.extents[0].count = exact(new_n);
+            }
+        }
         changed[h] = hdr.extents != before;
     }
     let by_fid = |fid: u32| layout.hdrs.iter().position(|h| h.fid == fid);
@@ -396,7 +408,8 @@ pub(super) fn shrink<R: Read + Write + Seek>(
     let mut scb = bm.scb;
     put32(&mut scb, SCB_VOLSIZE, new_blocks as u32);
     let spc = u32le(&scb, SCB_SECTORS) as u64 * u32le(&scb, SCB_TRACKS) as u64;
-    if spc > 0 && u32le(&scb, SCB_CYLINDERS) as u64 == volsize / spc {
+    let cyl = u32le(&scb, SCB_CYLINDERS) as u64;
+    if spc > 0 && (cyl == volsize / spc || cyl == volsize.div_ceil(spc)) {
         put32(&mut scb, SCB_CYLINDERS, (new_blocks / spc) as u32);
     }
     seal(&mut scb);
@@ -424,6 +437,8 @@ pub(super) fn shrink<R: Read + Write + Seek>(
             put16(&mut raw, FH2_FFBYTE, 0);
         }
         if hdr.fid == FID_BITMAP {
+            let alloc = hdr.extents.iter().map(|x| x.count).sum::<u64>() as u32;
+            put_swapped(&mut raw, FH2_HIBLK, alloc);
             put_swapped(&mut raw, FH2_EFBLK, needed as u32 + 1);
             put16(&mut raw, FH2_FFBYTE, 0);
         }
@@ -438,7 +453,7 @@ pub(super) fn shrink<R: Read + Write + Seek>(
         fs.read_lbn(primary, &mut p)?;
         fs.read_lbn(alt, &mut raw)?;
         if raw[1] == p[1] && raw[2] == p[2] && parse_header(&raw).is_some() {
-            let (mp, ac) = (p[1] as usize * 2, (p[2] as usize * 2).min(BLOCK - 2));
+            let (mp, ac) = super::write::map_area(&p)?;
             raw[mp..ac].copy_from_slice(&p[mp..ac]);
             raw[FH2_MAP_INUSE] = p[FH2_MAP_INUSE];
             seal(&mut raw);

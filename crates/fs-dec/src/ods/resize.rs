@@ -61,7 +61,7 @@ pub(super) fn put_swapped(b: &mut [u8], o: usize, v: u32) {
     put16(b, o + 2, v as u16);
 }
 
-fn get_swapped(b: &[u8], o: usize) -> u32 {
+pub(super) fn get_swapped(b: &[u8], o: usize) -> u32 {
     (u16le(b, o) as u32) << 16 | u16le(b, o + 2) as u32
 }
 
