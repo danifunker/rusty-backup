@@ -521,20 +521,10 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
     let tos = matches!(req.table, PartitionTable::Ahdi(_));
     for r in plans.iter().filter(|r| r.new_size_bytes > r.old_size_bytes) {
         let at = r.old_start_lba * SECTOR;
-        let limit = match fs_pc::fat::fat_grow_limit(&mut file, at, tos.then_some(32766))? {
-            Some(l) => Some((
-                l,
-                if tos {
-                    "TOS reads 32766 clusters"
-                } else {
-                    "the most clusters its FAT holds"
-                },
-            )),
-            None => fs_pc::human68k::human68k_grow_limit(&mut file, at)?.map(|l| (l, "FAT16")),
-        };
+        let limit = crate::fs::grow_limit_for(&mut file, at, tos)?;
         if let Some((limit, why)) = limit.filter(|(l, _)| r.new_size_bytes > *l) {
             bail!(
-                "partition {} grows to {} at most: {} at its cluster size",
+                "partition {} grows to {} at most: {}",
                 r.index + 1,
                 format_size(limit),
                 why

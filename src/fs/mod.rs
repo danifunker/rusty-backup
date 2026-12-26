@@ -290,7 +290,81 @@ pub fn resize_filesystem_for(
     efs_v1_resize::resize_efs_v1_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     qdos::resize_qdos_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     prodos::resize_prodos_in_place(file, partition_offset, new_size_bytes, log_cb)?;
+    if detected == "os9" {
+        os9::resize_os9_in_place(file, partition_offset, new_size_bytes, log_cb)?;
+    }
+    if detected == "hpfs" {
+        fs_hpfs::resize::resize_hpfs_in_place(file, partition_offset, new_size_bytes, log_cb)?;
+    }
     Ok(())
+}
+
+/// The CP/M parameters of the +3DOS partition at `offset`, from its IDEDOS entry's XDPB.
+fn idedos_plus3_dpb<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+) -> Result<cpm_diskdefs::Dpb, FilesystemError> {
+    use part_tables::idedos::{IdedosTable, Plus3Dpb, TYPE_PLUS3DOS};
+    let table = IdedosTable::detect(reader)
+        .ok_or_else(|| FilesystemError::InvalidData("no IDEDOS table on this disk".into()))?;
+    let entry = table
+        .partitions()
+        .find(|e| e.kind == TYPE_PLUS3DOS && table.start_lba(e) * 512 == offset)
+        .ok_or_else(|| FilesystemError::InvalidData("no +3DOS partition starts here".into()))?;
+    let x = Plus3Dpb::parse(&entry.raw);
+    Ok(cpm_diskdefs::Dpb {
+        name: "idedos_plus3",
+        spt: x.spt,
+        bsh: x.bsh,
+        blm: x.blm,
+        exm: x.exm,
+        dsm: x.dsm,
+        drm: x.drm,
+        al0: x.al0,
+        al1: x.al1,
+        cks: x.cks,
+        off: x.off,
+        psh: x.psh,
+        phm: x.phm,
+        sector_size: 128,
+        tracks: 0,
+    })
+}
+
+/// The most bytes the volume at `partition_offset` grows to in place, and why, where it has a
+/// ceiling short of its partition: a cluster size it keeps, a field width. `tos` is an AHDI disk.
+pub fn grow_limit_for(
+    file: &mut (impl Read + Seek),
+    partition_offset: u64,
+    tos: bool,
+) -> anyhow::Result<Option<(u64, &'static str)>> {
+    if let Some(l) = fat::fat_grow_limit(file, partition_offset, tos.then_some(32766))? {
+        let why = match tos {
+            true => "TOS reads 32766 clusters at its cluster size",
+            false => "the most clusters its FAT holds at its cluster size",
+        };
+        return Ok(Some((l, why)));
+    }
+    if let Some(l) = human68k::human68k_grow_limit(file, partition_offset)? {
+        return Ok(Some((l, "FAT16 at its cluster size")));
+    }
+    if let Some(l) = os9::os9_grow_limit(file, partition_offset) {
+        return Ok(Some((l, "what OS-9's bitmap holds at its cluster size")));
+    }
+    if let Ok(dpb) = idedos_plus3_dpb(file, partition_offset) {
+        let max = if dpb.dsm < 256 { 255 } else { u16::MAX };
+        let bytes = u64::from(dpb.off) * u64::from(dpb.spt) * 128
+            + (u64::from(max) + 1) * dpb.block_size() as u64;
+        return Ok(Some((
+            bytes,
+            "the most blocks its directory entries address",
+        )));
+    }
+    if fs_hpfs::hpfs::looks_like_hpfs(file, partition_offset) {
+        let max = u64::from(fs_hpfs::resize::HPFS_MAX_SECTORS) * 512;
+        return Ok(Some((max, "the most OS/2 mounts")));
+    }
+    Ok(None)
 }
 
 /// A grow of this filesystem reads the new space, so it must be zeroed first. FAT, exFAT, ODS-2
@@ -298,7 +372,7 @@ pub fn resize_filesystem_for(
 pub(crate) fn grow_reads_new_space<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> bool {
     !matches!(
         detect_filesystem_type(reader, partition_offset),
-        "fat" | "exfat" | "ufs" | "ods"
+        "fat" | "exfat" | "ufs" | "ods" | "os9" | "hpfs"
     )
 }
 
@@ -329,7 +403,7 @@ pub enum InPlaceResize {
 /// [`in_place_resize_support`] checks separately.
 const IN_PLACE_RESIZABLE: &[&str] = &[
     "fat", "ntfs", "exfat", "hfs", "hfsplus", "ext", "btrfs", "efs", "efs_v1", "qdos", "affs",
-    "prodos", "human68k", "ufs", "ods",
+    "prodos", "human68k", "ufs", "ods", "os9", "hpfs",
 ];
 
 /// Classify the filesystem at `partition_offset` for in-place resizing.
@@ -354,6 +428,10 @@ pub fn in_place_resize_support<R: Read + Seek>(
         }
         if s == "human68k" {
             return InPlaceResize::Supported("Human68k");
+        }
+        // CP/M keeps no free map: the IDEDOS edit sets the XDPB's block count.
+        if s == "IDEDOS:03" {
+            return InPlaceResize::Supported("+3DOS");
         }
     }
     let detected = detect_filesystem_type(reader, partition_offset);
@@ -1720,6 +1798,7 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
         }
         return match s {
             "LIF" => "LIF",
+            "IDEDOS:03" => "+3DOS",
             s if s.starts_with(crate::partition::LVM_UNAVAILABLE) => "unavailable",
             s if s.starts_with(part_tables::lvm::LVM_RUNS) => "LVM volume",
             s if s.starts_with(part_tables::lvm::MD_RUNS) => "RAID volume",
@@ -3044,6 +3123,14 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     None => sfs::SfsFilesystem::open(reader, partition_offset)?,
                 }));
             }
+            "IDEDOS:03" => {
+                let dpb = idedos_plus3_dpb(&mut reader, partition_offset)?;
+                return Ok(Box::new(cpm::CpmFilesystem::open_with_dpb(
+                    reader,
+                    partition_offset,
+                    dpb,
+                )?));
+            }
             s if s.starts_with("cpm:") => {
                 let preset_name = &s[4..];
                 let dpb = cpm_diskdefs::preset_by_name(preset_name).ok_or_else(|| {
@@ -3621,6 +3708,14 @@ fn open_filesystem_by_string<R: Read + Seek + Send + 'static>(
             reader,
             partition_offset,
         )?)),
+        "IDEDOS:03" => {
+            let dpb = idedos_plus3_dpb(&mut reader, partition_offset)?;
+            Ok(Box::new(cpm::CpmFilesystem::open_with_dpb(
+                reader,
+                partition_offset,
+                dpb,
+            )?))
+        }
         // CP/M with explicit DPB preset. CP/M floppies have no on-disk
         // signature, so callers must declare which DPB applies via the
         // `cpm:<preset_name>` partition_type_string convention. The

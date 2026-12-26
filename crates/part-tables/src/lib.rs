@@ -39,8 +39,12 @@ pub mod atari;
 pub mod bsd;
 #[cfg(feature = "ddo")]
 pub mod ddo;
+#[cfg(feature = "edit")]
+pub mod edit;
 #[cfg(feature = "gpt")]
 pub mod gpt;
+#[cfg(feature = "idedos")]
+pub mod idedos;
 #[cfg(feature = "lvm")]
 pub mod lvm;
 #[cfg(feature = "mbr")]
@@ -51,10 +55,14 @@ pub mod mbr_logical;
 pub mod md;
 #[cfg(feature = "next")]
 pub mod next;
+#[cfg(feature = "mbr")]
+pub mod os2_lvm;
 #[cfg(feature = "pc98")]
 pub mod pc98;
 #[cfg(feature = "rdb")]
 pub mod rdb;
+#[cfg(feature = "relabel")]
+pub mod relabel;
 #[cfg(feature = "sgi")]
 pub mod sgi;
 #[cfg(feature = "sgi")]
@@ -96,4 +104,8 @@ pub enum PartitionError {
 
     #[error("Invalid X68k partition table: {0}")]
     InvalidX68k(String),
+
+    /// A layout a label cannot hold, or an edit or rewrite it refuses.
+    #[error("{0}")]
+    Layout(String),
 }

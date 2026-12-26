@@ -1290,6 +1290,17 @@ mod tests {
     }
 
     #[test]
+    fn the_fat_and_ntfs_hidden_sector_patchers_together_keep_the_backup_in_step() {
+        let mut img = load();
+        assert!(run_fsck(&mut img).is_clean());
+        crate::fat::patch_bpb_hidden_sectors(&mut img, 0, 4096, &mut |_| {}).unwrap();
+        crate::ntfs::patch_ntfs_hidden_sectors(&mut img, 0, 4096, &mut |_| {}).unwrap();
+        let r = run_fsck(&mut img);
+        assert!(r.is_clean(), "{r:?}");
+        assert_eq!(&img.get_ref()[0x1C..0x20], &4096u32.to_le_bytes());
+    }
+
+    #[test]
     fn detects_and_repairs_mft_mirror() {
         let mut img = load();
         // Scribble on the first 16 bytes of $MFTMirr.

@@ -419,14 +419,6 @@ fn synth_disk_signature(params: &WrapParams) -> u32 {
 // Streaming wrap (no intermediate disk image)
 // =============================================================================
 
-/// Number of leading source bytes inspected when building the wrap overlay.
-/// 32 KiB covers the VBR plus every early on-volume backup structure a
-/// FAT32 / exFAT patch touches (FAT32 backup boot sector ~sector 6, exFAT
-/// backup VBR region sectors 12..24). NTFS's backup boot sector lives at the
-/// volume's *last* sector and is handled separately (it's a verbatim copy of
-/// the patched VBR, so it needs no extra source bytes).
-const WRAP_HEAD_PROBE: usize = 64 * 512;
-
 /// A streaming description of the wrapped disk: the small fixed (non-source)
 /// byte ranges, plus where the source volume sits. Layering these ranges over
 /// zeros, with the source volume placed at `partition_first_byte`, reproduces
@@ -464,10 +456,10 @@ fn render_table_region(
     Ok(c.into_inner())
 }
 
-/// Build the fixed-overlay ranges for the disk described by `params`, given the
-/// source volume's leading bytes. See [`WrapOverlay`].
+/// Build the fixed-overlay ranges for the disk described by `params`, given the source
+/// sectors the hidden-sectors patch rewrites. See [`WrapOverlay`].
 pub fn build_wrap_overlay(
-    source_head: &[u8],
+    patched: Vec<(u64, Vec<u8>)>,
     source_size: u64,
     params: &WrapParams,
 ) -> Result<WrapOverlay> {
@@ -514,26 +506,11 @@ pub fn build_wrap_overlay(
         render_table_region(params, first_lba, partition_sectors, total_sectors)?,
     ));
 
-    // 2. Patched partition head: the VBR with `hidden_sectors` rewritten, plus
-    //    any early on-volume backup structures (FAT32 backup boot sector,
-    //    exFAT backup VBR region), produced by running the real
-    //    `patch_hidden_sectors_for` — the exact code `wrap_and_write` calls —
-    //    against a fixed-size window over the head. The fixed-size slice means
-    //    a patcher that tried to write past the window (e.g. an NTFS end-of-
-    //    volume backup) would error rather than silently grow the buffer; in
-    //    practice the FAT patcher patches NTFS's `hidden_sectors` first, so the
-    //    NTFS patcher then no-ops and never reaches for the volume tail.
-    let head_len = ((WRAP_HEAD_PROBE as u64).min(source_size) as usize / 512 * 512)
-        .max(512)
-        .min(source_head.len());
-    let mut head = source_head[..head_len].to_vec();
-    {
-        let mut log = |_: &str| {};
-        let mut cur = Cursor::new(&mut head[..]);
-        patch_hidden_sectors_for(&mut cur, 0, first_lba, &mut log)
-            .context("patching wrapped VBR hidden_sectors for overlay")?;
+    // 2. The sectors `patch_hidden_sectors_for` rewrites: the VBR, and its backups at the
+    //    front (FAT32, exFAT) or the end (NTFS) of the volume.
+    for (n, bytes) in patched {
+        fixed.push((first_byte + n * SECTOR_SIZE, bytes));
     }
-    fixed.push((first_byte, head));
 
     // 3. Backup GPT at the end of the disk (GPT wraps only).
     if let Some(region) = backup_gpt_region(params, partition_sectors, total_sectors) {
@@ -574,23 +551,15 @@ impl<R: Read + Seek> WrappedSuperfloppyReader<R> {
     /// volume (e.g. a decoded GHO); `source_size` is its byte length; `params`
     /// describes the table to synthesize (typically from [`gho_wrap_params`]).
     pub fn new(mut source: R, source_size: u64, params: &WrapParams) -> Result<Self> {
-        source
-            .seek(SeekFrom::Start(0))
-            .context("rewind source for wrap-head probe")?;
-        let probe = (WRAP_HEAD_PROBE as u64).min(source_size) as usize;
-        let mut head = vec![0u8; probe];
-        let mut filled = 0;
-        while filled < probe {
-            let n = source
-                .read(&mut head[filled..])
-                .context("reading source head for wrap overlay")?;
-            if n == 0 {
-                break;
-            }
-            filled += n;
-        }
-        head.truncate(filled);
-        let overlay = build_wrap_overlay(&head, source_size, params)?;
+        // Rehearse the same patch `wrap_and_write` runs, and overlay what it writes.
+        let patched = {
+            let mut ov = crate::partition::overlay::Overlay::new(&mut source);
+            let first_lba = params.table.first_partition_lba();
+            patch_hidden_sectors_for(&mut ov, 0, first_lba, &mut |_| {})
+                .context("patching wrapped VBR hidden_sectors for overlay")?;
+            ov.into_sectors()
+        };
+        let overlay = build_wrap_overlay(patched, source_size, params)?;
         source
             .seek(SeekFrom::Start(0))
             .context("rewind source after wrap-head probe")?;
@@ -892,7 +861,8 @@ mod tests {
         // MBR + NTFS. total_sectors set so the backup boot sector overlay fires.
         {
             let fs_size = 4 * ONE_MIB;
-            let total = fs_size / 512;
+            // NTFS counts one sector fewer than the volume: its backup boot sector is the last.
+            let total = fs_size / 512 - 1;
             let mut vbr = ntfs_vbr_sector(0);
             vbr[0x28..0x30].copy_from_slice(&total.to_le_bytes());
             let src = make_source(vbr, fs_size);
@@ -935,7 +905,8 @@ mod tests {
         // GPT + NTFS: protective MBR + primary GPT at front, backup GPT at end.
         {
             let fs_size = 4 * ONE_MIB;
-            let total = fs_size / 512;
+            // NTFS counts one sector fewer than the volume: its backup boot sector is the last.
+            let total = fs_size / 512 - 1;
             let mut vbr = ntfs_vbr_sector(0);
             vbr[0x28..0x30].copy_from_slice(&total.to_le_bytes());
             let src = make_source(vbr, fs_size);

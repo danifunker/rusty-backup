@@ -154,6 +154,10 @@ struct Txn {
 }
 
 impl<R: Read + Seek> HpfsFilesystem<R> {
+    pub fn into_inner(self) -> R {
+        self.reader
+    }
+
     pub fn open(mut reader: R, partition_offset: u64) -> Result<Self, FilesystemError> {
         if !looks_like_hpfs(&mut reader, partition_offset) {
             return Err(FilesystemError::InvalidData("not an HPFS volume".into()));

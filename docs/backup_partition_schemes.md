@@ -40,7 +40,7 @@ zero-fills the IPL region, which is fine for a MiSTer data disk and wrong for
 a real SCSI disk whose `X68SCSI1` signature selects the sector size. Use CHD
 for a faithful copy.
 
-**The rewrite** is `partition::restore_patch`, and every path that changes a
+**The rewrite** is `part_tables::relabel`, and every path that changes a
 size goes through it. On restore, the head region is read out of the CHD,
 rewritten, and the bodies are copied to wherever the label now says. A CHD
 backup or export with a resize rewrites the head *before* the bodies are

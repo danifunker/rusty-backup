@@ -7,7 +7,7 @@
 //! [`resolve_alignment`], [`ExpandPlan`] (trailing free space on an image target), [`layout_fit`]
 //! (the engine's own layout projected before Start), and the single-partition and new-disk
 //! configs. The layouts themselves (alignment preservation, the disk-label schemes'
-//! `restore_patch`, the single-file CHD path) stay in `crate::restore`. `controller::restore`
+//! `part_tables::relabel`, the single-file CHD path) stay in `crate::restore`. `controller::restore`
 //! drives these; see docs/phase2_commander_plan.md § "Slice 13".
 
 use std::path::{Path, PathBuf};

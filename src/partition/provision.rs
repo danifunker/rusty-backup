@@ -782,39 +782,9 @@ pub fn sgi_type_raw(text: &str) -> u32 {
     sgi_type_from_text(text).unwrap_or_else(|| SgiPartitionType::Xfs.as_u32())
 }
 
-/// Resolve an SGI slot type — a keyword as `partmap types --table sgi` lists
-/// it, or a raw decimal / `0x` discriminant. `None` when it is neither, which
-/// is what lets a caller decide its own default.
+/// An SGI partition type from its name (`xfs`, `volhdr`) or number (`0x0a`, `10`).
 pub fn sgi_type_from_text(text: &str) -> Option<u32> {
-    use part_tables::sgi::SgiPartitionType;
-    let trimmed = text.trim();
-    let named = match trimmed.to_ascii_lowercase().as_str() {
-        "volhdr" => Some(SgiPartitionType::VolHdr),
-        "trkrepl" => Some(SgiPartitionType::TrkRepl),
-        "secrepl" => Some(SgiPartitionType::SecRepl),
-        "raw" => Some(SgiPartitionType::Raw),
-        "bsd" => Some(SgiPartitionType::Bsd),
-        "sysv" => Some(SgiPartitionType::SysV),
-        "volume" => Some(SgiPartitionType::Volume),
-        "efs" => Some(SgiPartitionType::Efs),
-        "lvol" => Some(SgiPartitionType::LVol),
-        "rlvol" => Some(SgiPartitionType::RLVol),
-        "xfs" => Some(SgiPartitionType::Xfs),
-        "xfslog" => Some(SgiPartitionType::XfsLog),
-        "xlv" => Some(SgiPartitionType::Xlv),
-        "xvm" => Some(SgiPartitionType::Xvm),
-        _ => None,
-    };
-    if let Some(t) = named {
-        return Some(t.as_u32());
-    }
-    match trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => trimmed.parse::<u32>().ok(),
-    }
+    part_tables::sgi::type_from_text(text)
 }
 
 /// Amiga RDB: an `RDSK` at sector 0 plus a `PART` chain. Big-endian, bounds in

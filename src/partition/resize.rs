@@ -40,7 +40,13 @@ pub fn compute_resize_plan(
     disk_size_bytes: u64,
 ) -> Result<Vec<PartitionResizePlan>> {
     // Build a size lookup from desired_sizes
-    let size_map: std::collections::HashMap<usize, u64> = desired_sizes.iter().cloned().collect();
+    let mut size_map: std::collections::HashMap<usize, u64> =
+        desired_sizes.iter().cloned().collect();
+    // Logicals change first: the container takes the size they need, and the primaries follow it.
+    let (logical_plans, container) = plan_logical_resizes(partitions, &size_map)?;
+    if let Some((index, size)) = container {
+        size_map.insert(index, size);
+    }
 
     // Work with primary/non-logical partitions sorted by start LBA
     let mut primaries: Vec<&PartitionInfo> = partitions.iter().filter(|p| !p.is_logical).collect();
@@ -120,7 +126,30 @@ pub fn compute_resize_plan(
         }
     }
 
-    plan_logical_resizes(partitions, desired_sizes, disk_size_bytes, &mut plans)?;
+    if !logical_plans.is_empty() {
+        if let Some(c) = plans
+            .iter()
+            .find(|c| Some(c.index) == container.map(|c| c.0))
+        {
+            if c.needs_data_move {
+                bail!(
+                    "Logical partitions can only be resized when their extended partition \
+                     stays where it is"
+                );
+            }
+        }
+        for p in &logical_plans {
+            if p.new_start_lba * 512 + p.new_size_bytes > disk_size_bytes {
+                bail!(
+                    "Partition {} would end at {} which exceeds disk size {}",
+                    p.index + 1,
+                    disk_core::display::format_size(p.new_start_lba * 512 + p.new_size_bytes),
+                    disk_core::display::format_size(disk_size_bytes),
+                );
+            }
+        }
+    }
+    plans.extend(logical_plans);
     Ok(plans)
 }
 
@@ -130,62 +159,63 @@ pub fn is_label_swap(p: &PartitionInfo) -> bool {
     p.partition_type_byte == 0 && p.type_name.to_ascii_lowercase().contains("swap")
 }
 
-/// Add a plan for each logical partition in `desired_sizes`: only the last one, in a container
-/// that does not move and that nothing follows, since an EBR resize moves no data.
+/// The logicals' plans, and the extended container's new `(index, size)` when it changes.
+type LogicalPlans = (Vec<PartitionResizePlan>, Option<(usize, u64)>);
+
+/// Plans for the logical partitions in `sizes`: each one after a resized logical shifts by the
+/// change, keeping its EBR the same distance before it. Also the container's new size, if any.
 fn plan_logical_resizes(
     partitions: &[PartitionInfo],
-    desired_sizes: &[(usize, u64)],
-    disk_size_bytes: u64,
-    plans: &mut Vec<PartitionResizePlan>,
-) -> Result<()> {
-    for &(idx, new_size) in desired_sizes {
-        let Some(p) = partitions.iter().find(|p| p.index == idx && p.is_logical) else {
-            continue;
-        };
-        if new_size == p.size_bytes {
-            continue;
-        }
-        let number = idx + 1;
-        if let Some(c) = plans.iter().find(|c| {
-            partitions
-                .iter()
-                .any(|q| q.index == c.index && q.is_extended_container)
-        }) {
-            if c.needs_data_move {
-                bail!(
-                    "Logical partition {number} can only be resized when its extended partition \
-                     stays where it is"
-                );
-            }
-        }
-        if let Some(next) = partitions
-            .iter()
-            .filter(|q| q.index != idx && !q.is_extended_container)
-            .find(|q| q.start_lba > p.start_lba)
-        {
-            bail!(
-                "Logical partition {number} cannot be resized: partition {} follows it",
-                next.index + 1
-            );
-        }
-        if p.start_lba * 512 + new_size > disk_size_bytes {
-            bail!(
-                "Partition {number} would end at {} which exceeds disk size {}",
-                disk_core::display::format_size(p.start_lba * 512 + new_size),
-                disk_core::display::format_size(disk_size_bytes),
-            );
-        }
-        plans.push(PartitionResizePlan {
-            index: idx,
-            old_start_lba: p.start_lba,
-            old_size_bytes: p.size_bytes,
-            new_start_lba: p.start_lba,
-            new_size_bytes: new_size,
-            needs_data_move: false,
-            move_delta_bytes: 0,
-        });
+    sizes: &std::collections::HashMap<usize, u64>,
+) -> Result<LogicalPlans> {
+    let mut logicals: Vec<&PartitionInfo> = partitions.iter().filter(|p| p.is_logical).collect();
+    logicals.sort_by_key(|p| p.start_lba);
+    if !logicals
+        .iter()
+        .any(|p| sizes.get(&p.index).is_some_and(|&s| s != p.size_bytes))
+    {
+        return Ok((Vec::new(), None));
     }
-    Ok(())
+    let Some(container) = partitions.iter().find(|p| p.is_extended_container) else {
+        bail!("Logical partitions without an extended partition cannot be resized");
+    };
+    let mut plans = Vec::new();
+    let mut shift: i64 = 0;
+    for p in &logicals {
+        let new_size = sizes.get(&p.index).copied().unwrap_or(p.size_bytes);
+        if new_size % 512 != 0 || new_size == 0 {
+            bail!(
+                "Logical partition {} must be whole 512-byte sectors, not {new_size} bytes",
+                p.index + 1
+            );
+        }
+        let new_start = (p.start_lba as i64 * 512 + shift) as u64 / 512;
+        if new_size != p.size_bytes || shift != 0 {
+            plans.push(PartitionResizePlan {
+                index: p.index,
+                old_start_lba: p.start_lba,
+                old_size_bytes: p.size_bytes,
+                new_start_lba: new_start,
+                new_size_bytes: new_size,
+                needs_data_move: shift != 0,
+                move_delta_bytes: shift,
+            });
+        }
+        shift += new_size as i64 - p.size_bytes as i64;
+    }
+    let last = logicals.last().expect("at least one logical changes");
+    let old_last_end = last.start_lba * 512 + last.size_bytes;
+    let new_last_end = (old_last_end as i64 + shift) as u64;
+    let ext_end = container.start_lba * 512 + container.size_bytes;
+    // A container with room past its last logical keeps it, as part_tables::mbr_logical does.
+    let new_ext_end = match ext_end <= old_last_end {
+        true => new_last_end,
+        false => ext_end.max(new_last_end),
+    };
+    Ok((
+        plans,
+        Some((container.index, new_ext_end - container.start_lba * 512)),
+    ))
 }
 
 /// Name the container when `file`'s bytes are not the disk (dynamic VHD, QCOW2,
@@ -360,8 +390,10 @@ pub fn apply_resize(
     };
 
     // The table edit is rehearsed first: once data has moved, a refused edit strands it (PAR-001).
+    let infos = table.partitions();
+    let is_logical = |index: usize| infos.iter().any(|p| p.index == index && p.is_logical);
     let mut edits = Vec::new();
-    for plan in plans {
+    for plan in plans.iter().filter(|p| !is_logical(p.index)) {
         if plan.new_size_bytes != plan.old_size_bytes {
             edits.push(PartitionTableEdit::ResizeEntry {
                 index: plan.index,
@@ -375,6 +407,21 @@ pub fn apply_resize(
             });
         }
     }
+    // The EBRs are rebuilt from the chain as it is now, before any data moves over it.
+    let changes: Vec<part_tables::mbr_logical::LogicalChange> = plans
+        .iter()
+        .filter(|p| is_logical(p.index))
+        .map(|p| part_tables::mbr_logical::LogicalChange {
+            old_start_lba: p.old_start_lba,
+            new_start_lba: p.new_start_lba,
+            new_sectors: p.new_size_bytes / 512,
+        })
+        .collect();
+    let ebr_writes = match changes.is_empty() {
+        true => Vec::new(),
+        false => part_tables::mbr_logical::plan_logical_relayout(file, &changes, new_data_size)
+            .context("The logical partitions can't take this resize; nothing has been written")?,
+    };
 
     if !edits.is_empty() {
         let warnings = editor::validate_edits(table, &edits, new_data_size)
@@ -468,6 +515,16 @@ pub fn apply_resize(
 
     // Step 4: Update partition table entries
     log_cb("Updating partition table...");
+    for (at, sector) in &ebr_writes {
+        file.seek(SeekFrom::Start(*at))?;
+        file.write_all(sector)?;
+    }
+    if !changes.is_empty() {
+        log_cb(&format!(
+            "Logical partitions: {} EBR record(s) rewritten",
+            ebr_writes.len()
+        ));
+    }
     if !edits.is_empty() {
         editor::apply_edits(file, table, &edits, new_data_size, log_cb)
             .context("Failed to update partition table")?;
@@ -479,7 +536,7 @@ pub fn apply_resize(
         let was_resized = plan.new_size_bytes != plan.old_size_bytes;
         let was_moved = plan.new_start_lba != plan.old_start_lba;
 
-        if !was_resized && !was_moved {
+        if (!was_resized && !was_moved) || is_container(&infos, plan.index) {
             continue;
         }
 
@@ -489,7 +546,9 @@ pub fn apply_resize(
             patch_filesystem_size(file, partition_offset, plan.new_size_bytes, log_cb)?;
         }
 
-        if was_moved {
+        if was_moved && is_logical(plan.index) {
+            patch_logical_hidden_sectors(file, plan, log_cb)?;
+        } else if was_moved {
             // A no-op for every filesystem without a hidden-sectors field, so
             // no type gate is needed here either.
             crate::fs::patch_hidden_sectors_for(
@@ -530,6 +589,41 @@ pub fn apply_resize(
     Ok(())
 }
 
+fn is_container(infos: &[PartitionInfo], index: usize) -> bool {
+    infos
+        .iter()
+        .any(|p| p.index == index && p.is_extended_container)
+}
+
+/// A moved logical's boot sector counts hidden sectors from the disk or from its EBR; only
+/// the first follows the move.
+fn patch_logical_hidden_sectors(
+    file: &mut (impl Read + Write + Seek),
+    plan: &PartitionResizePlan,
+    log_cb: &mut impl FnMut(&str),
+) -> Result<()> {
+    let mut boot = [0u8; 512];
+    file.seek(SeekFrom::Start(plan.new_start_lba * 512))?;
+    file.read_exact(&mut boot)?;
+    let bpb = u64::from(u32::from_le_bytes([
+        boot[0x1C], boot[0x1D], boot[0x1E], boot[0x1F],
+    ]));
+    let exfat = u64::from_le_bytes(boot[0x40..0x48].try_into().expect("8 bytes"));
+    let absolute = match &boot[3..11] {
+        b"EXFAT   " => exfat == plan.old_start_lba,
+        _ => bpb == plan.old_start_lba,
+    };
+    if absolute {
+        crate::fs::patch_hidden_sectors_for(
+            file,
+            plan.new_start_lba * 512,
+            plan.new_start_lba,
+            log_cb,
+        )?;
+    }
+    Ok(())
+}
+
 /// Where the disk's data ends after `plans`. GPT keeps its size: its backup table sits at the end (PAR-006).
 pub fn resized_data_end(
     plans: &[PartitionResizePlan],
@@ -566,7 +660,7 @@ fn preflight_resizable(
 
     let infos = table.partitions();
     for plan in plans {
-        if plan.new_size_bytes == plan.old_size_bytes {
+        if plan.new_size_bytes == plan.old_size_bytes || is_container(&infos, plan.index) {
             continue;
         }
         let type_string = infos
@@ -954,13 +1048,13 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_plan_rejects_a_logical_something_follows() {
+    fn test_compute_plan_rejects_logicals_with_no_container() {
         let parts = make_partitions(&[(4, 100, 1024 * 1024, true), (5, 4000, 1024 * 1024, true)]);
         let result = compute_resize_plan(&parts, &[(4, 2 * 1024 * 1024)], 0, 100 * 1024 * 1024);
         assert!(result
             .unwrap_err()
             .to_string()
-            .contains("Logical partition 5"));
+            .contains("without an extended partition"));
     }
 
     #[test]
@@ -1216,13 +1310,42 @@ mod tests {
     }
 
     #[test]
-    fn a_logical_with_another_after_it_is_refused() {
+    fn growing_a_logical_moves_the_ones_after_it_with_their_data() {
         let sectors = 40_000u64;
-        let disk = logical_disk(sectors, &[(2111, 4000), (6112, 3000)]);
+        let mut disk = logical_disk(sectors, &[(2111, 4000), (6112, 3000)]);
+        let mark = b"second logical's first sector";
+        disk[6112 * 512..6112 * 512 + mark.len()].copy_from_slice(mark);
         let table = PartitionTable::detect(&mut Cursor::new(&disk[..])).unwrap();
-        let err = compute_resize_plan(&table.partitions(), &[(4, 5000 * 512)], 2048, sectors * 512)
-            .unwrap_err();
-        assert!(err.to_string().contains("partition 6 follows it"), "{err}");
+        let plans =
+            compute_resize_plan(&table.partitions(), &[(4, 9000 * 512)], 2048, sectors * 512)
+                .unwrap();
+        let moved = plans.iter().find(|p| p.index == 5).unwrap();
+        assert_eq!(
+            (moved.new_start_lba, moved.move_delta_bytes),
+            (11_112, 5000 * 512)
+        );
+        let mut cur = Cursor::new(&mut disk[..]);
+        apply_resize(
+            &mut cur,
+            &plans,
+            &table,
+            true,
+            false,
+            sectors * 512,
+            &mut |_, _| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(&disk[11_112 * 512..11_112 * 512 + mark.len()], mark);
+        let after = PartitionTable::detect(&mut Cursor::new(&disk[..])).unwrap();
+        let rows: Vec<_> = after
+            .partitions()
+            .iter()
+            .map(|p| (p.index, p.start_lba, p.size_bytes / 512))
+            .collect();
+        assert!(rows.contains(&(4, 2111, 9000)), "{rows:?}");
+        assert!(rows.contains(&(5, 11_112, 3000)), "{rows:?}");
+        assert!(rows.contains(&(1, 2048, 14_112 - 2048)), "{rows:?}");
     }
 
     #[test]

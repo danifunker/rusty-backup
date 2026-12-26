@@ -4659,6 +4659,10 @@ pub fn patch_bpb_hidden_sectors(
     if !has_fat_boot_start(&bpb) {
         return Ok(()); // Not a FAT BPB
     }
+    // NTFS keeps a backup boot sector, which only its own patcher rewrites.
+    if &bpb[3..11] == b"NTFS    " {
+        return Ok(());
+    }
 
     let bytes_per_sector = u16::from_le_bytes([bpb[11], bpb[12]]);
     if !matches!(bytes_per_sector, 512 | 1024 | 2048 | 4096) {
@@ -5575,8 +5579,7 @@ mod grow_limit_tests {
 mod tests {
     use super::*;
 
-    /// NTFS takes the hidden-sectors patch but has no FAT32 backup sector;
-    /// its boot code at sector 6 must stay untouched.
+    /// NTFS is the NTFS patcher's (it keeps the backup boot sector); its boot code stays too.
     #[test]
     fn hidden_sectors_patch_leaves_ntfs_boot_code_alone() {
         let mut img = vec![0u8; 8 * 512];
@@ -5595,7 +5598,7 @@ mod tests {
         let img = cur.into_inner();
         assert_eq!(
             u32::from_le_bytes([img[0x1C], img[0x1D], img[0x1E], img[0x1F]]),
-            2048
+            63
         );
         assert!(
             img[6 * 512..7 * 512].iter().all(|&b| b == 0xCC),

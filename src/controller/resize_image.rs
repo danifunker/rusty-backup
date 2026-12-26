@@ -203,17 +203,18 @@ impl PartRow {
     }
 }
 
-/// Why logical partition `p` keeps its size: only the last, with nothing after it, can change.
+/// Why logical partition `p` keeps its size: a primary after its container would have to move.
 fn logical_blocker(p: &PartitionInfo, parts: &[PartitionInfo]) -> Option<String> {
     if !p.is_logical {
         return None;
     }
+    let container = parts.iter().find(|q| q.is_extended_container)?;
     parts
         .iter()
-        .find(|q| q.index != p.index && q.start_lba > p.start_lba)
+        .find(|q| !q.is_logical && !q.is_extended_container && q.start_lba > container.start_lba)
         .map(|q| {
             format!(
-                "A logical partition with partition {} after it",
+                "A logical partition with primary partition {} after its extended partition",
                 q.index + 1
             )
         })

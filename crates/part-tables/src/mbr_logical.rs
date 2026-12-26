@@ -1,4 +1,4 @@
-//! Resize the last logical partition of an MBR extended partition, in place.
+//! Resize and move the logical partitions of an MBR extended partition, in place.
 //!
 //! Three records describe a logical partition's end: entry 0 of its own EBR, the link
 //! (entry 1) in the EBR before it when it is not the first, and the MBR's extended entry
@@ -7,12 +7,13 @@
 //! change, so boot code, the disk signature and every other byte of each sector are kept.
 //!
 //! A partition that anything follows (another logical, a primary past it) is refused
-//! before a byte is written: growing it would run over its neighbour, and moving the
-//! neighbour is not this function's job.
+//! before a byte is written: growing it would run over its neighbour. To move the
+//! neighbours too, [`plan_logical_relayout`] rebuilds the whole chain from a layout.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::mbr::{ebr_chain_sectors, lba_to_chs};
+use crate::os2_lvm::{patch_dlat, plan_dlat, DlatChange};
 use crate::PartitionError;
 
 const TABLE: usize = 446;
@@ -62,6 +63,11 @@ fn chs_at(s: &[u8; 512], o: usize) -> (u32, u32, u32) {
 /// Move a slot's CHS end to `new_end` with the geometry its old start and end were written in;
 /// a CHS that no common geometry explains is left as it was rather than given a guessed one.
 fn move_chs_end(s: &mut [u8; 512], slot: usize, old_start: u64, old_end: u64, new_end: u64) {
+    move_chs(s, slot, (old_start, old_end), (old_start, new_end));
+}
+
+/// [`move_chs_end`] for a slot whose start moves too: both CHS fields follow `new`.
+fn move_chs(s: &mut [u8; 512], slot: usize, old: (u64, u64), new: (u64, u64)) {
     let o = TABLE + slot * ENTRY;
     let clamp = |lba: u64| u32::try_from(lba).unwrap_or(u32::MAX);
     let (start_chs, end_chs) = (chs_at(s, o + 1), chs_at(s, o + 5));
@@ -71,16 +77,18 @@ fn move_chs_end(s: &mut [u8; 512], slot: usize, old_start: u64, old_end: u64, ne
     }
     let fits = |&(h, spt): &(u32, u32)| {
         spt > 0
-            && lba_to_chs(clamp(old_start), h, spt) == start_chs
-            && lba_to_chs(clamp(old_end), h, spt) == end_chs
+            && lba_to_chs(clamp(old.0), h, spt) == start_chs
+            && lba_to_chs(clamp(old.1), h, spt) == end_chs
     };
     let Some((heads, spt)) = tries.into_iter().find(fits) else {
         return;
     };
-    let (c, h, sct) = lba_to_chs(clamp(new_end), heads, spt);
-    s[o + 5] = h as u8;
-    s[o + 6] = ((c >> 2) & 0xC0) as u8 | (sct & 0x3F) as u8;
-    s[o + 7] = c as u8;
+    for (at, lba) in [(o + 1, new.0), (o + 5, new.1)] {
+        let (c, h, sct) = lba_to_chs(clamp(lba), heads, spt);
+        s[at] = h as u8;
+        s[at + 1] = ((c >> 2) & 0xC0) as u8 | (sct & 0x3F) as u8;
+        s[at + 2] = c as u8;
+    }
 }
 
 /// Set primary entry `slot`'s sector count in an MBR sector, moving its CHS end the same way.
@@ -222,12 +230,179 @@ pub fn plan_logical_resize<R: Read + Seek>(
     set_field(&mut ebr, 0, 12, new_sectors);
     move_chs_end(&mut ebr, 0, start_lba, old_end - 1, new_end - 1);
     writes.push((u64::from(ebr_lba) * 512, ebr));
+    let change = DlatChange {
+        old_start: start_lba,
+        new_start: start_lba,
+        new_sectors: u64::from(new_sectors),
+    };
+    let disk = disk_size_bytes / 512;
+    if let Some((lba, s)) = plan_dlat(reader, u64::from(ebr_lba), start_lba, &[change], disk)? {
+        writes.push((lba * 512, s));
+    }
     Ok(LogicalResizePlan {
         writes,
         number,
         old_sectors,
         new_sectors,
     })
+}
+
+/// A logical partition's new place: it starts at `old_start_lba` now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogicalChange {
+    pub old_start_lba: u64,
+    pub new_start_lba: u64,
+    pub new_sectors: u64,
+}
+
+/// Plan moving and resizing any of the logical partitions, on a disk of `disk_size_bytes`.
+///
+/// Read the chain before any partition data moves: the EBR sectors are rebuilt from what is read
+/// here, each kept at its old distance before its partition, so plan first and write afterwards.
+pub fn plan_logical_relayout<R: Read + Seek>(
+    reader: &mut R,
+    changes: &[LogicalChange],
+    disk_size_bytes: u64,
+) -> Result<Vec<(u64, [u8; 512])>, PartitionError> {
+    let mut mbr = read_sector(reader, 0)?;
+    if mbr[510..] != [0x55, 0xAA] {
+        return Err(bad("sector 0 has no MBR signature".into()));
+    }
+    let ext_slot = (0..4)
+        .find(|&i| matches!(mbr[TABLE + i * ENTRY + 4], 0x05 | 0x0F | 0x85) && !slot_empty(&mbr, i))
+        .ok_or_else(|| bad("the MBR has no extended partition".into()))?;
+    let ext_start = u64::from(field(&mbr, ext_slot, 8));
+    let ext_end = ext_start + u64::from(field(&mbr, ext_slot, 12));
+    let chain = ebr_chain_sectors(reader, ext_start as u32)?;
+    // (EBR LBA, sector, start, sectors) of each logical, in chain order.
+    let mut logicals = Vec::new();
+    for (ebr_lba, ebr) in &chain {
+        if slot_empty(ebr, 0) {
+            if logicals.is_empty() && chain.len() == 1 {
+                break;
+            }
+            return Err(bad(format!(
+                "the EBR at sector {ebr_lba} holds no partition; its chain is not one this can rewrite"
+            )));
+        }
+        let start = u64::from(*ebr_lba) + u64::from(field(ebr, 0, 8));
+        logicals.push((
+            u64::from(*ebr_lba),
+            *ebr,
+            start,
+            u64::from(field(ebr, 0, 12)),
+        ));
+    }
+    for c in changes {
+        if !logicals.iter().any(|l| l.2 == c.old_start_lba) {
+            return Err(bad(format!(
+                "no logical partition starts at sector {}",
+                c.old_start_lba
+            )));
+        }
+    }
+    let placed: Vec<(u64, u64)> = logicals
+        .iter()
+        .map(|l| {
+            changes
+                .iter()
+                .find(|c| c.old_start_lba == l.2)
+                .map_or((l.2, l.3), |c| (c.new_start_lba, c.new_sectors))
+        })
+        .collect();
+    let old_last_end = logicals.last().map_or(ext_start, |l| l.2 + l.3);
+    let mut prev_end = ext_start;
+    let mut ebrs = Vec::new();
+    for (k, (l, &(start, sectors))) in logicals.iter().zip(&placed).enumerate() {
+        let number = 5 + k;
+        let gap = l.2 - l.0;
+        let ebr = start.saturating_sub(gap);
+        if k == 0 && ebr != ext_start {
+            return Err(bad(format!(
+                "partition {number} is the first logical: it stays at the start of its extended partition"
+            )));
+        }
+        if sectors == 0 || (k > 0 && ebr < prev_end) || ebr < ext_start {
+            return Err(bad(format!(
+                "partition {number} at sector {start} ({sectors} sectors) would overlap the one before it"
+            )));
+        }
+        if u32::try_from(sectors).is_err() || start + sectors > u64::from(u32::MAX) {
+            return Err(bad(format!(
+                "partition {number} would be past what an MBR entry holds (2 TiB)"
+            )));
+        }
+        if (start + sectors) * 512 > disk_size_bytes {
+            return Err(bad(format!(
+                "partition {number} would end at byte {}, past the {disk_size_bytes}-byte disk",
+                (start + sectors) * 512
+            )));
+        }
+        prev_end = start + sectors;
+        ebrs.push(ebr);
+    }
+    let new_last_end = prev_end.max(ext_start + 1);
+    let new_ext_end = match ext_end <= old_last_end {
+        true => new_last_end,
+        false => ext_end.max(new_last_end),
+    };
+    for i in (0..4).filter(|&i| i != ext_slot && !slot_empty(&mbr, i)) {
+        let s = u64::from(field(&mbr, i, 8));
+        let e = s + u64::from(field(&mbr, i, 12));
+        if s < new_ext_end && e > ext_start {
+            return Err(bad(format!(
+                "primary partition {} at sector {s} is in the extended partition's way",
+                i + 1
+            )));
+        }
+    }
+    let mut writes = Vec::new();
+    if new_ext_end != ext_end {
+        set_field(&mut mbr, ext_slot, 12, (new_ext_end - ext_start) as u32);
+        move_chs_end(&mut mbr, ext_slot, ext_start, ext_end - 1, new_ext_end - 1);
+        writes.push((0, mbr));
+    }
+    for (k, l) in logicals.iter().enumerate() {
+        let (start, sectors) = placed[k];
+        let mut ebr = l.1;
+        set_field(&mut ebr, 0, 12, sectors as u32);
+        move_chs(
+            &mut ebr,
+            0,
+            (l.2, l.2 + l.3 - 1),
+            (start, start + sectors - 1),
+        );
+        if let Some(next) = logicals.get(k + 1) {
+            let (ns, nsz) = placed[k + 1];
+            let old_link = (next.0, next.2 + next.3 - 1);
+            let new_link = (ebrs[k + 1], ns + nsz - 1);
+            set_field(&mut ebr, 1, 8, (new_link.0 - ext_start) as u32);
+            set_field(&mut ebr, 1, 12, (new_link.1 + 1 - new_link.0) as u32);
+            move_chs(&mut ebr, 1, old_link, new_link);
+        }
+        if ebr != l.1 || ebrs[k] != l.0 {
+            writes.push((ebrs[k] * 512, ebr));
+        }
+        let change = [DlatChange {
+            old_start: l.2,
+            new_start: start,
+            new_sectors: sectors,
+        }];
+        let disk = disk_size_bytes / 512;
+        if ebrs[k] != l.0 {
+            // A moved EBR takes the rest of its track along, OS/2's DLAT included.
+            for lba in l.0 + 1..l.2 {
+                let mut s = read_sector(reader, lba)?;
+                patch_dlat(&mut s, (l.0, ebrs[k]), &change, disk);
+                if s.iter().any(|&b| b != 0) {
+                    writes.push(((lba - l.0 + ebrs[k]) * 512, s));
+                }
+            }
+        } else if let Some((lba, s)) = plan_dlat(reader, l.0, l.2, &change, disk)? {
+            writes.push((lba * 512, s));
+        }
+    }
+    Ok(writes)
 }
 
 /// Resize the last logical partition, which starts at byte `partition_offset`, to
@@ -418,5 +593,120 @@ mod tests {
         let plan =
             resize_logical_partition(&mut c, 4126 * 512, 30_000 * 512, size, &mut |_| {}).unwrap();
         assert_eq!(plan.writes.len(), 1, "only the EBR changes");
+    }
+
+    fn relayout(d: &mut [u8], changes: &[LogicalChange]) -> Result<usize, PartitionError> {
+        let size = d.len() as u64;
+        let writes = plan_logical_relayout(&mut Cursor::new(&d[..]), changes, size)?;
+        for (at, sector) in &writes {
+            d[*at as usize..*at as usize + 512].copy_from_slice(sector);
+        }
+        Ok(writes.len())
+    }
+
+    #[test]
+    fn growing_the_first_logical_moves_the_second_and_its_ebr() {
+        let mut d = disk(&[(4126, 20000), (24189, 10000)], None);
+        relayout(
+            &mut d,
+            &[
+                LogicalChange {
+                    old_start_lba: 4126,
+                    new_start_lba: 4126,
+                    new_sectors: 30000,
+                },
+                LogicalChange {
+                    old_start_lba: 24189,
+                    new_start_lba: 34189,
+                    new_sectors: 10000,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(logicals(&d), vec![(4126, 30000), (34189, 10000)]);
+        let mbr = Mbr::parse(d[..512].try_into().unwrap()).unwrap();
+        assert_eq!(
+            mbr.entries[1].start_lba + mbr.entries[1].total_sectors,
+            44_189
+        );
+        let moved: [u8; 512] = d[34126 * 512..34127 * 512].try_into().unwrap();
+        assert_eq!(
+            field(&moved, 0, 8),
+            63,
+            "the EBR keeps its distance before its partition"
+        );
+    }
+
+    #[test]
+    fn a_relayout_with_nothing_changed_writes_nothing() {
+        let mut d = disk(&[(4126, 20000), (24189, 10000)], None);
+        assert_eq!(relayout(&mut d, &[]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_relayout_refuses_overlap_a_moved_first_logical_and_a_primary_in_the_way() {
+        let mut d = disk(&[(4126, 20000), (24189, 10000)], Some((40_000, 1000)));
+        let before = d.clone();
+        let grow = LogicalChange {
+            old_start_lba: 4126,
+            new_start_lba: 4126,
+            new_sectors: 25000,
+        };
+        let e = relayout(&mut d, &[grow]).unwrap_err();
+        assert!(e.to_string().contains("overlap"), "{e}");
+        let first = LogicalChange {
+            old_start_lba: 4126,
+            new_start_lba: 5000,
+            new_sectors: 20000,
+        };
+        let e = relayout(&mut d, &[first]).unwrap_err();
+        assert!(e.to_string().contains("first logical"), "{e}");
+        let push = LogicalChange {
+            old_start_lba: 24189,
+            new_start_lba: 34189,
+            new_sectors: 10000,
+        };
+        let e = relayout(&mut d, &[push]).unwrap_err();
+        assert!(e.to_string().contains("primary partition 3"), "{e}");
+        assert!(d == before);
+    }
+
+    #[test]
+    fn a_moved_ebr_carries_its_os2_drive_letter_table() {
+        use crate::os2_lvm::{dlat_crc, is_dlat, DLAT_SIG1, DLAT_SIG2};
+        let mut d = disk(&[(4126, 20000), (24189, 10000)], None);
+        let mut t = [0u8; 512];
+        t[0..4].copy_from_slice(&DLAT_SIG1.to_le_bytes());
+        t[4..8].copy_from_slice(&DLAT_SIG2.to_le_bytes());
+        t[0x1C] = 255;
+        t[0x20] = 63;
+        t[0x3C + 8..0x3C + 12].copy_from_slice(&10000u32.to_le_bytes());
+        t[0x3C + 12..0x3C + 16].copy_from_slice(&24189u32.to_le_bytes());
+        let crc = dlat_crc(&t);
+        t[8..12].copy_from_slice(&crc.to_le_bytes());
+        let at = (24126 + 62) * 512;
+        d[at..at + 512].copy_from_slice(&t);
+        relayout(
+            &mut d,
+            &[
+                LogicalChange {
+                    old_start_lba: 4126,
+                    new_start_lba: 4126,
+                    new_sectors: 30000,
+                },
+                LogicalChange {
+                    old_start_lba: 24189,
+                    new_start_lba: 34189,
+                    new_sectors: 12000,
+                },
+            ],
+        )
+        .unwrap();
+        let at = (34126 + 62) * 512;
+        let moved: [u8; 512] = d[at..at + 512].try_into().unwrap();
+        assert!(is_dlat(&moved));
+        let get = |o: usize| u32::from_le_bytes(moved[o..o + 4].try_into().unwrap());
+        assert_eq!((get(0x3C + 8), get(0x3C + 12)), (12000, 34189));
+        assert_eq!(get(8), dlat_crc(&moved));
     }
 }

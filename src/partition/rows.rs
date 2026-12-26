@@ -208,6 +208,28 @@ pub(super) fn pc98_partitions(table: &part_tables::pc98::Pc98Table) -> Vec<Parti
         .collect()
 }
 
+/// One row per IDEDOS partition; a +3DOS one opens as CP/M with its own XDPB.
+pub(super) fn idedos_partitions(table: &part_tables::idedos::IdedosTable) -> Vec<PartitionInfo> {
+    table
+        .partitions()
+        .map(|p| PartitionInfo {
+            index: p.slot,
+            type_name: format!("{} ({})", p.type_name(), p.name),
+            partition_type_byte: p.kind,
+            start_lba: table.start_lba(p),
+            start_byte: None,
+            size_bytes: p.sectors() * 512,
+            bootable: false,
+            is_logical: false,
+            is_extended_container: false,
+            partition_type_string: Some(format!("IDEDOS:{:02X}", p.kind)),
+            hfs_block_size: None,
+            rdb_part_block: None,
+            drv_name: None,
+        })
+        .collect()
+}
+
 /// One row per fixed Xbox partition; each opens by FATX auto-detection at its start.
 pub(super) fn xbox_partitions(layout: &XboxDiskLayout) -> Vec<PartitionInfo> {
     layout
@@ -404,7 +426,7 @@ pub(super) fn mbr_partitions(mbr: &Mbr) -> Vec<PartitionInfo> {
 }
 
 /// Where the non-Solaris MBR entries index on a Solaris x86 disk (slices own 0-15).
-pub const SOLARIS_MBR_INDEX_BASE: usize = 16;
+pub const SOLARIS_MBR_INDEX_BASE: usize = part_tables::solaris_x86::MBR_INDEX_BASE;
 
 /// The VTOC slices as partitions; `index` is the slice number.
 pub(super) fn solaris_slice_partitions(label: &SolarisX86Label) -> Vec<PartitionInfo> {

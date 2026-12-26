@@ -37,6 +37,8 @@ pub const MBR_TYPE_SUNIXOS2: u8 = 0xBF;
 
 /// `V_NUMPAR` — slots in the VTOC.
 pub const N_SLICES: usize = 16;
+/// Where the non-Solaris MBR entries index on a Solaris x86 disk (slices own 0-15).
+pub const MBR_INDEX_BASE: usize = 16;
 
 const VTOC_OFF_SANITY: usize = 12;
 const VTOC_OFF_VERSION: usize = 16;

@@ -126,7 +126,7 @@ MiSTer boot test answers both; run `ANALYZE/DISK_STRUCTURE DKA0:` after the firs
 
 | Table | Grow a partition | Notes |
 |---|---|---|
-| MBR | Yes | Primaries move and resize; the last logical resizes (new) |
+| MBR | Yes | Primaries move and resize; logicals resize, and the ones after a resized logical move with their EBRs (new). OS/2 LVM's DLAT follows every change (`part_tables::os2_lvm`) |
 | GPT | Yes | |
 | APM | Yes | |
 | Sun | Yes (new) | Moves and resizes; `ncyl` / `pcyl` follow the disk |
@@ -134,13 +134,14 @@ MiSTer boot test answers both; run `ANALYZE/DISK_STRUCTURE DKA0:` after the firs
 | NeXT | Yes | |
 | Solaris x86 | Yes | The hosting MBR entry and the label's geometry now follow the disk (new) |
 | SGI volume header, SGI DkLabel | Yes | |
-| Amiga RDB | Yes (new, app) | Moves and resizes go through the restore-time patcher, on the PART blocks' cylinders; the RDSK's counts follow the disk. The byte work is the crate's `rdb::Rdb::patch_for_restore`, so DiskDB can call it. Checked: a Workbench 1.3 hard file grown from 3 MB to 64 MB, AFFS clean after. PFS3 still refuses to grow past what its existing bitmap blocks cover (the cd32saves fixture by more than about 2 MB). |
-| Atari AHDI, X68000 | Yes (new, app) | The same, through `restore_patch.rs`'s `patch_ahdi` / `patch_x68k`, which are app-side; moving them into `part-tables` (section 6) is what DiskDB would need. Checked: an AHDI disk's BGM partition grown from 16 to 56 MiB, FAT clean after. |
+| Amiga RDB | Yes (new) | Moves and resizes go through the restore-time patcher, on the PART blocks' cylinders; the RDSK's counts follow the disk. The byte work is the crate's `rdb::Rdb::patch_for_restore`, so DiskDB can call it. Checked: a Workbench 1.3 hard file grown from 3 MB to 64 MB, AFFS clean after. PFS3 still refuses to grow past what its existing bitmap blocks cover (the cd32saves fixture by more than about 2 MB). |
+| Atari AHDI, X68000 | Yes (new) | The same, through `part_tables::relabel`'s `patch_ahdi` / `patch_x68k`. Checked: an AHDI disk's BGM partition grown from 16 to 56 MiB, FAT clean after. |
+| IDEDOS | Yes (new) | `part_tables::idedos::plan_resize`: +3DOS partitions grow and shrink in whole tracks, the XDPB's DSM following (capped where the directory's pointers change width), a free-space entry giving way |
 | Old Apple TS map, Apollo, PC-98, overlays (OnTrack, EZ-Drive), Xbox, HP-UX LVM, AIX LVM, MD | No | Xbox partitions are fixed by the console. The two LVMs would need their volume-group tables grown too, which is why the AIX and HP-UX disks are out. |
 
 ### File systems
 
-Grow in place today: FAT12/16/32, NTFS, exFAT, HFS (up to its block size's limit; rebuilt past
+Grow in place today: **HPFS (new)**, **OS-9 RBF (new)**, +3DOS on IDEDOS (new), FAT12/16/32, NTFS, exFAT, HFS (up to its block size's limit; rebuilt past
 it), HFS+, ext2/3/4, btrfs, SGI EFS and EFS v1, AFFS, PFS3, SFS, ProDOS, Human68k, QDOS (QXL.WIN),
 **UFS1 and UFS2 (new)**, **ODS-2 (new)**. FreeBSD 15.1's `fsck_ffs` passed a FreeBSD UFS1 volume grown from 4 to 32 groups and a check-hashed UFS2 one from 4 to 16.
 
@@ -160,10 +161,8 @@ Could grow, roughly in order of value for effort:
 | File system | What a grow needs | Effort |
 |---|---|---|
 | QNX 4 | Extend `/.bitmap` and the root's size fields | small |
-| OS-9 RBF | Grow `DD.TOT` and the allocation map if its sectors have room | small |
 | RT-11 | Grow the volume size; directory segments are fixed, so only up to its 65,535-block limit | small |
 | Minix | Free up to what its existing zone-bitmap blocks cover; past that the inode table would have to move | small / hard |
-| HPFS | New 16 MB bands with their bitmaps, the bitmap index list and the spare block | medium |
 | BeOS BFS | Its block bitmap follows the superblock, so it can only grow into room the bitmap already has | medium |
 | HP-UX HFS | The 4.3BSD static-group grower with HP's superblock; only useful outside LVM | medium |
 | XFS | `growfs`: new allocation groups with their headers and B+trees, v4 and v5 (CRCs) | hard |
@@ -198,3 +197,23 @@ What has to change first is their dependencies, not their licence:
   move the same way; they are also what the RDB, AHDI and X68k editors above need.
 
 DiskDB's own small Apple-map resizer could then be replaced by `apply_apm_edits`.
+
+## 7. What moved into crates, and the second round of growers (2026-12-26)
+
+- `part_tables::edit` is the table editor (`apply_edits` over an `EditTarget` the caller maps its
+  parsed table to); `part_tables::relabel` is the label patcher set (Sun, NeXT, SGI, RDB, AHDI, X68k,
+  APM-TS). `src/partition/editor.rs` keeps only the validation and the mapping.
+- `part_tables::mbr_logical::plan_logical_relayout` rebuilds the EBR chain from a layout, read
+  before any data moves; a moved EBR carries the rest of its track (OS/2's DLAT) along.
+- `part_tables::os2_lvm`: OS/2 LVM keeps each partition's start and size, and the disk's cylinders,
+  in a CRC'd DLAT sector at the end of each table track. A Warp 4.5 disk whose MBR changed and DLAT
+  did not stops at boot with "OS/2 is unable to operate your hard disk".
+- `fs_hpfs::resize::resize_hpfs_in_place`, `fs_8bit::os9::resize_os9_in_place`, and PFS3's bitmap
+  extension (`pfs3_extend_bitmap`, new BM / MI blocks from free reserved blocks). PFS3's
+  `rblkcluster` counts 512-byte sectors, not reserved blocks (the cd32saves volume shows it); the
+  formatter wrote 1 and now writes `resblksize / 512`.
+- `fs_pc::fat::patch_bpb_hidden_sectors` no longer touches NTFS: it rewrote the boot sector first, so
+  the NTFS patcher skipped the backup copy, and a moved and resized NTFS partition failed its check.
+- Not grown, and why: ADFS hard discs (adding zones moves the map to the new middle zone, which
+  holds data, and RISC OS 3.10 on the Archie core reads at most 512 MB), Atari 8-bit hard disks
+  (no APT table reader, and SpartaDOS / MyDOS are read-only here), ANDOS (detected only).

@@ -2287,11 +2287,11 @@ pub fn detect_raw_label(reader: &mut (impl Read + Seek)) -> Option<&'static str>
     let table = crate::partition::PartitionTable::detect(reader).ok()?;
     let _ = reader.seek(SeekFrom::Start(0));
     let name = table.type_name();
-    (crate::partition::restore_patch::can_patch(name) && name != "RDB").then_some(name)
+    (part_tables::relabel::can_patch(name) && name != "RDB").then_some(name)
 }
 
 /// Export a disk-label image with size overrides: the head region is rewritten
-/// by `partition::restore_patch` and the bodies land where the label now says.
+/// by `part_tables::relabel` and the bodies land where the label now says.
 /// The image keeps the source's size. Returns the bytes written.
 pub fn reconstruct_raw_label_disk(
     reader: &mut (impl Read + Seek),
@@ -2303,12 +2303,12 @@ pub fn reconstruct_raw_label_disk(
     log_cb: &mut impl FnMut(&str),
 ) -> Result<u64> {
     use crate::fs::{in_place_resize_support, resize_filesystem_from, InPlaceResize};
-    use crate::partition::{restore_patch, PartitionTable};
+    use crate::partition::PartitionTable;
 
     reader.seek(SeekFrom::Start(0))?;
     let table = PartitionTable::detect(reader).context("parse the partition table")?;
     let name = table.type_name();
-    if !restore_patch::can_patch(name) || name == "RDB" {
+    if !part_tables::relabel::can_patch(name) || name == "RDB" {
         bail!("{name} disks have no raw-export reconstruction");
     }
     let parts = table.partitions();
@@ -2353,8 +2353,13 @@ pub fn reconstruct_raw_label_disk(
     reader
         .read_exact(&mut head)
         .context("read the head region")?;
-    let patched =
-        restore_patch::patch_head_for_restore(name, &head, &overrides, source_data_size, log_cb)?;
+    let patched = part_tables::relabel::patch_head_for_restore(
+        name,
+        &head,
+        &overrides,
+        source_data_size,
+        log_cb,
+    )?;
 
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut written: u64 = 0;

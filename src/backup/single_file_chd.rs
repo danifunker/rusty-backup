@@ -219,6 +219,7 @@ pub fn is_supported(inputs_table: &PartitionTable) -> bool {
             | PartitionTable::Xbox(_)
             | PartitionTable::Overlay(_)
             | PartitionTable::Pc98(_)
+            | PartitionTable::Idedos(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::Sgi(_)
@@ -232,7 +233,7 @@ pub fn is_supported(inputs_table: &PartitionTable) -> bool {
 
 /// Schemes whose whole head region (label, boot blocks, front porch, SGI
 /// volume header, Amiga RDSK/PART/FSHD chain, X68k IPL) is copied through
-/// verbatim; a resize is applied on restore by `partition::restore_patch`.
+/// verbatim; a resize is applied on restore by `part_tables::relabel`.
 fn is_verbatim_head_scheme(table: &PartitionTable) -> bool {
     matches!(
         table,
@@ -244,6 +245,7 @@ fn is_verbatim_head_scheme(table: &PartitionTable) -> bool {
             | PartitionTable::Xbox(_)
             | PartitionTable::Overlay(_)
             | PartitionTable::Pc98(_)
+            | PartitionTable::Idedos(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::Sgi(_)
@@ -1593,7 +1595,7 @@ pub fn run_via_staging(
         }
         let head = source_head_region.clone().unwrap_or_default();
         let overrides = plans_to_overrides(&plans);
-        let patched = crate::partition::restore_patch::patch_head_for_restore(
+        let patched = part_tables::relabel::patch_head_for_restore(
             inputs.partition_table.type_name(),
             &head,
             &overrides,
@@ -2146,6 +2148,7 @@ fn build_patched_head_segments(
         | PartitionTable::Xbox(_)
         | PartitionTable::Overlay(_)
         | PartitionTable::Pc98(_)
+        | PartitionTable::Idedos(_)
         | PartitionTable::HpuxLvm(_)
         | PartitionTable::AixLvm(_)
         | PartitionTable::Sgi(_)

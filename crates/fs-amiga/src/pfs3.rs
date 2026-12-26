@@ -3551,7 +3551,7 @@ pub fn write_blank_pfs3_into<W: Write + Seek>(
     let reserved_free = numreserved - used_rb;
     write_u32(&mut img, rb + 60, reserved_free);
     write_u16(&mut img, rb + 64, resblksize as u16);
-    write_u16(&mut img, rb + 66, 1); // rblkcluster: 1 reserved block
+    write_u16(&mut img, rb + 66, (resblksize / 512) as u16); // rblkcluster counts 512-byte sectors
     write_u32(&mut img, rb + 68, data_sectors); // blocks_free
                                                 // alwaysfree at 72: 0
                                                 // roving_ptr at 76: 0
@@ -3900,25 +3900,24 @@ fn resize_pfs3_grow(
     // Capacity check: count how many BM blocks the existing
     // bitmapindex chain references. Each BM covers `sectors_per_bmb`
     // sectors of the data area.
-    let existing_bms = pfs3_count_bm_blocks(device, partition_offset, root)?;
-    let bitmap_capacity_sectors = existing_bms.saturating_mul(sectors_per_bmb) as u64;
+    let mut existing_bms = pfs3_count_bm_blocks(device, partition_offset, root)?;
     let new_data_sectors = (new_total - bitmap_start) as u64;
+    let needed = new_data_sectors.div_ceil(sectors_per_bmb as u64) as u32;
+    let mut root = root.clone();
+    if needed > existing_bms {
+        root = pfs3_extend_bitmap(device, partition_offset, &root, existing_bms, needed, log)?;
+        existing_bms = needed;
+    }
+    let bitmap_capacity_sectors = existing_bms.saturating_mul(sectors_per_bmb) as u64;
     if new_data_sectors > bitmap_capacity_sectors {
         anyhow::bail!(
-            "PFS3 resize: growing from {} to {} sectors needs {} data sectors \
-             but the existing {} BM block(s) cover only {} sectors. Allocating \
-             more BM blocks requires reserved-block headroom and is not \
-             implemented. Maximum grow without extending the bitmap chain: \
-             {} sectors (~{} bytes).",
-            old_total,
-            new_total,
-            new_data_sectors,
+            "PFS3 resize: {} BM block(s) cover {} sectors, short of {}",
             existing_bms,
             bitmap_capacity_sectors,
-            bitmap_start as u64 + bitmap_capacity_sectors,
-            (bitmap_start as u64 + bitmap_capacity_sectors) * HW_SECTOR,
+            new_data_sectors
         );
     }
+    let root = &root;
 
     // Mark [old_total, new_total) free in the bitmap. Old volumes with
     // disksize==0 have already had the bitmap fully populated by the
@@ -4088,6 +4087,114 @@ fn pfs3_count_bm_blocks(
         }
     }
     Ok(total)
+}
+
+/// Give the data bitmap BM blocks `have..want` (and the MI blocks to index them) out of free
+/// reserved blocks, every bit used; the caller frees the new range. Returns the new rootblock.
+fn pfs3_extend_bitmap(
+    device: &mut (impl Read + Write + Seek),
+    partition_offset: u64,
+    root: &Pfs3RootBlock,
+    have: u32,
+    want: u32,
+    log: &mut impl FnMut(&str),
+) -> anyhow::Result<Pfs3RootBlock> {
+    let blksize = root.reserved_blksize as usize;
+    let rscluster = blksize as u32 / 512;
+    let indexperblock = ((blksize - 12) / 4) as u32;
+    let at = |sec: u32| partition_offset + u64::from(sec) * HW_SECTOR;
+    let mut head = [0u8; 2];
+    device.seek(SeekFrom::Start(at(ROOTBLOCK_SECTOR) + 66))?;
+    device.read_exact(&mut head)?;
+    // rblkcluster counts 512-byte sectors; the reserved bitmap is in the first reserved block.
+    let rblkcluster = u16::from_be_bytes(head) as usize;
+    let mut cluster = vec![0u8; (rblkcluster * 512).max(blksize)];
+    device.seek(SeekFrom::Start(at(ROOTBLOCK_SECTOR)))?;
+    device.read_exact(&mut cluster)?;
+    let numreserved = (root.last_reserved - root.first_reserved + 1) / rscluster;
+    // The reserved bitmap follows the rootblock: set bit = free, words from +512+12.
+    let alloc = |cluster: &mut [u8]| -> anyhow::Result<u32> {
+        for idx in 0..numreserved {
+            let o = 512 + 12 + (idx / 32) as usize * 4;
+            if o + 4 > cluster.len() {
+                break;
+            }
+            let mut w = rd_u32(cluster, o);
+            let bit = 1u32 << (31 - idx % 32);
+            if w & bit != 0 {
+                w &= !bit;
+                write_u32(cluster, o, w);
+                let free = rd_u32(cluster, 60).saturating_sub(1);
+                write_u32(cluster, 60, free);
+                return Ok(root.first_reserved + idx * rscluster);
+            }
+        }
+        anyhow::bail!(
+            "PFS3 resize: the reserved area has no free block for another bitmap block; \
+             the volume grows to what its {} bitmap block(s) cover",
+            have
+        )
+    };
+    let mut buf = vec![0u8; blksize];
+    let datestamp = match root.bitmapindex.first() {
+        Some(&mi) if mi != 0 => {
+            device.seek(SeekFrom::Start(at(mi)))?;
+            device.read_exact(&mut buf)?;
+            rd_u32(&buf, 4)
+        }
+        _ => 1,
+    };
+    let mut new_root = root.clone();
+    let mut mi_blocks: Vec<(u32, Vec<u8>)> = Vec::new();
+    for seq in have..want {
+        let mi_seq = (seq / indexperblock) as usize;
+        if mi_seq >= new_root.bitmapindex.len() {
+            anyhow::bail!(
+                "PFS3 resize: the rootblock indexes {} bitmap block(s) at most",
+                new_root.bitmapindex.len() as u32 * indexperblock
+            );
+        }
+        if new_root.bitmapindex[mi_seq] == 0 {
+            let mi = alloc(&mut cluster)?;
+            let mut b = vec![0u8; blksize];
+            write_u16(&mut b, 0, ID_BITMAPINDEXBLOCK);
+            write_u32(&mut b, 4, datestamp);
+            write_u32(&mut b, 8, mi_seq as u32);
+            new_root.bitmapindex[mi_seq] = mi;
+            write_u32(&mut cluster, 96 + mi_seq * 4, mi);
+            mi_blocks.push((mi, b));
+        }
+        let mi = new_root.bitmapindex[mi_seq];
+        if !mi_blocks.iter().any(|(s, _)| *s == mi) {
+            let mut b = vec![0u8; blksize];
+            device.seek(SeekFrom::Start(at(mi)))?;
+            device.read_exact(&mut b)?;
+            mi_blocks.push((mi, b));
+        }
+        let bm = alloc(&mut cluster)?;
+        let mut b = vec![0u8; blksize];
+        write_u16(&mut b, 0, ID_BITMAPBLOCK);
+        write_u32(&mut b, 4, datestamp);
+        write_u32(&mut b, 8, seq);
+        device.seek(SeekFrom::Start(at(bm)))?;
+        device.write_all(&b)?;
+        let (_, mib) = mi_blocks.iter_mut().find(|(s, _)| *s == mi).unwrap();
+        write_u32(mib, 12 + (seq % indexperblock) as usize * 4, bm);
+    }
+    // Index blocks, then the rootblock cluster that names them and accounts for them.
+    for (sec, b) in &mi_blocks {
+        device.seek(SeekFrom::Start(at(*sec)))?;
+        device.write_all(b)?;
+    }
+    device.seek(SeekFrom::Start(at(ROOTBLOCK_SECTOR)))?;
+    device.write_all(&cluster)?;
+    new_root.reserved_free = rd_u32(&cluster, 60);
+    log(&format!(
+        "PFS3 resize: {} new bitmap block(s) from the reserved area ({} reserved block(s) left)",
+        want - have,
+        new_root.reserved_free
+    ));
+    Ok(new_root)
 }
 
 /// Toggle a contiguous range of bits in the data bitmap. The
@@ -4337,7 +4444,7 @@ mod tests {
         let reserved_free = numreserved - used_rb;
         write_u32(&mut img, rb + 60, reserved_free);
         write_u16(&mut img, rb + 64, resblksize as u16);
-        write_u16(&mut img, rb + 66, 1); // rblkcluster: 1 reserved block
+        write_u16(&mut img, rb + 66, (resblksize / 512) as u16);
         write_u32(&mut img, rb + 68, data_sectors); // blocks_free
                                                     // alwaysfree at 72: 0
                                                     // roving_ptr at 76: 0
@@ -4950,6 +5057,60 @@ mod tests {
             err_msg.contains("highest allocated"),
             "unexpected error: {err_msg}"
         );
+    }
+
+    /// A grow past what the BM blocks cover takes new ones from the reserved area.
+    #[test]
+    fn resize_grow_past_the_bitmap_adds_bm_blocks() {
+        use disk_core::filesystem::{CreateFileOptions, EditableFilesystem};
+        let img = create_blank_pfs3(8192, "Grow").expect("format");
+        let mut fs = Pfs3Filesystem::open(std::io::Cursor::new(img), 0).expect("open");
+        let root = fs.root().unwrap();
+        let small: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
+        fs.create_file(
+            &root,
+            "small.bin",
+            &mut std::io::Cursor::new(&small),
+            small.len() as u64,
+            &CreateFileOptions::default(),
+        )
+        .unwrap();
+        EditableFilesystem::sync_metadata(&mut fs).unwrap();
+        let mut img = fs.reader.into_inner();
+        let new_total = 60_000u32;
+        img.resize(new_total as usize * 512, 0);
+        let mut cur = std::io::Cursor::new(img);
+        let mut log = Vec::new();
+        resize_pfs3_in_place(&mut cur, 0, new_total as u64 * HW_SECTOR, &mut |m| {
+            log.push(m.to_string())
+        })
+        .expect("grow");
+        assert!(
+            log.iter().any(|l| l.contains("new bitmap block")),
+            "{log:?}"
+        );
+        let mut fs = Pfs3Filesystem::open(cur, 0).expect("reopen");
+        assert_eq!(fs.total_size(), new_total as u64 * HW_SECTOR);
+        let r = fs.fsck().unwrap().unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let root = fs.root().unwrap();
+        let big = vec![0xA5u8; 20 << 20];
+        fs.create_file(
+            &root,
+            "big.bin",
+            &mut std::io::Cursor::new(&big),
+            big.len() as u64,
+            &CreateFileOptions::default(),
+        )
+        .expect("the new space takes a 20 MiB file");
+        EditableFilesystem::sync_metadata(&mut fs).unwrap();
+        let r = fs.fsck().unwrap().unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let list = fs.list_directory(&root).unwrap();
+        for (name, data) in [("small.bin", &small), ("big.bin", &big)] {
+            let e = list.iter().find(|e| e.name == name).unwrap();
+            assert_eq!(&fs.read_file(e, usize::MAX).unwrap(), data, "{name}");
+        }
     }
 
     /// Grow within the existing BM-block capacity should succeed.
