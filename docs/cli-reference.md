@@ -2150,7 +2150,7 @@ Usage: resize-image [OPTIONS] --size <SIZE> <IMAGE>
 **Options**
 
 - `--size` — The disk's new size (e.g. `512M`, `2G`)
-- `--part` — A partition's new size, by its `idx` from `rb-cli inspect`: `2=300M`, `2=fill` (the space the others leave), `2=min` (its smallest) or `2=keep`. Repeat per partition
+- `--part` — A partition's new size by its `inspect` idx: `2=300M`, `2=fill`, `2=min` or `2=keep`, per partition. A bare volume, or an AIX / HP-UX volume group, is the one row `1=fill`
 - `--out` — Write the resized image here (default: `NAME-resized.EXT` beside the image)
 - `--in-place` — Change the image itself instead of writing a copy
 - `--no-check` — Skip the volume checks before and after

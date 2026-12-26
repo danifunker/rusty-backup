@@ -157,3 +157,73 @@ pub fn fat_disk(
     }
     path
 }
+
+/// A data disk holding one HP-UX volume group, laid out as HP-UX 11.11's pvcreate and
+/// `vgcreate -e 400` leave it but with 64 KiB extents; `map[pe] = (lv, le)`, `lv` 0 for free.
+pub fn hpux_volume_group(dir: &std::path::Path, map: &[(u16, u16)]) -> std::path::PathBuf {
+    let (data, pe, pes) = (1024usize, 64usize, map.len());
+    let kib = data + pes * pe + 40;
+    let mut d = vec![0u8; kib * 1024];
+    let put = |d: &mut [u8], o: usize, v: u32| d[o..o + 4].copy_from_slice(&v.to_be_bytes());
+    let r = 8192;
+    d[r..r + 8].copy_from_slice(b"LVMREC01");
+    for (o, v) in [
+        (8, 0x7772_9da0u32),
+        (12, 0x6b30_12cc),
+        (16, 0x7772_9da0),
+        (20, 0x6b30_12cd),
+        (24, kib as u32 - 1),
+        (32, 96),
+        (36, 128),
+        (40, 38),
+        (44, 2),
+        (48, 128),
+        (52, 176),
+        (56, 8),
+        (60, 168),
+        (64, 216),
+        (68, (pes * pe) as u32),
+        (72, data as u32),
+        (76, 16),
+        (80, pe as u32),
+        (84, 39),
+        (88, (data + pes * pe) as u32),
+    ] {
+        put(&mut d, r + o, v);
+    }
+    d[9 * 1024..9 * 1024 + 8].copy_from_slice(b"DEFECT01");
+    let rec = d[r..r + 1024].to_vec();
+    d[72 * 1024..73 * 1024].copy_from_slice(&rec);
+    let mut v = vec![0u8; 38 * 1024];
+    put(&mut v, 0, 0x6b30_12ce);
+    put(&mut v, 8, 0x7772_9da0);
+    put(&mut v, 12, 0x6b30_12cd);
+    v[16..18].copy_from_slice(&255u16.to_be_bytes());
+    v[20..22].copy_from_slice(&400u16.to_be_bytes());
+    for lv in 1..=3u16 {
+        let n = map.iter().filter(|m| m.0 == lv).count() as u16;
+        let e = 1024 + (lv as usize - 1) * 16;
+        v[e..e + 4].copy_from_slice(&[(n >> 8) as u8, n as u8, 3, 0x21]);
+    }
+    let pv = 5 * 1024;
+    put(&mut v, pv, 0x7772_9da0);
+    put(&mut v, pv + 4, 0x6b30_12cc);
+    v[pv + 8..pv + 10].copy_from_slice(&(pes as u16).to_be_bytes());
+    v[pv + 12..pv + 16].copy_from_slice(&[0x01, 0x90, 0, 39]);
+    for (i, &(lv, le)) in map.iter().enumerate() {
+        v[pv + 16 + i * 4..pv + 18 + i * 4].copy_from_slice(&lv.to_be_bytes());
+        v[pv + 18 + i * 4..pv + 20 + i * 4].copy_from_slice(&le.to_be_bytes());
+    }
+    let t = v.len() - 1024;
+    let stamp = v[0..8].to_vec();
+    v[t..t + 8].copy_from_slice(&stamp);
+    for at in [128usize, 176] {
+        d[at * 1024..at * 1024 + v.len()].copy_from_slice(&v);
+    }
+    for i in 0..pes {
+        put(&mut d, (data + i * pe) * 1024, 0xB000 + i as u32);
+    }
+    let path = dir.join("hpux-vg.img");
+    std::fs::write(&path, d).unwrap();
+    path
+}

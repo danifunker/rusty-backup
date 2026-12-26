@@ -1,4 +1,4 @@
-//! AIX LVM (AIX 3.x-7.x volume groups), read-only, single physical volume.
+//! AIX LVM (AIX 3.x-7.x volume groups), single physical volume: read, and resize the PV.
 //!
 //! Every AIX disk is an LVM physical volume. Sector 0 holds the IBM IPL record
 //! (EBCDIC `IBMA`, `0xC9C2D4C1`); PowerPC machines also put a PReP-style MBR there.
@@ -7,8 +7,8 @@
 //! documentation only) and were checked against an AIX 4.3.3 rootvg.
 //!
 //! LVM record (sector 7, magic `_LVM`): VGDA length at 24, the two VGDA copies'
-//! sectors at 28 and 32, `log2` of the physical-partition size at 46, version (1)
-//! at 60.
+//! sectors at 28 and 32, `log2` of the physical-partition size at 46, version at 60
+//! (1 from AIX 4.x, 8 from AIX 5.1, same layout).
 //!
 //! VGDA (at its first sector): timestamp (`u32` seconds, `u32` microseconds) at 0,
 //! `u16` LV count at 24, `u16` maximum LVs at 26, `u16` PV count at 30. The LV
@@ -19,11 +19,19 @@
 //! physical partition from 32: `u16` LV index (1-based) at 0, `u16` logical
 //! partition (1-based, `0` = free) at 6. A mirrored LP shows up more than once;
 //! the first copy is used.
+//!
+//! Resizing ([`resize_pv`]) also reads the VGSA (stale-partition bits from 12, 127
+//! bytes per PV slot; the `chvg -t` factor at 4076), the bad-block pool AIX keeps
+//! at the end of the disk (`reloc_psn` at 36, length at 40) and the defect
+//! directory at sector 8. See `docs/grow_survey.md` section 9.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use serde::{Deserialize, Serialize};
 
+use super::pv_resize::{
+    copy_bytes, floor_extents, invalid, plan_moves, read_at, write_at, ExtentMap, PvBounds,
+};
 use super::LogicalVolume;
 
 /// IBM IPL record magic at sector 0: `IBMA` in EBCDIC.
@@ -63,7 +71,7 @@ impl AixLvm {
             .seek(SeekFrom::Start(LVM_RECORD_SECTOR * SECTOR))
             .ok()?;
         reader.read_exact(&mut rec).ok()?;
-        if &rec[0..4] != b"_LVM" || be16(&rec, 60) != 1 {
+        if &rec[0..4] != b"_LVM" || !known_version(&rec) {
             return None;
         }
         let vgda_len = be32(&rec, 24) as u64;
@@ -146,6 +154,264 @@ impl AixLvm {
     }
 }
 
+/// IPL record words holding the boot and service images' first sector.
+const IPL_BOOT_LV_START: usize = 44;
+const IPL_SER_LV_START: usize = 108;
+/// Byte offset in a VGSA of the factor `chvg -t` sets (one PV slot holds 1016 x factor PPs).
+const VGSA_FACTOR: usize = 4076;
+/// Where a VGSA's stale-partition bitmaps start, 127 bytes per PV slot.
+const VGSA_STALE: usize = 12;
+
+/// Everything a PV resize reads, and what it rewrites.
+struct PvLayout {
+    rec: Vec<u8>,
+    vgda: Vec<u8>,
+    vgda_psn: [u64; 2],
+    pp_count: usize,
+    psn1: u64,
+    pp_sectors: u64,
+    max_pps: usize,
+    /// The bad-block relocation pool: `(sector, length)`, and the sectors after it to the disk end.
+    reloc: (u64, u64),
+    tail: u64,
+    map: ExtentMap,
+    pinned: Vec<u16>,
+    names: Vec<String>,
+}
+
+impl PvLayout {
+    fn read<F: Read + Seek>(f: &mut F, disk_bytes: u64) -> io::Result<Self> {
+        let disk = disk_bytes / SECTOR;
+        let ipl = read_at(f, 0, 512)?;
+        let rec = read_at(f, LVM_RECORD_SECTOR * SECTOR, 512)?;
+        if &rec[0..4] != b"_LVM" || !known_version(&rec) {
+            return Err(invalid("no AIX LVM record at sector 7".into()));
+        }
+        let vgda_len = be32(&rec, 24) as u64;
+        let shift = be16(&rec, 46) as u32;
+        if !(20..=30).contains(&shift) || !(64..=MAX_VGDA_SECTORS).contains(&vgda_len) {
+            return Err(invalid("the AIX LVM record is damaged".into()));
+        }
+        let vgda_psn = [be32(&rec, 28) as u64, be32(&rec, 32) as u64];
+        let mut copies = Vec::new();
+        for &psn in vgda_psn.iter().filter(|&&p| p != 0) {
+            let v = read_at(f, psn * SECTOR, (vgda_len * SECTOR) as usize)?;
+            // A copy whose trailer stamp differs from its header was cut off mid-write.
+            if v[0..8] == v[v.len() - 512..v.len() - 504] {
+                copies.push(((be32(&v, 0), be32(&v, 4)), v));
+            }
+        }
+        let vgda = copies
+            .into_iter()
+            .max_by_key(|c| c.0)
+            .ok_or_else(|| invalid("neither VGDA copy is whole".into()))?
+            .1;
+        if vgda_psn.contains(&0) {
+            return Err(invalid(
+                "this disk holds one VGDA copy; AIX writes two on a single-disk group".into(),
+            ));
+        }
+        let numpvs = be16(&vgda, 30);
+        if numpvs != 1 {
+            return Err(invalid(format!("the volume group spans {numpvs} disks")));
+        }
+        if be16(&vgda, 36) != 0 {
+            return Err(invalid(
+                "a big volume group (mkvg -B) is not resized here".into(),
+            ));
+        }
+        let vgsa_len = be32(&rec, 48) as usize * SECTOR as usize;
+        let mut factor = 1usize;
+        for psn in [be32(&rec, 52), be32(&rec, 56)].iter().filter(|&&p| p != 0) {
+            let sa = read_at(f, *psn as u64 * SECTOR, vgsa_len)?;
+            if sa.len() < VGSA_FACTOR + 2 {
+                return Err(invalid("the VGSA is shorter than AIX writes".into()));
+            }
+            factor = (be16(&sa, VGSA_FACTOR) as usize).max(1);
+            if sa[VGSA_STALE..VGSA_STALE + 127 * factor]
+                .iter()
+                .any(|&b| b != 0)
+            {
+                return Err(invalid(
+                    "the volume group has stale partitions: run syncvg -v in AIX first".into(),
+                ));
+            }
+        }
+        let max_lvs = be16(&vgda, 26) as usize;
+        let pvd = 17 * SECTOR as usize;
+        let names_at = vgda.len() - 33 * SECTOR as usize;
+        let max_pps = MAX_PPS * factor;
+        if max_lvs == 0 || pvd + 32 + max_pps * PPE_BYTES > names_at {
+            return Err(invalid("the VGDA has no room for its partition map".into()));
+        }
+        let pp_count = be16(&vgda, pvd + 16) as usize;
+        let psn1 = be32(&vgda, pvd + 20) as u64;
+        let pp_sectors = (1u64 << shift) / SECTOR;
+        if pp_count > max_pps {
+            return Err(invalid(
+                "the PV lists more partitions than its VGDA holds".into(),
+            ));
+        }
+        let map: ExtentMap = (0..pp_count)
+            .map(|pp| {
+                let e = pvd + 32 + pp * PPE_BYTES;
+                let (lv, lp) = (be16(&vgda, e), be32(&vgda, e + 4));
+                (lv != 0 && lp != 0).then_some((lv, lp))
+            })
+            .collect();
+        let names = (1..=max_lvs)
+            .map(|lv| {
+                let raw = &vgda[names_at + (lv - 1) * 64..names_at + lv * 64];
+                let n = String::from_utf8_lossy(raw.split(|&b| b == 0).next().unwrap_or(&[]));
+                match n.trim() {
+                    "" => format!("lv{lv}"),
+                    n => n.to_string(),
+                }
+            })
+            .collect();
+        // The firmware and the PReP entries find the boot image by its sector, so it stays.
+        let mut pinned = Vec::new();
+        for at in [IPL_BOOT_LV_START, IPL_SER_LV_START] {
+            let psn = be32(&ipl, at) as u64;
+            if ipl[0..4] == IPL_MAGIC && psn >= psn1 {
+                let pp = ((psn - psn1) / pp_sectors) as usize;
+                if let Some(Some((lv, _))) = map.get(pp) {
+                    pinned.push(*lv);
+                }
+            }
+        }
+        let reloc = (be32(&rec, 36) as u64, be32(&rec, 40) as u64);
+        let pp_end = psn1 + pp_count as u64 * pp_sectors;
+        if reloc.0 < pp_end || reloc.0 + reloc.1 > disk {
+            return Err(invalid(
+                "the bad-block pool is not at the end of the disk, where AIX puts it".into(),
+            ));
+        }
+        let defects = read_at(f, 8 * SECTOR, 512)?;
+        if defects[8..].iter().any(|&b| b != 0) {
+            return Err(invalid(
+                "the disk has relocated bad blocks, whose pool would have to move".into(),
+            ));
+        }
+        Ok(Self {
+            tail: disk - reloc.0 - reloc.1,
+            rec,
+            vgda,
+            vgda_psn,
+            pp_count,
+            psn1,
+            pp_sectors,
+            max_pps,
+            reloc,
+            map,
+            pinned,
+            names,
+        })
+    }
+
+    /// The disk size, in sectors, that holds `pps` partitions with the pool after them.
+    fn disk_for(&self, pps: usize) -> u64 {
+        self.psn1 + pps as u64 * self.pp_sectors + self.reloc.1 + self.tail
+    }
+
+    fn pps_for(&self, disk: u64) -> usize {
+        let room = disk.saturating_sub(self.psn1 + self.reloc.1 + self.tail);
+        ((room / self.pp_sectors) as usize).min(self.max_pps)
+    }
+
+    fn floor(&self) -> usize {
+        let pinned = |lv: u16| self.pinned.contains(&lv);
+        floor_extents(&self.map, &pinned)
+    }
+}
+
+/// The smallest and largest disk sizes the single-disk volume group on `f` can be resized to.
+pub fn pv_bounds<F: Read + Seek>(f: &mut F, disk_bytes: u64) -> io::Result<PvBounds> {
+    let l = PvLayout::read(f, disk_bytes)?;
+    Ok(PvBounds {
+        floor: l.disk_for(l.floor()) * SECTOR,
+        ceiling: l.disk_for(l.max_pps) * SECTOR,
+    })
+}
+
+/// Resize the PV on `f` from `old_bytes` to `new_bytes`, moving partitions past a new end below
+/// it; a grow leaves the new partitions free for `chfs` in AIX.
+pub fn resize_pv<F: Read + Write + Seek>(
+    f: &mut F,
+    old_bytes: u64,
+    new_bytes: u64,
+    log: &mut dyn FnMut(&str),
+) -> io::Result<()> {
+    let mut l = PvLayout::read(f, old_bytes)?;
+    let new_disk = new_bytes / SECTOR;
+    if new_disk > l.disk_for(l.max_pps) {
+        return Err(invalid(format!(
+            "an AIX volume group holds {} partitions on one disk, {} MiB at most here",
+            l.max_pps,
+            (l.disk_for(l.max_pps) * SECTOR) >> 20
+        )));
+    }
+    let new_count = l.pps_for(new_disk);
+    let floor = l.floor();
+    if new_count < floor {
+        return Err(invalid(format!(
+            "the volume group needs {floor} partitions, {} MiB at the least",
+            (l.disk_for(floor) * SECTOR) >> 20
+        )));
+    }
+    let pinned = |lv: u16| l.pinned.contains(&lv);
+    let name = |lv: u16| l.names.get(lv as usize - 1).cloned().unwrap_or_default();
+    let moves = plan_moves(&l.map, new_count, &pinned, &name)?;
+    let pp_bytes = l.pp_sectors * SECTOR;
+    for &(from, to) in &moves {
+        let at = |pp: usize| (l.psn1 + pp as u64 * l.pp_sectors) * SECTOR;
+        copy_bytes(f, at(from), at(to), pp_bytes)?;
+    }
+    if !moves.is_empty() {
+        log(&format!(
+            "Moved {} partitions from past the new end",
+            moves.len()
+        ));
+    }
+    let pvd = 17 * SECTOR as usize;
+    let entry = |pp: usize| pvd + 32 + pp * PPE_BYTES;
+    for &(from, to) in &moves {
+        let e = l.vgda[entry(from)..entry(from) + PPE_BYTES].to_vec();
+        l.vgda[entry(to)..entry(to) + PPE_BYTES].copy_from_slice(&e);
+    }
+    let (lo, hi) = (new_count.min(l.pp_count), new_count.max(l.pp_count));
+    l.vgda[entry(lo)..entry(hi)].fill(0);
+    l.vgda[pvd + 16..pvd + 18].copy_from_slice(&(new_count as u16).to_be_bytes());
+    // A newer stamp, in the header and the trailer alike, marks the copies as the current ones.
+    let secs = be32(&l.vgda, 0).wrapping_add(1).to_be_bytes();
+    let end = l.vgda.len();
+    l.vgda[0..4].copy_from_slice(&secs);
+    l.vgda[end - 512..end - 508].copy_from_slice(&secs);
+    for psn in l.vgda_psn {
+        write_at(f, psn * SECTOR, &l.vgda)?;
+    }
+    let new_reloc = new_disk - l.tail - l.reloc.1;
+    if new_reloc != l.reloc.0 {
+        let pool = read_at(f, l.reloc.0 * SECTOR, (l.reloc.1 * SECTOR) as usize)?;
+        write_at(f, new_reloc * SECTOR, &pool)?;
+        l.rec[36..40].copy_from_slice(&(new_reloc as u32).to_be_bytes());
+        write_at(f, LVM_RECORD_SECTOR * SECTOR, &l.rec)?;
+    }
+    f.flush()?;
+    log(&format!(
+        "AIX volume group: {} partitions of {} MiB (was {})",
+        new_count,
+        pp_bytes >> 20,
+        l.pp_count
+    ));
+    Ok(())
+}
+
+/// AIX 4.x writes version 1 and 5.1 writes 8 over the same layout; a scalable group (vg_type) differs.
+fn known_version(rec: &[u8]) -> bool {
+    matches!(be16(rec, 60), 1 | 8) && be16(rec, 62) == 0
+}
+
 fn be16(b: &[u8], o: usize) -> u16 {
     u16::from_be_bytes([b[o], b[o + 1]])
 }
@@ -210,6 +476,160 @@ mod tests {
         assert_eq!(hd4.name, "hd4");
         assert!(hd4.complete);
         assert_eq!(hd4.runs, vec![(1 << 20, 1 << 20), (3 << 20, 1 << 20)]);
+    }
+
+    /// A whole single-disk rootvg as AIX lays it out, with 1 MiB PPs: `map[pp] = (lv, lp)`.
+    fn full_pv(map: &[(u16, u32)], pps: u16) -> Vec<u8> {
+        let (psn1, pps_s) = (4352usize, 2048usize);
+        let reloc = psn1 + pps as usize * pps_s;
+        let mut d = vec![0u8; (reloc + 257) * 512];
+        d[0..4].copy_from_slice(&IPL_MAGIC);
+        d[IPL_BOOT_LV_START..IPL_BOOT_LV_START + 4].copy_from_slice(&(psn1 as u32).to_be_bytes());
+        let put = |d: &mut Vec<u8>, o: usize, v: u32| d[o..o + 4].copy_from_slice(&v.to_be_bytes());
+        let r = 7 * 512;
+        d[r..r + 4].copy_from_slice(b"_LVM");
+        for (o, v) in [
+            (24, 2098u32),
+            (28, 136),
+            (32, 2242),
+            (36, reloc as u32),
+            (40, 256),
+            (48, 8),
+            (52, 128),
+            (56, 2234),
+        ] {
+            put(&mut d, r + o, v);
+        }
+        d[r + 46..r + 48].copy_from_slice(&20u16.to_be_bytes());
+        d[r + 60..r + 62].copy_from_slice(&1u16.to_be_bytes());
+        d[8 * 512..8 * 512 + 6].copy_from_slice(b"DEFECT");
+        for sa in [128usize, 2234] {
+            d[sa * 512 + VGSA_FACTOR + 1] = 1;
+        }
+        let mut v = vec![0u8; 2098 * 512];
+        put(&mut v, 0, 1000);
+        put(&mut v, 4, 7);
+        v[26..28].copy_from_slice(&256u16.to_be_bytes());
+        v[30..32].copy_from_slice(&1u16.to_be_bytes());
+        let names = (2098 - 33) * 512;
+        for lv in 1..=3u16 {
+            let lps = map.iter().filter(|m| m.0 == lv).count() as u32;
+            put(&mut v, 512 + (lv as usize - 1) * 32 + 12, lps);
+            let n = format!("hd{lv}");
+            v[names + (lv as usize - 1) * 64..][..n.len()].copy_from_slice(n.as_bytes());
+        }
+        let pvd = 17 * 512;
+        v[pvd + 16..pvd + 18].copy_from_slice(&pps.to_be_bytes());
+        put(&mut v, pvd + 20, psn1 as u32);
+        for (pp, &(lv, lp)) in map.iter().enumerate() {
+            v[pvd + 32 + pp * 32..][..2].copy_from_slice(&lv.to_be_bytes());
+            put(&mut v, pvd + 32 + pp * 32 + 4, lp);
+        }
+        let t = v.len() - 512;
+        let stamp = v[0..8].to_vec();
+        v[t..t + 8].copy_from_slice(&stamp);
+        for at in [136usize, 2242] {
+            d[at * 512..at * 512 + v.len()].copy_from_slice(&v);
+        }
+        // Each PP holds its own number, so a move shows where its data went.
+        for pp in 0..pps as usize {
+            d[(psn1 + pp * pps_s) * 512..][..4]
+                .copy_from_slice(&(0xA000 + pp as u32).to_be_bytes());
+        }
+        d
+    }
+
+    fn first_word(d: &[u8], at: u64) -> u32 {
+        be32(d, at as usize)
+    }
+
+    #[test]
+    fn a_shrink_moves_partitions_below_the_new_end_and_the_pool_after_them() {
+        let map = [
+            (1, 1),
+            (0, 0),
+            (2, 1),
+            (0, 0),
+            (0, 0),
+            (2, 2),
+            (3, 1),
+            (0, 0),
+        ];
+        let d = full_pv(&map, 8);
+        let old = d.len() as u64;
+        let mut c = Cursor::new(d);
+        let b = pv_bounds(&mut c, old).unwrap();
+        assert_eq!(b.floor, (4352 + 4 * 2048 + 257) * 512, "four PPs in use");
+        assert_eq!(b.ceiling, (4352 + 1016 * 2048 + 257) * 512);
+        resize_pv(&mut c, old, b.floor, &mut |_| {}).unwrap();
+        let mut d = c.into_inner();
+        d.truncate(b.floor as usize);
+        let lvm = AixLvm::detect(&mut Cursor::new(d.clone())).unwrap();
+        assert_eq!(lvm.pp_count, 4);
+        let runs: Vec<_> = lvm.volumes.iter().map(|(_, v)| v.runs.clone()).collect();
+        let mib = 1u64 << 20;
+        let pp = |n: u64| (4352 * 512) + n * mib;
+        assert_eq!(
+            runs,
+            vec![
+                vec![(pp(0), mib)],
+                vec![(pp(2), 2 * mib)],
+                vec![(pp(1), mib)]
+            ]
+        );
+        assert_eq!(
+            first_word(&d, pp(3)),
+            0xA005,
+            "hd2 LP 2 lands right after LP 1"
+        );
+        assert_eq!(first_word(&d, pp(1)), 0xA006, "hd3 takes the first hole");
+        let r = 7 * 512;
+        assert_eq!(
+            be32(&d, r + 36) as u64,
+            4352 + 4 * 2048,
+            "the pool follows the last PP"
+        );
+        let (v0, v1) = (
+            &d[136 * 512..][..2098 * 512],
+            &d[2242 * 512..][..2098 * 512],
+        );
+        assert_eq!(v0, v1, "both VGDA copies written");
+        assert_eq!((be32(v0, 0), be32(v0, v0.len() - 512)), (1001, 1001));
+    }
+
+    #[test]
+    fn a_grow_adds_free_partitions_and_stops_at_the_vgda_limit() {
+        let map = [(1, 1), (2, 1)];
+        let d = full_pv(&map, 2);
+        let old = d.len() as u64;
+        let mut c = Cursor::new(d);
+        let new = old + 3 * 2048 * 512;
+        c.get_mut().resize(new as usize, 0);
+        resize_pv(&mut c, old, new, &mut |_| {}).unwrap();
+        let lvm = AixLvm::detect(&mut c).unwrap();
+        assert_eq!(lvm.pp_count, 5);
+        let too_big = (4352 + 1017 * 2048 + 257) * 512;
+        let err = resize_pv(&mut c, new, too_big, &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("1016"), "{err}");
+    }
+
+    #[test]
+    fn refuses_stale_partitions_and_a_boot_image_past_the_end() {
+        let map = [(0, 0), (2, 1), (1, 1)];
+        let mut d = full_pv(&map, 3);
+        // The boot image lives in PP 2 here, so a shrink to one PP would strand it.
+        d[IPL_BOOT_LV_START..IPL_BOOT_LV_START + 4]
+            .copy_from_slice(&((4352 + 2 * 2048) as u32).to_be_bytes());
+        let old = d.len() as u64;
+        let b = pv_bounds(&mut Cursor::new(d.clone()), old).unwrap();
+        assert_eq!(
+            b.floor,
+            (4352 + 3 * 2048 + 257) * 512,
+            "the pinned hd1 holds the floor"
+        );
+        d[128 * 512 + VGSA_STALE] = 0x80;
+        let err = pv_bounds(&mut Cursor::new(d), old).unwrap_err();
+        assert!(err.to_string().contains("syncvg"), "{err}");
     }
 
     #[test]

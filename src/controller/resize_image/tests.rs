@@ -283,6 +283,66 @@ fn a_bare_volume_grows_and_shrinks_with_its_disk() {
     assert_eq!(std::fs::metadata(&img).unwrap().len(), 20 * MIB);
 }
 
+/// Run the wizard to Review and write in place.
+fn write_in_place(c: &mut ResizeImageController) {
+    for _ in 0..3 {
+        c.apply(A::Next);
+        c.wait_idle();
+    }
+    assert_eq!(c.page(), Page::Review, "{:?}", c.plan_error());
+    c.apply(A::SetInPlace(true));
+    c.apply(A::Start);
+    c.apply(A::Confirmed {
+        purpose: purpose::IN_PLACE,
+        yes: true,
+    });
+    c.wait_idle();
+    assert_eq!(c.outcome(), Some(&Ok(())), "{:?}", c.steps());
+}
+
+#[test]
+fn a_volume_group_shrinks_with_its_extents_moved_and_grows_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut map = vec![(0, 0); 64];
+    map[..7].copy_from_slice(&[(0, 0), (1, 0), (0, 0), (0, 0), (2, 0), (2, 1), (3, 0)]);
+    map[40] = (3, 1);
+    let img = crate::controller::test_fixtures::hpux_volume_group(dir.path(), &map);
+    let mut c = wizard(&img);
+    let row = c.rows()[0].clone();
+    assert!(row.whole && row.group.is_some(), "{row:?}");
+    assert_eq!(c.rows().len(), 1, "the LVs resize as one volume group");
+    let floor = 2 * MIB;
+    assert_eq!(
+        row.minimum,
+        Some(floor),
+        "five extents in use, rounded up to a MiB"
+    );
+    assert!(row.note().contains("HP-UX volume group"), "{}", row.note());
+    c.apply(A::SetDiskSize("1M".into()));
+    assert!(c.live_error().unwrap_or_default().contains("volume group"));
+    c.apply(A::SetDiskSize("2M".into()));
+    write_in_place(&mut c);
+    assert_eq!(std::fs::metadata(&img).unwrap().len(), floor);
+    let detect = |p: &Path| {
+        crate::partition::PartitionTable::detect(&mut std::fs::File::open(p).unwrap()).unwrap()
+    };
+    let crate::partition::PartitionTable::HpuxLvm(lvm) = detect(&img) else {
+        panic!("not HP-UX LVM after the shrink");
+    };
+    assert_eq!(
+        lvm.pe_count, 15,
+        "2 MiB holds 15 extents beside the metadata and its pool"
+    );
+    assert!(lvm.volumes.iter().all(|(_, v)| v.complete));
+    let mut c = wizard(&img);
+    c.apply(A::SetDiskSize("3M".into()));
+    write_in_place(&mut c);
+    let crate::partition::PartitionTable::HpuxLvm(lvm) = detect(&img) else {
+        panic!("not HP-UX LVM after the grow");
+    };
+    assert_eq!(lvm.pe_count, 31);
+}
+
 #[test]
 fn a_fat_volume_is_not_grown_past_what_its_clusters_reach() {
     let dir = tempfile::tempdir().unwrap();

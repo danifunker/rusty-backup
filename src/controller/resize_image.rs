@@ -164,6 +164,8 @@ pub struct PartRow {
     pub os_grows: Option<String>,
     /// A bare volume: it is the whole disk, so it always fills it.
     pub whole: bool,
+    /// A volume group: what becomes of its LVs, said in place of the bare-volume note.
+    pub group: Option<String>,
     pub mode: PartMode,
     /// The size field, MiB.
     pub text: String,
@@ -196,6 +198,9 @@ impl PartRow {
         }
         if self.whole {
             let smallest = self.minimum.map_or("unknown".to_string(), format_size);
+            if let Some(group) = &self.group {
+                return format!("{group}. Smallest: {smallest}");
+            }
             return format!("A bare volume: it is the whole disk. Smallest: {smallest}");
         }
         match self.minimum {
@@ -622,11 +627,11 @@ impl ResizeImageController {
             .unwrap_or(0))
     }
 
-    /// The image is one bare volume: no table, the volume is the disk.
+    /// One volume is the disk: a bare volume (no table) or a volume group.
     fn is_bare(&self) -> bool {
         self.source
             .as_ref()
-            .is_some_and(|s| engine::is_bare(&s.plan.table))
+            .is_some_and(|s| engine::is_whole_disk(&s.plan.table))
     }
 
     fn tail(&self) -> u64 {
@@ -643,8 +648,12 @@ impl ResizeImageController {
                 return Ok(Vec::new());
             };
             if let Some(m) = row.minimum.filter(|m| disk < *m) {
+                let what = match row.group {
+                    Some(_) => "volume group",
+                    None => "volume",
+                };
                 return Err(format!(
-                    "The volume can shrink to {} at the smallest.",
+                    "The {what} can shrink to {} at the smallest.",
                     format_size(m)
                 ));
             }
@@ -804,6 +813,9 @@ impl ResizeImageController {
                         (None, Some(cmd)) => {
                             format!("(the partition only: then grow the filesystem with {cmd})")
                         }
+                        (None, None) if row.is_some_and(|r| r.group.is_some()) => {
+                            "with its logical volumes".to_string()
+                        }
                         (None, None) => "with its filesystem".to_string(),
                     };
                     parts.push(format!(
@@ -850,9 +862,26 @@ impl ResizeImageController {
 
     // --- actions ------------------------------------------------------------------------
 
-    fn open(&mut self, source: ResizeImageSource) {
+    fn open(&mut self, mut source: ResizeImageSource) {
         if self.busy() {
             return;
+        }
+        // A volume group resizes as one: its LVs move with the physical volume.
+        if let Some((row, label, kind)) =
+            engine::volume_group_row(&source.plan.table, source.plan.size_bytes)
+        {
+            let color_index = source.places.values().map(|p| p.color_index).min();
+            source.plan.partitions = vec![row];
+            source.places = HashMap::from([(
+                0,
+                PartitionPlace {
+                    number: 1,
+                    of: 1,
+                    label,
+                    kind: kind.to_string(),
+                    color_index: color_index.unwrap_or(0),
+                },
+            )]);
         }
         let path = source.plan.path.clone();
         let backend = source.backend.clone();
@@ -880,8 +909,9 @@ impl ResizeImageController {
                 fixed: logical_blocker(p, parts.as_slice()),
                 hfs_block: None,
                 os_grows: None,
-                whole: engine::is_bare(&source.plan.table),
-                mode: match engine::is_bare(&source.plan.table) {
+                whole: engine::is_whole_disk(&source.plan.table),
+                group: engine::volume_group_hint(&source.plan.table).map(String::from),
+                mode: match engine::is_whole_disk(&source.plan.table) {
                     true => PartMode::Fill,
                     false => PartMode::Keep,
                 },

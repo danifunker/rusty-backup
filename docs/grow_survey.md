@@ -148,7 +148,8 @@ change) and checks clean; booting it is the remaining check.
 | Amiga RDB | Yes (new) | Moves and resizes go through the restore-time patcher, on the PART blocks' cylinders; the RDSK's counts follow the disk. The byte work is the crate's `rdb::Rdb::patch_for_restore`, so DiskDB can call it. Checked: a Workbench 1.3 hard file grown from 3 MB to 64 MB, AFFS clean after. PFS3 still refuses to grow past what its existing bitmap blocks cover (the cd32saves fixture by more than about 2 MB). |
 | Atari AHDI, X68000 | Yes (new) | The same, through `part_tables::relabel`'s `patch_ahdi` / `patch_x68k`. Checked: an AHDI disk's BGM partition grown from 16 to 56 MiB, FAT clean after. |
 | IDEDOS | Yes (new) | `part_tables::idedos::plan_resize`: +3DOS partitions grow and shrink in whole tracks, the XDPB's DSM following (capped where the directory's pointers change width), a free-space entry giving way |
-| Old Apple TS map, Apollo, PC-98, overlays (OnTrack, EZ-Drive), Xbox, HP-UX LVM, AIX LVM, MD | No | Xbox partitions are fixed by the console. The two LVMs would need their volume-group tables grown too, which is why the AIX and HP-UX disks are out. |
+| HP-UX LVM, AIX LVM | Whole PV (new) | Resize Image grows or shrinks the disk as one volume group, moving extents below a new end first; see section 9 |
+| Old Apple TS map, Apollo, PC-98, overlays (OnTrack, EZ-Drive), Xbox, MD | No | Xbox partitions are fixed by the console. |
 
 ### File systems
 
@@ -240,9 +241,41 @@ Hard-disk cores on the MiSTer wiki's computer list, and where each stands:
 | Core | Disks | Grow |
 |---|---|---|
 | SGI Indy | IRIX 5.3 EFS; XFS on 5.3 / 6.x | EFS in place; XFS by `xfs_growfs` after the partition grows |
-| IBM RS/6000 7248 | AIX 4.3.3 / 5.1 rootvg (JFS in AIX LVM); NT 4, Solaris, OS/2 for PowerPC | Not AIX: `chvg -g` is 5.2+ and refuses rootvg before 6.1 TL3, so the PV's new partitions would have to be written into the VGDA offline. The others grow |
-| HP 9000/715, /385 | HP-UX 10.20 / 11.11 (LVM + VxFS, `/stand` HFS); NetBSD | Not HP-UX LVM (`vgmodify` is an unsupported 11.11 patch); NetBSD grows |
+| IBM RS/6000 7248 | AIX 4.3.3 / 5.1 rootvg (JFS in AIX LVM); NT 4, Solaris, OS/2 for PowerPC | rootvg's PV grows and shrinks offline (new, section 9), since `chvg -g` is 5.2+; the filesystems then grow with `chfs` in AIX. The others grow |
+| HP 9000/715, /385 | HP-UX 10.20 / 11.11 (LVM + VxFS, `/stand` HFS); NetBSD | vg00's PV grows and shrinks offline (new, section 9), up to the extents `vgcreate -e` allowed (2500 on the 11.11 disk, 5120 on 10.20's); then `lvextend` and `extendfs` in HP-UX. NetBSD grows |
 | DEC AlphaStation 200 | OpenVMS, NT 4, FreeBSD, Tru64 UFS / AdvFS | All but AdvFS in place; AdvFS by Tru64 itself |
 | Symbolics XL1200 | FEP | In place (new) |
 | Sun-2 | SunOS 4.0 | No: the Sun-2 addresses 1 GiB and the disks are already that size |
 | Archie, Atari 800, BK0011M, 3B1, Apple III, Lisa, BBC, SAM, TI-99, UKNC, Soyuz-Neon | small disks | Skipped: 512 MB or less |
+
+## 9. AIX and HP-UX volume groups (2026-12-26)
+
+Resize Image treats a disk holding one AIX or HP-UX volume group as one volume: the wizard shows a
+single row for the volume group, whose smallest size is every extent in use plus the metadata, and
+the engine (`part_tables::lvm::{aix,hpux}::resize_pv`) does the rest.
+
+- **Shrink.** Extents past the new end move into free ones below it, in (LV, logical extent)
+  order, each landing after its LV's previous extent when that slot is free, else in the first hole
+  that takes the rest of the LV. Data is copied before any metadata changes, so a stop part-way
+  leaves the old map in force. AIX's boot image (`hd5`, found by the IPL record and the PReP
+  entries by its sector) and HP-UX's contiguous LVs (boot, root, swap, dump) never move.
+- **Grow.** The new extents are free: `chfs -a size=+N /fs` in AIX (it extends the LV too), or
+  `lvextend` then `extendfs` in HP-UX. AIX caps a disk at 1016 partitions times the `chvg -t`
+  factor (7.9 GiB with rootvg's 8 MiB partitions); HP-UX at the extents per disk `vgcreate -e` set.
+- **AIX on disk.** Both VGDA copies (header and trailer stamp bumped together), the partition count
+  in the PV header, the bad-block pool at the end of the disk (`reloc_psn` in the LVM record moves
+  with it). A stale partition (VGSA bit) or a relocated bad block refuses the resize.
+- **HP-UX on disk.** Both LVM records (8 KiB and 72 KiB): last PSN, data length, bad-block pool
+  start and length, and the defect-directory size (one entry per 8 MiB, less one); both VGDA copies
+  with the PV entry's extent count and pool length, and 11.x's trailer checksum (the 32-bit words of
+  the copy sum to zero; 10.20 keeps none). pvcreate's rule, read off three disks: as many extents as
+  fit with a pool at least the defect directory's size.
+- **Verified** on HP-UX 11.11 under QEMU (B160L): a data VG grown from 1000 MiB to 1.5 GiB, then
+  `lvextend` + `extendfs -F vxfs` into it; shrunk to its floor with every extent moved, `fsck` clean
+  on the HFS and VxFS LVs and their files unchanged; and the 8 GiB `vg00` boot disk grown to 9.5 GiB,
+  `lvol3` (root, contiguous) extended into the new space, rebooting cleanly. And on AIX 5.1 on the
+  MiSTer RS/6000 7248 core: a 4 GB rootvg shrunk to 991 MB (floor + 100 MiB, 176 partitions moved)
+  boots to CDE with `lsvg` showing no stale partitions, `fsck` clean and every file under
+  `/usr/bin` and `/usr/lib` readable; grown to 2 GB, `chfs -a size=+400M /usr` takes the new space.
+- AIX 5.1's LVM record carries version 8 where 4.3.3's carries 1, over the same layout; the detector
+  took only 1, so AIX 5.1 disks read as their PReP MBR until now.

@@ -29,8 +29,8 @@ pub struct ResizeImageArgs {
     /// The disk's new size (e.g. `512M`, `2G`).
     #[arg(long)]
     pub size: String,
-    /// A partition's new size, by its `idx` from `rb-cli inspect`: `2=300M`, `2=fill` (the
-    /// space the others leave), `2=min` (its smallest) or `2=keep`. Repeat per partition.
+    /// A partition's new size by its `inspect` idx: `2=300M`, `2=fill`, `2=min` or `2=keep`, per
+    /// partition. A bare volume, or an AIX / HP-UX volume group, is the one row `1=fill`.
     #[arg(long = "part", value_name = "N=SIZE")]
     pub parts: Vec<String>,
     /// Write the resized image here (default: `NAME-resized.EXT` beside the image).
