@@ -12,7 +12,7 @@ pub enum TableEditAction {
         row: usize,
         text: String,
     },
-    /// Original / Minimum stamp the size field; Custom makes it editable.
+    /// Original / Minimum / Fill stamp the size field; Custom makes it editable.
     SetSizeMode {
         row: usize,
         mode: SizeMode,
@@ -62,6 +62,8 @@ pub struct TableRowView {
     pub size_bytes: u64,
     /// Offered as Minimum only when known and smaller than the size.
     pub minimum_size: u64,
+    /// The size Fill grows to; offered only when larger than the size.
+    pub fill_size: u64,
     pub type_name: String,
     pub type_text: String,
     pub size_text: String,
@@ -75,6 +77,9 @@ impl TableRowView {
         let mut modes = vec![SizeMode::Original];
         if self.minimum_size > 0 && self.minimum_size < self.size_bytes {
             modes.push(SizeMode::Minimum);
+        }
+        if self.fill_size > self.size_bytes {
+            modes.push(SizeMode::FillRemaining);
         }
         modes.push(SizeMode::Custom);
         modes
@@ -130,6 +135,8 @@ pub fn apply_table_edit(
 ) {
     let kind = kind_of(table);
     let mib = |b: u64| format!("{:.2}", b as f64 / (1024.0 * 1024.0));
+    // Fill's text rounds down, so the field never shows more than the room.
+    let mib_down = |b: u64| format!("{:.2}", (b * 100 / (1024 * 1024)) as f64 / 100.0);
     match action {
         TableEditAction::SetType { row, text } => {
             if let Some(e) = editor.entries.get_mut(row) {
@@ -137,13 +144,15 @@ pub fn apply_table_edit(
             }
         }
         TableEditAction::SetSizeMode { row, mode } => {
+            let room = editor.fill_room(row, kind);
             if let Some(e) = editor.entries.get_mut(row) {
                 if e.choice != mode {
                     e.choice = mode;
                     match mode {
                         SizeMode::Original => e.size_text = mib(e.size_bytes),
                         SizeMode::Minimum => e.size_text = mib(e.minimum_size),
-                        SizeMode::Custom | SizeMode::MinPlus20 | SizeMode::FillRemaining => {}
+                        SizeMode::FillRemaining => e.size_text = mib_down(room),
+                        SizeMode::Custom | SizeMode::MinPlus20 => {}
                     }
                 }
             }
@@ -203,7 +212,8 @@ pub fn table_view(
     let rows = editor
         .entries
         .iter()
-        .map(|e| TableRowView {
+        .enumerate()
+        .map(|(i, e)| TableRowView {
             index: e.index,
             deleted: e.deleted,
             extended: e.is_extended_container,
@@ -211,6 +221,7 @@ pub fn table_view(
             start_lba: e.start_lba,
             size_bytes: e.size_bytes,
             minimum_size: e.minimum_size,
+            fill_size: editor.fill_room(i, kind),
             type_name: e.type_name.clone(),
             type_text: e.type_text.clone(),
             size_text: e.size_text.clone(),

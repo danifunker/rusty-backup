@@ -138,16 +138,33 @@ fn table_rows_offer_their_modes_delete_and_type_note() {
     let row = table_view(&ed, parts.as_slice(), Some(&table), true).rows[0].clone();
     assert_eq!(
         row.mode_choices(),
-        vec![SizeMode::Original, SizeMode::Custom]
+        vec![
+            SizeMode::Original,
+            SizeMode::FillRemaining,
+            SizeMode::Custom
+        ]
     );
     assert!(row.editable() && row.can_delete());
+    let fill = TableEditAction::SetSizeMode {
+        row: 0,
+        mode: SizeMode::FillRemaining,
+    };
+    apply_table_edit(&mut ed, Some(&table), fill);
+    let want = row.fill_size as f64 / MIB as f64;
+    let got: f64 = ed.entries[0].size_text.parse().unwrap();
+    assert!(got <= want && want - got < 0.01, "{got} vs {want}");
     let mut mins = HashMap::new();
     mins.insert(parts[0].index, MIB);
     ed.seed_from_with_minimums(parts.as_slice(), &mins, Some(64 * MIB));
     let row = table_view(&ed, parts.as_slice(), Some(&table), true).rows[0].clone();
     assert_eq!(
         row.mode_choices(),
-        vec![SizeMode::Original, SizeMode::Minimum, SizeMode::Custom]
+        vec![
+            SizeMode::Original,
+            SizeMode::Minimum,
+            SizeMode::FillRemaining,
+            SizeMode::Custom
+        ]
     );
     apply_table_edit(&mut ed, Some(&table), TableEditAction::Delete(0));
     let row = table_view(&ed, parts.as_slice(), Some(&table), true).rows[0].clone();

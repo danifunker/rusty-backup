@@ -2,8 +2,9 @@
 //! reference. Apply Changes only sends `ApplyTableEdits`: the write begins on the controller's own
 //! question, and the name above the button is the one that question uses.
 //!
-//! The row grid and the gap buttons are built again only when their shape changes. A type's
-//! Pick... is a pull-down of the table's catalog, so accessibility reaches every entry.
+//! The row grid is built again only when its shape changes, the gap buttons only when their
+//! count does. A type's Pick... is a pull-down of the table's catalog, so accessibility reaches
+//! every entry.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -91,7 +92,6 @@ fn is_grid_key(k: &K) -> bool {
             | K::BootLabel(_)
             | K::Delete(_)
             | K::Undo(_)
-            | K::Gap(_)
     )
 }
 
@@ -101,7 +101,6 @@ struct Shape {
     kind: TableKind,
     boot: BootStyle,
     rows: Vec<(bool, bool, bool, Vec<SizeMode>)>,
-    gaps: Vec<(u64, u64, String)>,
 }
 
 impl Shape {
@@ -114,7 +113,6 @@ impl Shape {
             kind: v.kind,
             boot: v.boot_style,
             rows: rows.collect(),
-            gaps: v.gaps.clone(),
         }
     }
 }
@@ -128,6 +126,8 @@ pub struct EditorWindow {
     send: Rc<dyn Fn(InspectAction)>,
     sync: SyncGuard,
     shape: RefCell<Option<Shape>>,
+    /// The gap buttons shown; kept out of the shape, as typing a size moves them.
+    gaps: RefCell<Option<Vec<(u64, u64, String)>>>,
 }
 
 fn table(edit: TableEditAction) -> InspectAction {
@@ -206,6 +206,7 @@ impl EditorWindow {
                 send,
                 sync: SyncGuard::default(),
                 shape: RefCell::default(),
+                gaps: RefCell::default(),
             }
         })
     }
@@ -221,6 +222,7 @@ impl EditorWindow {
                 self.build(v);
                 *self.shape.borrow_mut() = Some(shape);
             }
+            self.show_gaps(v.gaps.as_slice());
             for (i, row) in v.rows.iter().enumerate() {
                 if !row.editable() {
                     continue;
@@ -270,6 +272,32 @@ impl EditorWindow {
             f.enable(K::Apply, v.can_apply);
         });
         self.layout();
+    }
+
+    /// Retitle the gap buttons in place, building them again only when their number changes.
+    fn show_gaps(&self, gaps: &[(u64, u64, String)]) {
+        let f = &self.form;
+        let shown = self.gaps.borrow().clone();
+        if shown.as_deref() == Some(gaps) {
+            return;
+        }
+        if shown.as_ref().map(Vec::len) == Some(gaps.len()) {
+            for (n, (_, _, label)) in gaps.iter().enumerate() {
+                f.set_title(K::Gap(n), label);
+            }
+        } else {
+            f.remove(|k| matches!(k, K::Gap(_)));
+            for (n, (_, _, label)) in gaps.iter().enumerate() {
+                f.button(K::Gap(n), label, ids::TABLE_FREE_GAP);
+            }
+        }
+        let caption = if gaps.is_empty() {
+            "No unallocated space on this disk."
+        } else {
+            "Free space:"
+        };
+        f.set_text(K::GapsCaption, caption);
+        *self.gaps.borrow_mut() = Some(gaps.to_vec());
     }
 
     fn show_bar(&self, caption: K, bar: &Bar, b: &LayoutBar) {
@@ -355,15 +383,6 @@ impl EditorWindow {
                 let id = format!("{}.{i}", ids::TABLE_ROW_DELETE);
                 f.button(K::Delete(i), "Delete", &id);
             }
-        }
-        let caption = if v.gaps.is_empty() {
-            "No unallocated space on this disk."
-        } else {
-            "Free space:"
-        };
-        f.set_text(K::GapsCaption, caption);
-        for (n, (_, _, label)) in v.gaps.iter().enumerate() {
-            f.button(K::Gap(n), label, ids::TABLE_FREE_GAP);
         }
         f.set_pulldown(K::AddPick, "Pick...", &Self::picks(v.kind, K::AddPickItem));
     }
@@ -453,7 +472,8 @@ impl EditorWindow {
             Size::Fixed(230),
             Size::Fixed(layout::ROW),
         )];
-        gap_row.extend((0..shape.gaps.len()).map(|n| Node::button(K::Gap(n), 210)));
+        let gap_count = self.gaps.borrow().as_ref().map_or(0, Vec::len);
+        gap_row.extend((0..gap_count).map(|n| Node::button(K::Gap(n), 210)));
         col.push(Node::row(gap_row));
         let mut add_row = vec![
             cell(K::AddCaption(0), 75),
@@ -530,10 +550,10 @@ impl EditorWindow {
             K::BootNo(row) => table(TableEditAction::SetBootable { row, on: false }),
             K::Delete(row) => table(TableEditAction::Delete(row)),
             K::Undo(row) => table(TableEditAction::Undo(row)),
-            K::Gap(n) => match shape.gaps.get(n) {
+            K::Gap(n) => match self.gaps.borrow().as_ref().and_then(|g| g.get(n).cloned()) {
                 Some((start_lba, size_bytes, _)) => table(TableEditAction::FillGap {
-                    start_lba: *start_lba,
-                    size_bytes: *size_bytes,
+                    start_lba,
+                    size_bytes,
                 }),
                 None => return,
             },

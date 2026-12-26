@@ -124,9 +124,9 @@ impl DiskWriteController {
         self.target.image.as_deref()
     }
 
-    /// The device's name as the write prompt wants it typed.
+    /// The device's path, which the write prompt wants typed.
     pub fn device_name(&self) -> Option<String> {
-        self.target_device().map(DiskDevice::display_name)
+        self.target_device().map(|d| d.path.display().to_string())
     }
 
     /// Reading the device's partitions.

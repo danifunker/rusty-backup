@@ -35,7 +35,7 @@ impl RunState {
 
 /// The device prompt's rule: the answer must be the device's name.
 fn device_name_typed(spec: &TextSpec, text: &str) -> Result<(), String> {
-    if spec.taken.first().map(|s| s.as_str()) == Some(text) {
+    if spec.taken.first().map(|s| s.as_str()) == Some(text.trim()) {
         Ok(())
     } else {
         Err(String::new())
@@ -122,7 +122,7 @@ impl DiskWriteController {
                 purpose: purpose::DEVICE_NAME,
                 title: "Confirm Write".to_string(),
                 prompt: format!(
-                    "{message}\nConfirm: type the device name `{name}` to enable Write"
+                    "{message}\nConfirm: type the device path `{name}` to enable Write"
                 ),
                 initial: String::new(),
                 ok_label: "Write to disk".to_string(),
@@ -177,12 +177,12 @@ impl DiskWriteController {
             return;
         };
         let name = self.device_name().unwrap_or_default();
-        if name.is_empty() || text != name {
+        if name.is_empty() || text.trim() != name {
             self.run.asked = None;
             push_log(
                 &self.log,
                 LogLevel::Warning,
-                "The typed name does not match the device; nothing was written.",
+                "The typed path does not match the device; nothing was written.",
             );
             return;
         }

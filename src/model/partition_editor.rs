@@ -280,6 +280,31 @@ impl PartitionEditor {
         layout
     }
 
+    /// The size row `row` reaches if it grows into the space after it: up to the next
+    /// partition or the disk's end (GPT keeps its backup table). 0 for a logical or deleted row.
+    pub fn fill_room(&self, row: usize, kind: TableKind) -> u64 {
+        let Some(e) = self.entries.get(row) else {
+            return 0;
+        };
+        if e.deleted || e.is_logical || e.is_extended_container {
+            return 0;
+        }
+        let tail = match kind {
+            TableKind::Gpt => 33 * 512,
+            _ => 0,
+        };
+        let start = e.start_lba.saturating_mul(512);
+        let end = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| *i != row && !o.deleted && o.start_lba > e.start_lba)
+            .map(|(_, o)| o.start_lba.saturating_mul(512))
+            .min()
+            .unwrap_or(self.disk_size.saturating_sub(tail));
+        end.saturating_sub(start) / 512 * 512
+    }
+
     /// The not-yet-added partition described by the Add-Partition inputs, so
     /// the layout bar can preview it before the user commits with Add.
     pub fn pending_add(&self, kind: TableKind) -> Option<WorkingPartition> {
@@ -323,7 +348,7 @@ impl PartitionEditor {
 
         let orig_partitions = table.partitions();
 
-        for entry in &self.entries {
+        for (row, entry) in self.entries.iter().enumerate() {
             let orig = if entry.is_new {
                 None
             } else {
@@ -349,7 +374,20 @@ impl PartitionEditor {
                 // spurious "extends beyond disk" validation error when the
                 // user hasn't actually touched anything.
                 let orig_size_text = format!("{:.2}", orig.size_bytes as f64 / (1024.0 * 1024.0));
-                if entry.size_text.trim() != orig_size_text {
+                let fill = match entry.choice {
+                    crate::model::size_mode::SizeMode::FillRemaining => {
+                        self.fill_room(row, type_catalog::kind_of(table))
+                    }
+                    _ => 0,
+                };
+                if fill > 0 {
+                    if fill != orig.size_bytes {
+                        self.edits.push(PartitionTableEdit::ResizeEntry {
+                            index: entry.index,
+                            new_size_bytes: fill,
+                        });
+                    }
+                } else if entry.size_text.trim() != orig_size_text {
                     let new_size_mib: f64 = entry.size_text.trim().parse().unwrap_or(-1.0);
                     if new_size_mib > 0.0 {
                         let new_size_bytes = (new_size_mib * 1024.0 * 1024.0) as u64;
@@ -460,8 +498,16 @@ impl PartitionEditor {
                     if self.edits.is_empty() {
                         self.status = Some("No changes detected.".to_string());
                     } else {
+                        let grows = self
+                            .edits
+                            .iter()
+                            .any(|e| matches!(e, PartitionTableEdit::ResizeEntry { .. }));
+                        let note = match grows {
+                            true => " Only the table changes, so a filesystem keeps its size: Resize Partitions... grows both (Expand Image... first makes an image file bigger).",
+                            false => "",
+                        };
                         self.status = Some(format!(
-                            "Validation OK - {} edit(s) ready to apply.",
+                            "Validation OK - {} edit(s) ready to apply.{note}",
                             self.edits.len()
                         ));
                     }
@@ -546,6 +592,35 @@ mod tests {
         let mut editor = PartitionEditor::new();
         editor.seed_from_with_minimums(&parts, &Default::default(), Some(100 * MIB));
         (editor, parts)
+    }
+
+    #[test]
+    fn fill_grows_a_row_to_the_next_partition_or_the_disk_end() {
+        let (mut editor, parts) = seeded_editor();
+        assert_eq!(editor.fill_room(0, TableKind::Mbr), 20 * MIB);
+        assert_eq!(
+            editor.fill_room(2, TableKind::Mbr),
+            100 * MIB - 2048 * 512 - 30 * MIB
+        );
+        assert_eq!(
+            editor.fill_room(2, TableKind::Gpt),
+            100 * MIB - 2048 * 512 - 30 * MIB - 33 * 512
+        );
+        editor.entries[1].deleted = true;
+        assert_eq!(editor.fill_room(0, TableKind::Mbr), 30 * MIB);
+        editor.entries[1].deleted = false;
+        editor.entries[2].choice = crate::model::size_mode::SizeMode::FillRemaining;
+        editor.build_and_validate(&mbr_table(parts.as_slice()));
+        let want = 100 * MIB - 2048 * 512 - 30 * MIB;
+        assert!(editor.edits.iter().any(|e| matches!(
+            e,
+            PartitionTableEdit::ResizeEntry { index: 2, new_size_bytes } if *new_size_bytes == want
+        )));
+        assert!(editor
+            .status
+            .as_deref()
+            .unwrap_or("")
+            .contains("Resize Partitions..."));
     }
 
     #[test]
