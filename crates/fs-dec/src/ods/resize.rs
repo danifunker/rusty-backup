@@ -180,7 +180,7 @@ fn grow<R: Read + Write + Seek>(
         if new_size_bytes / BLOCK64 >= volsize {
             return Ok(None);
         }
-        return super::shrink::shrink(fs, new_blocks / c, log_cb);
+        return super::shrink::shrink(fs, new_size_bytes / BLOCK64, log_cb);
     }
     if new_blocks == volsize {
         log_cb("ODS-2: already this size");

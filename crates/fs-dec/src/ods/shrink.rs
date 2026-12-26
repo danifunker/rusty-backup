@@ -312,13 +312,17 @@ fn boot_sum(b: &[u8]) -> u64 {
 
 pub(super) fn shrink<R: Read + Write + Seek>(
     fs: &mut OdsFilesystem<R>,
-    new_n: u64,
+    dev_blocks: u64,
     log_cb: &mut impl FnMut(&str),
 ) -> Result<Option<OdsGrowPlan>, FilesystemError> {
     let bm = preflight(fs)?;
     let mut layout = read_layout(fs, &bm)?;
     let c = layout.cluster;
     let volsize = u32le(&bm.scb, SCB_VOLSIZE) as u64;
+    // Like INIT: the volume is the device, and a last partial cluster belongs to BADBLK.SYS.
+    let new_n = dev_blocks / c;
+    let partial = dev_blocks % c != 0;
+    let bits_n = new_n + partial as u64;
     if new_n == 0 {
         return Err(unsupported("a Files-11 volume needs at least one cluster"));
     }
@@ -328,7 +332,8 @@ pub(super) fn shrink<R: Read + Write + Seek>(
             "{e}; this volume shrinks to {floor} bytes at the least"
         ))
     })?;
-    let new_blocks = new_n * c;
+    let new_blocks = dev_blocks;
+    let data_end = new_n * c;
 
     // Copy each moving piece, whole clusters at a time.
     let mut buf = vec![0u8; (COPY_BLOCKS as usize) * BLOCK];
@@ -363,16 +368,22 @@ pub(super) fn shrink<R: Read + Write + Seek>(
     for (h, hdr) in layout.hdrs.iter_mut().enumerate() {
         let before = hdr.extents.clone();
         if hdr.fid == FID_BADBLK {
-            hdr.extents.retain(|x| x.lbn + x.count <= new_blocks);
+            hdr.extents.retain(|x| x.lbn + x.count <= data_end);
         }
         for x in hdr.extents.iter_mut() {
             x.lbn = moved(x.lbn);
+        }
+        if hdr.fid == FID_BADBLK && partial {
+            hdr.extents.push(super::Extent {
+                lbn: data_end,
+                count: c,
+            });
         }
         // VMS 7.3's ANALYZE wants BITMAP.SYS exactly as big as INIT makes it; 8.x preallocates.
         if hdr.fid == FID_BITMAP && hdr.extents.len() == 1 {
             let exact = |n: u64| (1 + n.div_ceil(BITS_PER_BLOCK)).div_ceil(c) * c;
             if hdr.extents[0].count == exact(layout.old_n) {
-                hdr.extents[0].count = exact(new_n);
+                hdr.extents[0].count = exact(bits_n);
             }
         }
         changed[h] = hdr.extents != before;
@@ -391,7 +402,7 @@ pub(super) fn shrink<R: Read + Write + Seek>(
     let header_lbn = |fid: u32| OdsFilesystem::<R>::vbn_to_lbn(&indexf, ibase + fid as u64);
 
     // The storage bitmap, rebuilt from what every header owns now.
-    let mut bits = vec![0u8; new_n.div_ceil(BITS_PER_BLOCK) as usize * BLOCK];
+    let mut bits = vec![0u8; bits_n.div_ceil(BITS_PER_BLOCK) as usize * BLOCK];
     for cl in 0..new_n {
         bits[(cl / 8) as usize] |= 1 << (cl % 8);
     }
@@ -404,13 +415,14 @@ pub(super) fn shrink<R: Read + Write + Seek>(
     }
     let bitmap = by_fid(FID_BITMAP).ok_or_else(|| bad("BITMAP.SYS is not in use"))?;
     let bitmap_at = layout.hdrs[bitmap].extents[0].lbn;
-    let needed = 1 + new_n.div_ceil(BITS_PER_BLOCK);
+    let needed = 1 + bits_n.div_ceil(BITS_PER_BLOCK);
     let mut scb = bm.scb;
     put32(&mut scb, SCB_VOLSIZE, new_blocks as u32);
     let spc = u32le(&scb, SCB_SECTORS) as u64 * u32le(&scb, SCB_TRACKS) as u64;
     let cyl = u32le(&scb, SCB_CYLINDERS) as u64;
+    // VMS 6.2's ANALYZE wants the geometry to hold the whole volume (CHKSCB otherwise).
     if spc > 0 && (cyl == volsize / spc || cyl == volsize.div_ceil(spc)) {
-        put32(&mut scb, SCB_CYLINDERS, (new_blocks / spc) as u32);
+        put32(&mut scb, SCB_CYLINDERS, new_blocks.div_ceil(spc) as u32);
     }
     seal(&mut scb);
     fs.write_raw(bitmap_at, &scb)?;

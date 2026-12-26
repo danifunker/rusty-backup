@@ -279,3 +279,9 @@ the engine (`part_tables::lvm::{aix,hpux}::resize_pv`) does the rest.
   `/usr/bin` and `/usr/lib` readable; grown to 2 GB, `chfs -a size=+400M /usr` takes the new space.
 - AIX 5.1's LVM record carries version 8 where 4.3.3's carries 1, over the same layout; the detector
   took only 1, so AIX 5.1 disks read as their PReP MBR until now.
+
+ODS-2 shrink, a later fix: VMS 6.2's ANALYZE flagged a shrunk volume whose size was not a whole
+number of clusters (CHKSCB, ALLOCCLR, FREESPADRIFT); 7.3 and 8.4 check neither. The volume now
+ends the way INIT ends it: `volsize` is the device's block count, the last partial cluster belongs
+to BADBLK.SYS, and the control block's cylinders cover the whole volume. A 6.2 disk shrunk to
+622.7 MiB checks clean.
