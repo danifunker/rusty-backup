@@ -296,6 +296,9 @@ pub fn resize_filesystem_for(
     if detected == "hpfs" {
         fs_hpfs::resize::resize_hpfs_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     }
+    if detected == "fep" {
+        fs_fep::fep::resize_fep_in_place(file, partition_offset, new_size_bytes, log_cb)?;
+    }
     Ok(())
 }
 
@@ -372,7 +375,7 @@ pub fn grow_limit_for(
 pub(crate) fn grow_reads_new_space<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> bool {
     !matches!(
         detect_filesystem_type(reader, partition_offset),
-        "fat" | "exfat" | "ufs" | "ods" | "os9" | "hpfs"
+        "fat" | "exfat" | "ufs" | "ods" | "os9" | "hpfs" | "fep"
     )
 }
 
@@ -403,7 +406,7 @@ pub enum InPlaceResize {
 /// [`in_place_resize_support`] checks separately.
 const IN_PLACE_RESIZABLE: &[&str] = &[
     "fat", "ntfs", "exfat", "hfs", "hfsplus", "ext", "btrfs", "efs", "efs_v1", "qdos", "affs",
-    "prodos", "human68k", "ufs", "ods", "os9", "hpfs",
+    "prodos", "human68k", "ufs", "ods", "os9", "hpfs", "fep",
 ];
 
 /// Classify the filesystem at `partition_offset` for in-place resizing.
@@ -484,6 +487,19 @@ pub fn in_place_resize_support<R: Read + Seek>(
     InPlaceResize::Unsupported(fs_display_name(detected))
 }
 
+/// A filesystem we cannot grow ourselves but whose own OS grows it once its partition is
+/// bigger, and how. Only grows: a shrink stays refused.
+pub fn grown_by_its_os<R: Read + Seek>(
+    reader: &mut R,
+    partition_offset: u64,
+) -> Option<&'static str> {
+    match detect_filesystem_type(reader, partition_offset) {
+        "xfs" => Some("xfs_growfs on its mount point (IRIX 5.3 and later, Linux)"),
+        "advfs" => Some("mount -u -o extend on its mount point (Tru64 5.1B)"),
+        _ => None,
+    }
+}
+
 /// The detailed reason behind an [`InPlaceResize::Unsupported`], where the filesystem gives one.
 pub fn in_place_resize_reason<R: Read + Seek>(
     reader: &mut R,
@@ -545,6 +561,7 @@ fn fs_display_name(detected: &str) -> &'static str {
         "jfs1" => "AIX JFS",
         "sun2tape" => "Sun QIC tape",
         "hpfs" => "HPFS",
+        "fep" => "Symbolics FEP",
         "ods" => "Files-11 ODS",
         "sysv" => "System V / Xenix",
         "advfs" => "AdvFS",
@@ -775,6 +792,10 @@ pub(crate) fn detect_filesystem_type<R: Read + Seek>(
     // first via the super block (sector 16) + spare block (sector 17) magics.
     if hpfs::looks_like_hpfs(reader, partition_offset) {
         return "hpfs";
+    }
+    // Symbolics FEP: a `LABL` label in block 0 and its copy one block on.
+    if fs_fep::fep::looks_like_fep(reader, partition_offset) {
+        return "fep";
     }
     // Tru64 AdvFS: magic 0x11081953 in the fake superblock at block 16, metadata page at block 32.
     if fs_dec::advfs::looks_like_advfs(reader, partition_offset) {
@@ -2360,6 +2381,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "fep" => Ok(Box::new(fs_fep::fep::FepFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "oric_jasmin" => Ok(Box::new(oric::OricFilesystem::open(
                     reader,
                     partition_offset,
@@ -2666,6 +2691,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "hpfs" => Ok(Box::new(hpfs::HpfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "fep" => Ok(Box::new(fs_fep::fep::FepFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),
@@ -3224,6 +3253,10 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                "fep" => Ok(Box::new(fs_fep::fep::FepFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
                 "sysv" => Ok(Box::new(fs_unix::sysv::SysvFilesystem::open(
                     reader,
                     partition_offset,
@@ -3442,6 +3475,10 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     partition_offset,
                 )?)),
                 "hpfs" => Ok(Box::new(hpfs::HpfsFilesystem::open(
+                    reader,
+                    partition_offset,
+                )?)),
+                "fep" => Ok(Box::new(fs_fep::fep::FepFilesystem::open(
                     reader,
                     partition_offset,
                 )?)),

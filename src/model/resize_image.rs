@@ -199,6 +199,8 @@ pub struct PartProbe {
     pub minimum: Option<u64>,
     /// A classic HFS volume's allocation block size, which caps how far it grows in place.
     pub hfs_block: Option<u32>,
+    /// A filesystem its own OS grows once the partition is bigger: the command to run.
+    pub os_grows: Option<String>,
 }
 
 /// Classic HFS (an MDB without an embedded HFS+ volume): its allocation block size.
@@ -228,7 +230,9 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
         let ts = p.partition_type_string.as_deref();
         let mut file = open_source(path)?;
         let hfs_block = classic_hfs_block(&mut file, p.byte_offset());
+        let os_grows = crate::fs::grown_by_its_os(&mut file, p.byte_offset()).map(String::from);
         let fixed = match crate::fs::in_place_resize_support(&mut file, p.byte_offset(), ts) {
+            InPlaceResize::Unsupported(_) if os_grows.is_some() => None,
             InPlaceResize::Unsupported(name) => Some(
                 crate::fs::in_place_resize_reason(&mut file, p.byte_offset())
                     .unwrap_or_else(|| name.to_string()),
@@ -236,6 +240,8 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
             _ => None,
         };
         let minimum = match fixed {
+            // It grows in its OS but never shrinks: its size now is its smallest.
+            None if os_grows.is_some() => Some(p.size_bytes),
             Some(_) => None,
             None => match crate::fs::partition_minimum_size(
                 open_source(path)?,
@@ -256,6 +262,7 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
             fixed,
             minimum,
             hfs_block,
+            os_grows,
         });
     }
     Ok(out)

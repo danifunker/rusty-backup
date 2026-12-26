@@ -54,7 +54,7 @@ headers and the summary changed, and the real operating system where we have it 
 |---|---|---|---|---|
 | `mister-decalpha/Windows/AlphaNT4_2GB.zip` | 2 GB to 4 GB, NTFS in logical 5 | clean (the source was not shut down cleanly: `$LogFile` has transactions to replay, before and after) | none (no NT emulator here) | Yes. Let NT run chkdsk once. |
 | `rs6000_mister/NT4_ppc_arc.img.zip` | 2 GB to 4 GB, NTFS in logical 6 | clean | none | Yes |
-| `MiSTer_Sun/.../Sun-2-1g-SunOS_4.img.zip` | 1 GB to 2 GB, `/usr` (slot 6); two `/usr` symlinks moved for the summary | clean | Solaris 9 cannot read SunOS 4.0's static-group format (its fsck rejects the original too) | Yes, with care: nothing else has judged a grown 4.0 volume |
+| `MiSTer_Sun/.../Sun-2-1g-SunOS_4.img.zip` | 1 GB to 2 GB, `/usr` (slot 6); two `/usr` symlinks moved for the summary | clean | Solaris 9 cannot read SunOS 4.0's static-group format (its fsck rejects the original too) | **No.** A Sun-2 addresses 1 GiB at most (its SCSI drivers send six-byte commands, 21-bit block numbers), and this disk is already 1 GiB. DiskDB should cap Sun-2 disks at 1 GiB. |
 | `MiSTer_Sun/.../Sun3-SunOS4_11_with-Bash.img.zip` | 1 GB to 2 GB, slot 6 (`/usr`); two symlinks (`/usr/boot`, `/usr/ucbinclude`) moved for the summary | clean | Solaris 9: every phase clean, but see the last-group note | Yes; run SunOS's own `fsck -n` first |
 | `MiSTer_Sun/.../sol8-ss20.zip` | 2.8 GB to 4 GB, slot 7 (`/home`) | clean | Solaris 9: fsck clean, a 64 MB write into the new space, fsck clean again | Yes |
 | `MiSTer_Sun/.../NeXTSTEP3-3-SPARC_Sun_FIrmware.zip` | 2,097,152,000 bytes to 2 GiB at most, the only partition (`/`), 1000 to 1024 groups | clean | NeXTSTEP 3.3 (68k, in Previous): fsck clean at 2 GiB; at 4 GiB it stops with CANNOT SEEK (see the 2 GiB note) | Yes, but it gains only about 50 MB |
@@ -165,7 +165,7 @@ Could grow, roughly in order of value for effort:
 | Minix | Free up to what its existing zone-bitmap blocks cover; past that the inode table would have to move | small / hard |
 | BeOS BFS | Its block bitmap follows the superblock, so it can only grow into room the bitmap already has | medium |
 | HP-UX HFS | The 4.3BSD static-group grower with HP's superblock; only useful outside LVM | medium |
-| XFS | `growfs`: new allocation groups with their headers and B+trees, v4 and v5 (CRCs) | hard |
+| XFS | `growfs`: new allocation groups with their headers and B+trees, v4 and v5 (CRCs) | hard. Meanwhile Resize Image grows the partition and says to run `xfs_growfs` in IRIX / Linux (`fs::grown_by_its_os`) |
 | JFS2 | `extendfs`: the block map grows and the inline log moves | hard |
 | AdvFS, VxFS, APFS | Domain / volume managers of their own | hard |
 
@@ -217,3 +217,21 @@ DiskDB's own small Apple-map resizer could then be replaced by `apply_apm_edits`
 - Not grown, and why: ADFS hard discs (adding zones moves the map to the new middle zone, which
   holds data, and RISC OS 3.10 on the Archie core reads at most 512 MB), Atari 8-bit hard disks
   (no APT table reader, and SpartaDOS / MyDOS are read-only here), ANDOS (detected only).
+
+## 8. Systems whose own OS finishes the grow, and the MiSTer core review (2026-12-26)
+
+Resize Image grows the partition around a filesystem we cannot grow when the filesystem's own OS
+can (`fs::grown_by_its_os`), and names the command: XFS (`xfs_growfs`, IRIX 5.3 and later) and
+AdvFS (`mount -u -o extend`, Tru64 5.1B). It never shrinks them.
+
+Hard-disk cores on the MiSTer wiki's computer list, and where each stands:
+
+| Core | Disks | Grow |
+|---|---|---|
+| SGI Indy | IRIX 5.3 EFS; XFS on 5.3 / 6.x | EFS in place; XFS by `xfs_growfs` after the partition grows |
+| IBM RS/6000 7248 | AIX 4.3.3 / 5.1 rootvg (JFS in AIX LVM); NT 4, Solaris, OS/2 for PowerPC | Not AIX: `chvg -g` is 5.2+ and refuses rootvg before 6.1 TL3, so the PV's new partitions would have to be written into the VGDA offline. The others grow |
+| HP 9000/715, /385 | HP-UX 10.20 / 11.11 (LVM + VxFS, `/stand` HFS); NetBSD | Not HP-UX LVM (`vgmodify` is an unsupported 11.11 patch); NetBSD grows |
+| DEC AlphaStation 200 | OpenVMS, NT 4, FreeBSD, Tru64 UFS / AdvFS | All but AdvFS in place; AdvFS by Tru64 itself |
+| Symbolics XL1200 | FEP | In place (new) |
+| Sun-2 | SunOS 4.0 | No: the Sun-2 addresses 1 GiB and the disks are already that size |
+| Archie, Atari 800, BK0011M, 3B1, Apple III, Lisa, BBC, SAM, TI-99, UKNC, Soyuz-Neon | small disks | Skipped: 512 MB or less |

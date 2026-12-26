@@ -407,6 +407,11 @@ pub(super) fn detect_superfloppy(
         let _ = reader.seek(SeekFrom::Start(0));
         return Some("HPFS".to_string());
     }
+    // A Symbolics FEP disk (XL1200 / Ivory): the whole disk is one FEP file system.
+    if fs_fep::fep::looks_like_fep(reader, 0) {
+        let _ = reader.seek(SeekFrom::Start(0));
+        return Some("FEP".to_string());
+    }
     // A bare System V / Xenix volume (superblock at byte 512).
     if fs_unix::sysv::looks_like_sysv(reader, 0) {
         let _ = reader.seek(SeekFrom::Start(0));

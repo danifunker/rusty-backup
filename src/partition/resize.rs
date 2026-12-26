@@ -673,6 +673,16 @@ fn preflight_resizable(
             InPlaceResize::Supported(name) => {
                 log_cb(&format!("Partition {}: {name}, resizable", plan.index));
             }
+            InPlaceResize::Unsupported(name)
+                if plan.new_size_bytes > plan.old_size_bytes
+                    && crate::fs::grown_by_its_os(file, offset).is_some() =>
+            {
+                let how = crate::fs::grown_by_its_os(file, offset).unwrap_or_default();
+                log_cb(&format!(
+                    "Partition {}: {name} keeps its size; grow it afterwards with {how}",
+                    plan.index
+                ));
+            }
             InPlaceResize::Unsupported(name) => {
                 bail!(
                     "Partition {} holds {name}, which cannot be resized in place. \

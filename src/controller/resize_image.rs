@@ -160,6 +160,8 @@ pub struct PartRow {
     pub fixed: Option<String>,
     /// Classic HFS: its allocation block size, which caps how far it grows in place.
     pub hfs_block: Option<u32>,
+    /// A filesystem its own OS grows afterwards: the command to run there.
+    pub os_grows: Option<String>,
     /// A bare volume: it is the whole disk, so it always fills it.
     pub whole: bool,
     pub mode: PartMode,
@@ -796,9 +798,13 @@ impl ResizeImageController {
                 let mut parts = Vec::new();
                 let rebuilt = self.rebuild_block(p.index);
                 if resized {
-                    let how = match rebuilt {
-                        Some(block) => format!("rebuilt with {} KiB blocks", block / 1024),
-                        None => "with its filesystem".to_string(),
+                    let os = row.and_then(|r| r.os_grows.as_deref());
+                    let how = match (rebuilt, os) {
+                        (Some(block), _) => format!("rebuilt with {} KiB blocks", block / 1024),
+                        (None, Some(cmd)) => {
+                            format!("(the partition only: then grow the filesystem with {cmd})")
+                        }
+                        (None, None) => "with its filesystem".to_string(),
                     };
                     parts.push(format!(
                         "{} -> {} {how}",
@@ -873,6 +879,7 @@ impl ResizeImageController {
                 minimum: source.plan.min_sizes.get(&p.index).copied(),
                 fixed: logical_blocker(p, parts.as_slice()),
                 hfs_block: None,
+                os_grows: None,
                 whole: engine::is_bare(&source.plan.table),
                 mode: match engine::is_bare(&source.plan.table) {
                     true => PartMode::Fill,
@@ -1190,6 +1197,7 @@ impl ResizeImageController {
                             r.fixed = p.fixed.or_else(|| r.fixed.take());
                             r.minimum = p.minimum.or(r.minimum);
                             r.hfs_block = p.hfs_block;
+                            r.os_grows = p.os_grows;
                         }
                     }
                 }
