@@ -36,6 +36,9 @@ The order is always: grow the image file (sparse), rewrite the table, grow the f
 | NeXT label | `next::set_partition_extent` and `next::grow_geometry` on the label buffer, `NextDiskLabel::stamp_checksum`, `next::write_copies`, then `resize_ufs_in_place` |
 | Solaris x86 VTOC in an MBR | `mbr_logical::resize_primary_entry` (the Solaris partition, when last), `solaris_x86::resize_geometry` and `set_slice` on the label sector, `stamp_checksum`, `write_label`, then `resize_ufs_in_place` |
 | OpenVMS (no table) | `resize_ods_in_place(file, 0, new_size, ..)` |
+| ProDOS `.2mg` (Apple IIgs) | `dsk_apple::twomg::resize_twomg_container(file, new_len)` (it moves the comment and creator chunks), then `fs_apple2::prodos::resize_prodos_in_place` at the header's `data_offset`; shrink in the other order |
+| FAT on MBR, AHDI or bare (MSX Nextor, ao486, ZX Next, Atari ST) | offer sizes up to `fs_pc::fat::fat_grow_limit(file, offset, cap)`, `cap` = `Some(32766)` on an AHDI disk (TOS reads no more clusters); the table, then `resize_fat_in_place` |
+| Human68k on an X68000 SASI / SCSI disk | offer sizes up to `fs_pc::human68k::human68k_grow_limit`; the X68k table, then `resize_human68k_in_place` |
 
 Swap that follows the grown slice: move its slot to start right after the new end, keeping its
 size; nothing in it needs copying (Sun, BSD and Solaris swap has no header). Linux swap (MBR type
@@ -140,6 +143,17 @@ MiSTer boot test answers both; run `ANALYZE/DISK_STRUCTURE DKA0:` after the firs
 Grow in place today: FAT12/16/32, NTFS, exFAT, HFS (up to its block size's limit; rebuilt past
 it), HFS+, ext2/3/4, btrfs, SGI EFS and EFS v1, AFFS, PFS3, SFS, ProDOS, Human68k, QDOS (QXL.WIN),
 **UFS1 and UFS2 (new)**, **ODS-2 (new)**. FreeBSD 15.1's `fsck_ffs` passed a FreeBSD UFS1 volume grown from 4 to 32 groups and a check-hashed UFS2 one from 4 to 16.
+
+Three fixes found by growing the MiSTer hard-disk formats with files on them:
+
+- **ProDOS** wrote the extra bitmap blocks a grow needs over whatever followed the bitmap, and left
+  them marked free. The bitmap now extends into free blocks or moves to a free run.
+- **`.2mg`** was grown as a raw file: the header kept its old size and the volume was never found.
+  Resize Image now resizes the container and the volume together.
+- **FAT** keeps its cluster size in place, so FAT12 and FAT16 stop at 4,084 and 65,524 clusters,
+  and an Atari partition at the 32,766 TOS reads. The grower capped silently while the partition
+  took the whole size; Resize Image now refuses past the limit and names it. A big-endian Human68k
+  volume was not capped at all and is now refused past 65,524 clusters.
 
 Could grow, roughly in order of value for effort:
 

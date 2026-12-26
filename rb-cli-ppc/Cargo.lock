@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "dsk-apple"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "fs-apple2"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "dirs",
@@ -893,7 +893,7 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "byteorder",

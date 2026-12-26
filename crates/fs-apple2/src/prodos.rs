@@ -1660,15 +1660,14 @@ impl<R: Read + Seek> Read for CompactProDosReader<R> {
 
 /// Resize a ProDOS filesystem in place.
 ///
-/// Updates `total_blocks` in the volume directory key block and, when growing,
-/// extends the volume bitmap so new blocks are marked free.
+/// Updates `total_blocks` and the volume bitmap. The bitmap must stay contiguous, so a grow
+/// that needs more bitmap blocks takes the free ones after it or moves it to a free run.
 pub fn resize_prodos_in_place(
     device: &mut (impl Read + Write + Seek),
     partition_offset: u64,
     new_total_bytes: u64,
     log: &mut impl FnMut(&str),
 ) -> anyhow::Result<()> {
-    // Read the volume directory key block (always at partition_offset + 1024).
     device.seek(SeekFrom::Start(partition_offset + 1024))?;
     let mut sector = [0u8; 512];
     device.read_exact(&mut sector)?;
@@ -1678,87 +1677,108 @@ pub fn resize_prodos_in_place(
         return Ok(());
     }
 
-    let old_total = u16::from_le_bytes([sector[41], sector[42]]);
-    let bitmap_pointer = u16::from_le_bytes([sector[39], sector[40]]);
-
-    // Count used blocks to guard against shrinking into data.
-    let bitmap_blocks_needed = (old_total as u32).div_ceil(4096) as usize;
-    let mut bitmap: Vec<u8> = Vec::with_capacity(bitmap_blocks_needed * 512);
-    {
-        for i in 0..bitmap_blocks_needed {
-            let offset = partition_offset + (bitmap_pointer as u64 + i as u64) * BLOCK_SIZE;
-            device.seek(SeekFrom::Start(offset))?;
-            // An unreadable bitmap block counts as fully used, never as the previous block's
-            // leftover bytes.
-            let mut bm_block = [0u8; 512];
-            if device.read_exact(&mut bm_block).is_err() {
-                bm_block = [0u8; 512];
-            }
-            bitmap.extend_from_slice(&bm_block);
-        }
-    }
-
-    // Files sit anywhere, so a shrink must stay above the highest used block, not the count.
-    let mut used_blocks = 0u32;
-    for block in 0..old_total as u32 {
-        if is_block_used(&bitmap, block) {
-            used_blocks = block + 1;
-        }
-    }
-
-    let new_total = ((new_total_bytes / BLOCK_SIZE) as u32).min(65535) as u16;
-
+    let old_total = u16::from_le_bytes([sector[41], sector[42]]) as u32;
+    let old_ptr = u16::from_le_bytes([sector[39], sector[40]]) as u32;
+    let new_total = ((new_total_bytes / BLOCK_SIZE) as u32).min(65535);
     if new_total == old_total {
         log("ProDOS: no resize needed");
         return Ok(());
     }
 
-    if (new_total as u32) < used_blocks {
-        log(&format!(
-            "ProDOS: cannot resize to {} blocks; blocks up to {} are in use - skipping",
-            new_total, used_blocks
-        ));
-        return Ok(());
+    let old_bm = old_total.div_ceil(4096);
+    let new_bm = new_total.div_ceil(4096);
+    let mut bitmap = vec![0u8; (old_bm.max(new_bm) * 512) as usize];
+    for i in 0..old_bm {
+        let offset = partition_offset + (old_ptr + i) as u64 * BLOCK_SIZE;
+        device.seek(SeekFrom::Start(offset))?;
+        let start = (i * 512) as usize;
+        // An unreadable bitmap block counts as fully used.
+        if device.read_exact(&mut bitmap[start..start + 512]).is_err() {
+            bitmap[start..start + 512].fill(0);
+        }
+    }
+    // Bits past the old end are not blocks: count them used until the new size frees them.
+    for block in old_total..old_bm * 4096 {
+        set_block_free(&mut bitmap, block, false);
     }
 
-    // Patch total_blocks in the key block and write it back.
-    let tb = new_total.to_le_bytes();
-    sector[41] = tb[0];
-    sector[42] = tb[1];
+    // Files sit anywhere, so a shrink must stay above the highest used block, not the count.
+    let in_bitmap = |b: u32| b >= old_ptr && b < old_ptr + old_bm;
+    let highest_used = (0..old_total)
+        .filter(|&b| is_block_used(&bitmap, b) && !in_bitmap(b))
+        .max()
+        .map_or(0, |b| b + 1);
+    if new_total < highest_used.max(old_ptr + new_bm) {
+        anyhow::bail!(
+            "ProDOS: cannot shrink to {} blocks; blocks up to {} are in use",
+            new_total,
+            highest_used.max(old_ptr + new_bm)
+        );
+    }
+
+    let mut ptr = old_ptr;
+    if new_total > old_total {
+        for block in old_total..new_total {
+            set_block_free(&mut bitmap, block, true);
+        }
+        if new_bm > old_bm {
+            let tail_free = (old_ptr + old_bm..old_ptr + new_bm)
+                .all(|b| b < new_total && !is_block_used(&bitmap, b));
+            if !tail_free {
+                ptr = (0..=new_total - new_bm)
+                    .find(|&s| (s..s + new_bm).all(|b| !is_block_used(&bitmap, b)))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("ProDOS: no {new_bm} free blocks in a row for the bitmap")
+                    })?;
+                for b in old_ptr..old_ptr + old_bm {
+                    set_block_free(&mut bitmap, b, true);
+                }
+                log(&format!(
+                    "ProDOS: volume bitmap moved from block {old_ptr} to {ptr}"
+                ));
+            }
+            for b in ptr..ptr + new_bm {
+                set_block_free(&mut bitmap, b, false);
+            }
+        }
+    } else {
+        for b in new_total..old_bm * 4096 {
+            set_block_free(&mut bitmap, b, false);
+        }
+        for b in old_ptr + new_bm..old_ptr + old_bm {
+            set_block_free(&mut bitmap, b, true);
+        }
+    }
+
+    // The bitmap goes down before the key block that points at it.
+    for i in 0..new_bm {
+        let offset = partition_offset + (ptr + i) as u64 * BLOCK_SIZE;
+        device.seek(SeekFrom::Start(offset))?;
+        let start = (i * 512) as usize;
+        device.write_all(&bitmap[start..start + 512])?;
+    }
+    sector[39..41].copy_from_slice(&(ptr as u16).to_le_bytes());
+    sector[41..43].copy_from_slice(&(new_total as u16).to_le_bytes());
     device.seek(SeekFrom::Start(partition_offset + 1024))?;
     device.write_all(&sector)?;
-
-    // If growing, mark new blocks as free (bit=1) in the bitmap.
-    if new_total > old_total {
-        let new_bitmap_blocks = (new_total as u32).div_ceil(4096) as usize;
-        bitmap.resize(new_bitmap_blocks * 512, 0);
-
-        for block in old_total as u32..new_total as u32 {
-            let byte_idx = (block / 8) as usize;
-            let bit_idx = 7 - (block % 8);
-            if byte_idx < bitmap.len() {
-                bitmap[byte_idx] |= 1 << bit_idx;
-            }
-        }
-
-        for i in 0..new_bitmap_blocks {
-            let offset = partition_offset + (bitmap_pointer as u64 + i as u64) * BLOCK_SIZE;
-            device.seek(SeekFrom::Start(offset))?;
-            let start = i * 512;
-            let end = (start + 512).min(bitmap.len());
-            let mut bm_block = [0u8; 512];
-            if start < bitmap.len() {
-                bm_block[..end - start].copy_from_slice(&bitmap[start..end]);
-            }
-            device.write_all(&bm_block)?;
-        }
-    }
 
     log(&format!(
         "ProDOS: resized from {} to {} blocks",
         old_total, new_total
     ));
     Ok(())
+}
+
+fn set_block_free(bitmap: &mut [u8], block: u32, free: bool) {
+    let byte_idx = (block / 8) as usize;
+    let mask = 1u8 << (7 - (block % 8));
+    if byte_idx < bitmap.len() {
+        if free {
+            bitmap[byte_idx] |= mask;
+        } else {
+            bitmap[byte_idx] &= !mask;
+        }
+    }
 }
 
 /// Validate a ProDOS filesystem structure and return any warnings.
@@ -2561,6 +2581,83 @@ mod tests {
         cursor.read_exact(&mut sector).unwrap();
         let new_total = u16::from_le_bytes([sector[41], sector[42]]);
         assert_eq!(new_total, 400);
+    }
+
+    fn grow_fixture(files: usize) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut disk = create_blank_prodos(4000 * 512, "GROW").unwrap();
+        let mut contents = Vec::new();
+        {
+            let mut fs = ProDosFilesystem::open(Cursor::new(&mut disk), 0).unwrap();
+            let root = fs.root().unwrap();
+            for i in 0..files {
+                let data: Vec<u8> = (0..40_000u32).map(|b| (b * 7 + i as u32) as u8).collect();
+                let name = format!("F{i}");
+                fs.create_file(
+                    &root,
+                    &name,
+                    &mut &data[..],
+                    data.len() as u64,
+                    &CreateFileOptions::default(),
+                )
+                .unwrap();
+                contents.push(data);
+            }
+            fs.sync_metadata().unwrap();
+        }
+        (disk, contents)
+    }
+
+    fn check_grown(disk: Vec<u8>, total: u16, contents: &[Vec<u8>]) -> u16 {
+        let mut fs = ProDosFilesystem::open(Cursor::new(disk), 0).unwrap();
+        let r = fs.fsck().unwrap().unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let root = fs.root().unwrap();
+        let entries = fs.list_directory(&root).unwrap();
+        for (i, want) in contents.iter().enumerate() {
+            let e = entries.iter().find(|e| e.name == format!("F{i}")).unwrap();
+            assert_eq!(&fs.read_file(e, usize::MAX).unwrap(), want);
+        }
+        let key = &fs.reader.get_ref()[1024..1536];
+        assert_eq!(u16::from_le_bytes([key[41], key[42]]), total);
+        u16::from_le_bytes([key[39], key[40]])
+    }
+
+    #[test]
+    fn a_grow_needing_more_bitmap_blocks_extends_it_into_free_blocks() {
+        let (mut disk, _) = grow_fixture(0);
+        disk.resize(20000 * 512, 0);
+        let mut c = Cursor::new(disk);
+        resize_prodos_in_place(&mut c, 0, 20000 * 512, &mut |_| {}).unwrap();
+        assert_eq!(check_grown(c.into_inner(), 20000, &[]), 6);
+    }
+
+    #[test]
+    fn a_grow_moves_the_bitmap_when_files_follow_it() {
+        let (mut disk, contents) = grow_fixture(3);
+        disk.resize(65536 * 512, 0);
+        let mut c = Cursor::new(disk);
+        resize_prodos_in_place(&mut c, 0, 65536 * 512, &mut |_| {}).unwrap();
+        assert_ne!(check_grown(c.into_inner(), 65535, &contents), 6);
+    }
+
+    #[test]
+    fn a_shrink_into_data_is_refused_and_writes_nothing() {
+        let (disk, _) = grow_fixture(3);
+        let mut c = Cursor::new(disk.clone());
+        assert!(resize_prodos_in_place(&mut c, 0, 100 * 512, &mut |_| {}).is_err());
+        assert!(c.into_inner() == disk);
+    }
+
+    #[test]
+    fn a_shrink_frees_the_bitmap_blocks_it_no_longer_needs() {
+        let (mut disk, contents) = grow_fixture(1);
+        disk.resize(20000 * 512, 0);
+        let mut c = Cursor::new(disk);
+        resize_prodos_in_place(&mut c, 0, 20000 * 512, &mut |_| {}).unwrap();
+        resize_prodos_in_place(&mut c, 0, 3000 * 512, &mut |_| {}).unwrap();
+        let mut disk = c.into_inner();
+        disk.truncate(3000 * 512);
+        check_grown(disk, 3000, &contents);
     }
 
     #[test]

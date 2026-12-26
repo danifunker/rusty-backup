@@ -1752,7 +1752,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dsk-apple"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "fs-apple2"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2521,14 +2521,14 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "byteorder",
  "disk-core",
  "encoding_rs",
  "tempfile",
- "zstd 0.14.5",
+ "zstd 0.13.6",
 ]
 
 [[package]]

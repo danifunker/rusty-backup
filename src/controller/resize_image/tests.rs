@@ -222,12 +222,17 @@ fn an_hfs_partition_past_its_limit_is_marked_for_a_rebuild() {
 #[test]
 fn a_bare_volume_grows_and_shrinks_with_its_disk() {
     let dir = tempfile::tempdir().unwrap();
-    let img = crate::controller::commander::blank_fat_image(dir.path());
+    let img = dir.path().join("vol.img");
+    std::fs::write(
+        &img,
+        fs_pc::fat::create_blank_fat(16 * MIB, Some("T")).unwrap(),
+    )
+    .unwrap();
     let mut c = wizard(&img);
     assert!(c.rows()[0].whole);
     assert_eq!(c.rows()[0].modes(), [PartMode::Fill]);
-    c.apply(A::SetDiskSize("3M".into()));
-    assert_eq!(c.final_sizes().unwrap(), [(0, 3 * MIB)]);
+    c.apply(A::SetDiskSize("24M".into()));
+    assert_eq!(c.final_sizes().unwrap(), [(0, 24 * MIB)]);
     assert_eq!(c.free_at_end(), Some(0));
     assert_eq!(c.live_error(), None);
     c.apply(A::SetSizeText {
@@ -253,14 +258,14 @@ fn a_bare_volume_grows_and_shrinks_with_its_disk() {
     });
     c.wait_idle();
     assert_eq!(c.outcome(), Some(&Ok(())), "{:?}", c.steps());
-    assert_eq!(std::fs::metadata(&img).unwrap().len(), 3 * MIB);
+    assert_eq!(std::fs::metadata(&img).unwrap().len(), 24 * MIB);
     assert!(c
         .after_checks()
         .iter()
         .all(|r| r.verdict == Some(Verdict::Clean)));
     // And back down: the volume shrinks first, then the file.
     let mut c = wizard(&img);
-    c.apply(A::SetDiskSize("2M".into()));
+    c.apply(A::SetDiskSize("20M".into()));
     c.apply(A::SetCheck(false));
     for _ in 0..3 {
         c.apply(A::Next);
@@ -275,7 +280,22 @@ fn a_bare_volume_grows_and_shrinks_with_its_disk() {
     });
     c.wait_idle();
     assert_eq!(c.outcome(), Some(&Ok(())), "{:?}", c.steps());
-    assert_eq!(std::fs::metadata(&img).unwrap().len(), 2 * MIB);
+    assert_eq!(std::fs::metadata(&img).unwrap().len(), 20 * MIB);
+}
+
+#[test]
+fn a_fat_volume_is_not_grown_past_what_its_clusters_reach() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = crate::controller::commander::blank_fat_image(dir.path());
+    let mut c = wizard(&img);
+    c.apply(A::SetDiskSize("3M".into()));
+    for _ in 0..3 {
+        c.apply(A::Next);
+        c.wait_idle();
+    }
+    assert_ne!(c.page(), Page::Review);
+    let err = c.plan_error().unwrap_or_default();
+    assert!(err.contains("the most clusters its FAT holds"), "{err}");
 }
 
 /// A Next pressed while the opening reads still run is kept and taken once they end.
@@ -371,14 +391,20 @@ fn the_last_logical_partition_fills_a_grown_disk() {
     assert_eq!(logical.byte_offset() + logical.size_bytes, 96 * MIB);
 }
 
-/// Grow the last of two FAT partitions on a `kind` disk from 64 to 96 MiB through the wizard.
+/// Grow the last of two FAT partitions on a `kind` disk from 64 to 96 MiB (80 on AHDI).
 fn grow_last_on(kind: TableKind) {
+    // TOS reads 32766 clusters: this fixture's last AHDI partition reaches 64 MiB.
+    let disk = if kind == TableKind::Atari {
+        "80M"
+    } else {
+        "96M"
+    };
     let dir = tempfile::tempdir().unwrap();
     let src = crate::controller::test_fixtures::fat_disk(dir.path(), kind, 64, &[16, 16]);
     let before = sizes(&src);
     let mut c = wizard(&src);
     let last = c.rows().last().unwrap().index;
-    c.apply(A::SetDiskSize("96M".into()));
+    c.apply(A::SetDiskSize(disk.into()));
     // The fixture puts FAT in every partition, which an RDB or X68k type checks as something else.
     c.apply(A::SetCheck(false));
     c.apply(A::Next);
@@ -417,4 +443,57 @@ fn the_last_partition_of_an_rdb_ahdi_or_x68k_disk_grows() {
     for kind in [TableKind::Rdb, TableKind::Atari, TableKind::X68k] {
         grow_last_on(kind);
     }
+}
+
+#[test]
+fn a_2mg_prodos_volume_grows_with_its_header_and_keeps_its_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("gs.2mg");
+    let vol = fs_apple2::prodos::create_blank_prodos(800 * 1024, "GS").unwrap();
+    let mut head = dsk_apple::twomg::build_twomg_header(vol.len() as u64);
+    head[0x20..0x24].copy_from_slice(&(64 + vol.len() as u32).to_le_bytes());
+    head[0x24..0x28].copy_from_slice(&4u32.to_le_bytes());
+    std::fs::write(&src, [&head[..], &vol, b"note"].concat()).unwrap();
+    let mut c = wizard(&src);
+    assert_eq!(c.disk_text(), "819200");
+    c.apply(A::SetDiskSize("32M".into()));
+    c.apply(A::Next);
+    c.wait_idle();
+    while c.page() != Page::Review {
+        assert!(c.can_next(), "{:?} {:?}", c.plan_error(), c.live_error());
+        c.apply(A::Next);
+        c.wait_idle();
+    }
+    c.apply(A::Start);
+    c.wait_idle();
+    assert_eq!(c.outcome(), Some(&Ok(())));
+    let out = std::fs::read(dir.path().join("gs-resized.2mg")).unwrap();
+    let hdr = dsk_apple::twomg::parse_twomg_header(&mut &out[..]).unwrap();
+    assert_eq!(hdr.data_length, 32 * MIB);
+    assert_eq!(&out[out.len() - 4..], b"note");
+    let key = &out[64 + 1024..64 + 1536];
+    assert_eq!(u16::from_le_bytes([key[41], key[42]]), 65535);
+}
+
+#[test]
+fn an_atari_partition_is_held_to_what_tos_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let src =
+        crate::controller::test_fixtures::fat_disk(dir.path(), TableKind::Atari, 64, &[16, 16]);
+    let mut c = wizard(&src);
+    let last = c.rows().last().unwrap().index;
+    c.apply(A::SetDiskSize("1G".into()));
+    c.apply(A::SetCheck(false));
+    c.apply(A::Next);
+    c.wait_idle();
+    c.apply(A::Next);
+    c.apply(A::SetMode {
+        index: last,
+        mode: PartMode::Fill,
+    });
+    c.apply(A::Next);
+    c.wait_idle();
+    assert_ne!(c.page(), Page::Review);
+    let err = c.plan_error().unwrap_or_default().to_string() + &c.live_error().unwrap_or_default();
+    assert!(err.contains("TOS reads 32766 clusters"), "{err}");
 }

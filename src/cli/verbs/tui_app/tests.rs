@@ -1182,7 +1182,13 @@ fn the_inspect_export_window_exports_and_hands_over_to_the_writer() {
 #[test]
 fn the_inspect_tools_expand_the_image_and_refuse_what_does_not_apply() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let img = crate::controller::commander::blank_fat_image(dir.path());
+    // FAT16, so the grow stays inside what its clusters reach.
+    let img = dir.path().join("vol.img");
+    std::fs::write(
+        &img,
+        fs_pc::fat::create_blank_fat(16 << 20, Some("T")).unwrap(),
+    )
+    .unwrap();
     let before = std::fs::metadata(&img).unwrap().len();
     let mut app = inspect_on(&img);
     // Expand Image opens Resize Image: the bare volume grows with its disk, as a copy.
@@ -1193,7 +1199,7 @@ fn the_inspect_tools_expand_the_image_and_refuse_what_does_not_apply() {
     for _ in 0..4 {
         ikey(&mut app, KeyCode::Backspace);
     }
-    ikeys(&mut app, "5M");
+    ikeys(&mut app, "20M");
     for _ in 0..3 {
         ikey(&mut app, KeyCode::Char('n'));
         wizard_settle(&mut app);
@@ -1203,7 +1209,7 @@ fn the_inspect_tools_expand_the_image_and_refuse_what_does_not_apply() {
     let w = &app.inspect.as_ref().unwrap().wizard;
     assert_eq!(w.outcome(), Some(&Ok(())), "{:?}", w.steps());
     let copy = w.output().expect("a copy");
-    assert_eq!(std::fs::metadata(&copy).unwrap().len(), 5 * 1024 * 1024);
+    assert_eq!(std::fs::metadata(&copy).unwrap().len(), 20 * 1024 * 1024);
     assert_eq!(std::fs::metadata(&img).unwrap().len(), before);
     ikey(&mut app, KeyCode::Esc);
     for k in ['B', 'w', 'i', 'u'] {

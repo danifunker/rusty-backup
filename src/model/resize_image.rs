@@ -156,9 +156,15 @@ pub fn is_chd(path: &Path) -> bool {
     crate::model::source_reader::is_chd_path(path)
 }
 
-/// The image's bytes as a disk (a CHD decoded as it is read).
+/// A 2MG's header, read off the raw file: its disk data starts at `data_offset`.
+pub fn twomg_header(path: &Path) -> Option<dsk_apple::twomg::TwoMgHeader> {
+    let mut file = std::fs::File::open(path).ok()?;
+    dsk_apple::twomg::parse_twomg_header(&mut file)
+}
+
+/// The image's bytes as a disk (a CHD decoded as it is read, a 2MG without its header).
 fn open_source(path: &Path) -> Result<Box<dyn crate::rbformats::ReadSeek>> {
-    match is_chd(path) {
+    match is_chd(path) || twomg_header(path).is_some() {
         true => crate::model::source_reader::open_read(path),
         false => Ok(Box::new(
             std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?,
@@ -171,6 +177,9 @@ pub fn disk_size_of(path: &Path) -> Result<(u64, bool)> {
     if is_chd(path) {
         let mut r = open_source(path)?;
         return Ok((r.seek(SeekFrom::End(0))?, false));
+    }
+    if let Some(hdr) = twomg_header(path) {
+        return Ok((hdr.data_length, false));
     }
     let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let len = file.seek(SeekFrom::End(0))?;
@@ -343,6 +352,9 @@ pub struct Layout {
     pub plans: Vec<crate::partition::resize::PartitionResizePlan>,
     /// Where the last partition ends once resized.
     pub data_end: u64,
+    /// A 2MG source: where its disk data starts. The volume and the header resize together.
+    #[serde(default)]
+    pub twomg_offset: Option<u64>,
 }
 
 /// The free space a resize needs where it writes, and how much there is.
@@ -433,11 +445,16 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
     };
     let mut file = open_source(&req.source)?;
     let len = file.seek(SeekFrom::End(0))?;
-    let is_vhd = chd.is_none() && detect_vhd(&mut file, len);
-    let old_disk_size = match is_vhd {
-        true => len - SECTOR,
-        false => len,
+    let twomg = twomg_header(&req.source);
+    let is_vhd = chd.is_none() && twomg.is_none() && detect_vhd(&mut file, len);
+    let old_disk_size = match (&twomg, is_vhd) {
+        (Some(h), _) => h.data_length,
+        (None, true) => len - SECTOR,
+        (None, false) => len,
     };
+    if twomg.is_some() && !is_bare(&req.table) {
+        bail!("a 2MG holds one volume; this one holds a partition table");
+    }
     if req.disk_size % SECTOR != 0 {
         bail!("the disk size must be a whole number of 512-byte sectors");
     }
@@ -500,6 +517,30 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
             );
         }
     }
+    // FAT keeps its cluster size in place, so its width (and TOS's 32766) caps the grow.
+    let tos = matches!(req.table, PartitionTable::Ahdi(_));
+    for r in plans.iter().filter(|r| r.new_size_bytes > r.old_size_bytes) {
+        let at = r.old_start_lba * SECTOR;
+        let limit = match fs_pc::fat::fat_grow_limit(&mut file, at, tos.then_some(32766))? {
+            Some(l) => Some((
+                l,
+                if tos {
+                    "TOS reads 32766 clusters"
+                } else {
+                    "the most clusters its FAT holds"
+                },
+            )),
+            None => fs_pc::human68k::human68k_grow_limit(&mut file, at)?.map(|l| (l, "FAT16")),
+        };
+        if let Some((limit, why)) = limit.filter(|(l, _)| r.new_size_bytes > *l) {
+            bail!(
+                "partition {} grows to {} at most: {} at its cluster size",
+                r.index + 1,
+                format_size(limit),
+                why
+            );
+        }
+    }
     let patched: Vec<_> = plans
         .iter()
         .filter(|p| !req.rebuild.iter().any(|(i, _)| *i == p.index))
@@ -522,6 +563,7 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
         space,
         plans,
         data_end,
+        twomg_offset: twomg.map(|h| h.data_offset),
     })
 }
 
@@ -572,17 +614,21 @@ pub fn steps(req: &ResizeImageRequest, layout: &Layout) -> Vec<Step> {
     if !req.rebuild.is_empty() {
         steps.push(Step::Rebuild);
     }
-    if req.disk_size > layout.old_disk_size {
+    let twomg = layout.twomg_offset.is_some();
+    if req.disk_size > layout.old_disk_size && !twomg {
         steps.push(Step::Grow);
     }
-    if !layout.plans.is_empty() {
+    // A 2MG's header and volume take the new size together, in the one step.
+    if !layout.plans.is_empty() || (twomg && req.disk_size != layout.old_disk_size) {
         steps.push(Step::Partitions);
     }
     if !req.rebuild.is_empty() {
         steps.push(Step::Place);
     }
     // A VHD resize writes a footer at the last partition's end, which Finish clears.
-    if req.disk_size != layout.old_disk_size || (layout.is_vhd && !layout.plans.is_empty()) {
+    if !twomg
+        && (req.disk_size != layout.old_disk_size || (layout.is_vhd && !layout.plans.is_empty()))
+    {
         steps.push(Step::Finish);
     }
     if req.check_after {
@@ -745,7 +791,17 @@ fn run_step(
         Step::Partitions if is_bare(&req.table) => {
             // No table to edit: the volume itself takes the new size (the file grew first).
             let mut file = open_rw(target)?;
-            crate::fs::resize_filesystem_for(&mut file, 0, req.disk_size, &mut log)?;
+            match layout.twomg_offset {
+                Some(base) if req.disk_size > layout.old_disk_size => {
+                    dsk_apple::twomg::resize_twomg_container(&mut file, req.disk_size)?;
+                    crate::fs::resize_filesystem_for(&mut file, base, req.disk_size, &mut log)?;
+                }
+                Some(base) => {
+                    crate::fs::resize_filesystem_for(&mut file, base, req.disk_size, &mut log)?;
+                    dsk_apple::twomg::resize_twomg_container(&mut file, req.disk_size)?;
+                }
+                None => crate::fs::resize_filesystem_for(&mut file, 0, req.disk_size, &mut log)?,
+            }
             file.flush()?;
             Ok(format!("the volume, to {}", format_size(req.disk_size)))
         }
