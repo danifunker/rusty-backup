@@ -47,6 +47,7 @@ const IAU_COUNTS_RIBFREE: usize = 0x10;
 /// Structural inode types, in the mode's high bits.
 const IFEMP: u32 = 0o2400000000;
 const IFAUS: u32 = 0o2600000000;
+const IFEAU: u32 = 0o2500000000;
 const IFTYPE: u32 = !0o7777;
 /// One extent-map piece: 512 bytes describing 2048 blocks; an AU's map is 8 KiB.
 const PIECE_BLOCKS: u64 = 2048;
@@ -325,6 +326,8 @@ pub struct VxfsEditor<R: Read + Write + Seek + Send> {
     aus: Inode,
     /// Every AU's extent map, as read, with level-0 edits applied.
     maps: Vec<u8>,
+    /// AUs the `IFEAU` state file marks wholly free: they keep no map and are never allocated from.
+    free_aus: Vec<bool>,
     dirty: Vec<bool>,
     iau: Inode,
     iau_bitmap: Vec<u8>,
@@ -387,7 +390,7 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
 
         // The extent map and AU summary are found by type in the structural list.
         let st_count = st.size / INODE_SIZE;
-        let (mut emap, mut aus) = (None, None);
+        let (mut emap, mut aus, mut eau) = (None, None, None);
         for ino in 0..st_count as u32 {
             let i = {
                 let r = fs.raw_inode(&st, ino)?;
@@ -396,6 +399,7 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
             match i.mode & IFTYPE {
                 IFEMP if emap.is_none() => emap = Some(i),
                 IFAUS if aus.is_none() => aus = Some(i),
+                IFEAU if eau.is_none() => eau = Some(i),
                 _ => {}
             }
         }
@@ -406,6 +410,13 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
         })?;
         let mut maps = vec![0u8; nau as usize * AU_MAP_BYTES];
         fs.read_inode_range(&emap, 0, &mut maps)?;
+        let mut eau_bits = vec![0u8; nau.div_ceil(4) as usize];
+        if let Some(e) = &eau {
+            fs.read_inode_range(e, 0, &mut eau_bits)?;
+        }
+        let free_aus = (0..nau as usize)
+            .map(|au| (eau_bits[au / 4] >> (6 - 2 * (au % 4))) & 3 == 3)
+            .collect();
 
         let iau = {
             let r = fs.raw_inode(&st, iau_ino)?;
@@ -425,6 +436,7 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
             emap,
             aus,
             maps,
+            free_aus,
             dirty: vec![false; nau as usize],
             iau,
             iau_bitmap,
@@ -903,7 +915,22 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
         let (secs, usec) = now();
         let mut efree = [0u64; 32];
         let mut free = 0u64;
-        for au in 0..self.nau as usize {
+        // A run of wholly free AUs counts its blocks and one extent at the order of its length.
+        let mut run = 0u64;
+        for au in 0..=self.nau as usize {
+            if au < self.nau as usize && self.free_aus[au] {
+                let end = ((au as u64 + 1) * self.aulen).min(self.fs.total_blocks);
+                run += end - au as u64 * self.aulen;
+                continue;
+            }
+            if run > 0 {
+                free += run;
+                efree[(63 - run.leading_zeros()).min(31) as usize] += 1;
+                run = 0;
+            }
+            if au == self.nau as usize {
+                break;
+            }
             let range = au * AU_MAP_BYTES..(au + 1) * AU_MAP_BYTES;
             let (map, cnt) = regen_au(&self.maps[range.clone()]);
             free += (0..16)
@@ -1194,6 +1221,9 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for VxfsEditor<R> {
         Ok(free * self.fs.bsize)
     }
 }
+
+#[path = "vxfs_trim.rs"]
+pub mod trim;
 
 #[cfg(test)]
 mod tests {

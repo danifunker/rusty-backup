@@ -301,3 +301,14 @@ block's size at byte 208), and paging space goes to 64 MiB. AIX 4.3.3: `/` 1016 
 2344 -> 784 MiB, disk 4 GB -> 1,119 MB; checked on the RS/6000 core with `fsck -n`, a read of every
 file, and `chfs` growing the trimmed `/usr`. AIX 5.1 (its LVs already tight): 831 MB, paging cut.
 A JFS that holds data in its last groups (no relocation yet) keeps its size.
+
+HP-UX LVs shrink too (2026-12-27). VxFS spreads files over the whole volume, so its tail is never
+empty: `fs_unix::vxfs_edit::trim::shrink` moves every run past the new end into free runs below it
+(largest first, each whole), rewrites the pointers where each record or indirect block now sits,
+then the maps, AU states, superblock and its backups, and device record (facts in
+`docs/vxfs-layout4-write-notes.md`). Each VxFS LV keeps 10% of what it holds (16 MiB at least),
+since HP-UX 11.11 cannot grow a mounted VxFS without OnlineJFS. The MiSTer HP 715's 8 GB 11.11 disk
+(3 GB of data) goes to 4.4 GB: `/opt` 2924 -> 2104 MiB with 19,349 runs moved, `/usr` 2224 -> 1220,
+`/var` 756 -> 276, `/` 200 -> 104. HP-UX 11.11's `fsck -F vxfs -o full -n` passes on all of them,
+they mount, and every file reads back identical. Swap and the HFS `/stand` keep their size. The
+disk itself does not boot under QEMU (its boot data names the 715's SCSI path), shrunk or not.

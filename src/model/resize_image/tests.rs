@@ -340,3 +340,48 @@ fn not_enough_free_space_is_refused_before_a_write() {
     let err = plan(&request(&path, 1 << 30, &[])).unwrap_err();
     assert!(format!("{err:#}").contains("this needs about"), "{err:#}");
 }
+
+/// A VxFS layout-4 volume HP-UX 11.11's mkfs made, unpacked.
+fn hpux_vxfs(name: &str) -> Vec<u8> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let packed = std::fs::read(root.join("tests/fixtures/vxfs").join(name)).unwrap();
+    zstd::decode_all(packed.as_slice()).unwrap()
+}
+
+fn vxfs_files(img: &[u8]) -> Vec<(String, Vec<u8>)> {
+    use disk_core::filesystem::Filesystem;
+    let mut fs =
+        fs_unix::vxfs::VxfsFilesystem::open(std::io::Cursor::new(img.to_vec()), 0).unwrap();
+    let mut out = Vec::new();
+    let mut todo = vec![fs.root().unwrap()];
+    while let Some(dir) = todo.pop() {
+        for e in fs.list_directory(&dir).unwrap() {
+            if e.is_directory() {
+                todo.push(e);
+            } else {
+                let data = fs.read_file(&e, usize::MAX).unwrap();
+                out.push((e.path.clone(), data));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_vxfs_volume_shrinks_with_its_extents_and_counts_in_step() {
+    use fs_unix::vxfs_edit::trim::{shrink, trim_info};
+    for name in ["hpux1111_lab1k.img.zst", "hpux1111_lab8k.img.zst"] {
+        let mut img = hpux_vxfs(name);
+        let before = vxfs_files(&img);
+        let t = trim_info(std::io::Cursor::new(&mut img), 0).unwrap();
+        assert!(t.min_blocks < t.blocks, "{name}: {t:?}");
+        let r = shrink(std::io::Cursor::new(&mut img), 0, t.min_blocks, &mut |_| {}).unwrap();
+        assert_eq!(r.new_blocks, t.min_blocks);
+        img.truncate((t.min_blocks * t.bsize) as usize);
+        // The counts the shrink rewrote agree with the maps again, and every file reads the same.
+        let again = trim_info(std::io::Cursor::new(&mut img), 0).unwrap();
+        assert_eq!(again.blocks, t.min_blocks, "{name}");
+        assert_eq!(vxfs_files(&img), before, "{name}");
+    }
+}

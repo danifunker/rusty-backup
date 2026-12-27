@@ -338,6 +338,49 @@ impl PvLayout {
     }
 }
 
+/// Shrink LV `lv` (its 1-based number, `lvolN`) to `new_extents`: the extents past it become free
+/// in both VGDA copies. Its data must already fit.
+pub fn shrink_lv<F: Read + Write + Seek>(f: &mut F, lv: u32, new_extents: u32) -> io::Result<()> {
+    let mut l = PvLayout::read(f)?;
+    let h16 = |v: &[u8], o: usize| u16::from_be_bytes([v[o], v[o + 1]]);
+    let max_lvs = h16(&l.vgda, 16) as u32;
+    let e = KIB as usize + (lv.max(1) as usize - 1) * 16;
+    let old = h16(&l.vgda, e) as u32;
+    if lv == 0 || lv > max_lvs || old == 0 || new_extents == 0 || new_extents > old {
+        return Err(invalid(format!(
+            "lvol{lv} cannot go from {old} to {new_extents} extents"
+        )));
+    }
+    for pe in 0..l.pe_count {
+        let at = l.pv + 16 + pe * 4;
+        if h16(&l.vgda, at) as u32 == lv && h16(&l.vgda, at + 2) as u32 >= new_extents {
+            l.vgda[at..at + 4].fill(0);
+        }
+    }
+    l.vgda[e..e + 2].copy_from_slice(&(new_extents as u16).to_be_bytes());
+    l.write_vgda(f)
+}
+
+impl PvLayout {
+    /// Both VGDA copies, with a newer stamp and, on 11.x, the checksum balanced again.
+    fn write_vgda<F: Write + Seek>(&mut self, f: &mut F) -> io::Result<()> {
+        let secs = u32::from_be_bytes([self.vgda[0], self.vgda[1], self.vgda[2], self.vgda[3]])
+            .wrapping_add(1);
+        let t = self.vgda.len() - KIB as usize;
+        self.vgda[0..4].copy_from_slice(&secs.to_be_bytes());
+        self.vgda[t..t + 4].copy_from_slice(&secs.to_be_bytes());
+        if self.summed {
+            self.vgda[t + 20..t + 24].fill(0);
+            let fix = 0u32.wrapping_sub(word_sum(&self.vgda));
+            self.vgda[t + 20..t + 24].copy_from_slice(&fix.to_be_bytes());
+        }
+        for kib in self.vgda_kib {
+            write_at(f, kib * KIB, &self.vgda)?;
+        }
+        f.flush()
+    }
+}
+
 /// The bad-block directory's size pvcreate gives a disk of `kib`, one entry per 8 MiB less one.
 fn defects_for(kib: u64) -> u64 {
     (kib >> 13).saturating_sub(1)
@@ -351,7 +394,19 @@ fn word_sum(b: &[u8]) -> u32 {
 
 /// The smallest and largest disk sizes the single-disk volume group on `f` can be resized to.
 pub fn pv_bounds<F: Read + Seek>(f: &mut F) -> io::Result<PvBounds> {
-    let l = PvLayout::read(f)?;
+    pv_bounds_with(f, &[])
+}
+
+/// [`pv_bounds`] once each `(LV, extents)` in `shrunk` has been cut to that many.
+pub fn pv_bounds_with<F: Read + Seek>(f: &mut F, shrunk: &[(u32, u32)]) -> io::Result<PvBounds> {
+    let mut l = PvLayout::read(f)?;
+    for e in l.map.iter_mut() {
+        if let Some((lv, le)) = *e {
+            if shrunk.iter().any(|&(s, n)| s == lv as u32 && le >= n) {
+                *e = None;
+            }
+        }
+    }
     Ok(PvBounds {
         floor: l.disk_for(l.floor()) * KIB,
         ceiling: l.disk_for(l.max_pe) * KIB,
@@ -684,6 +739,24 @@ mod tests {
         }
         let floor = pv_bounds(&mut Cursor::new(d.clone())).unwrap().floor;
         assert_eq!(floor, (1024 + 3 * 64 + 1) * 1024, "lvol1 stays where it is");
+    }
+
+    #[test]
+    fn shrink_lv_frees_its_tail_extents_and_keeps_the_checksum() {
+        let map = [(1, 0), (2, 0), (2, 1), (2, 2), (3, 0)];
+        let d = full_pv(&map, 5, true);
+        let mut c = Cursor::new(d);
+        let before = pv_bounds(&mut c).unwrap().floor;
+        let after = pv_bounds_with(&mut c, &[(2, 1)]).unwrap().floor;
+        assert_eq!(before - after, 2 * 64 * 1024);
+        shrink_lv(&mut c, 2, 1).unwrap();
+        let lvm = HpuxLvm::detect(&mut c).unwrap();
+        let lvol2 = &lvm.volumes[1].1;
+        assert_eq!((lvol2.size_bytes, lvol2.complete), (64 * 1024, true));
+        let d = c.into_inner();
+        assert_eq!(word_sum(&d[128 * 1024..166 * 1024]), 0);
+        assert_eq!(&d[128 * 1024..166 * 1024], &d[176 * 1024..214 * 1024]);
+        assert!(shrink_lv(&mut Cursor::new(d), 2, 2).is_err(), "never grows");
     }
 
     #[test]

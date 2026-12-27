@@ -76,3 +76,25 @@ bit per block) at +0x000 (256 bytes), level 1 (pairs) at +0x100, level 2 at
   replica (97), with the IAU bitmap and the fileset header following.
 - The intent log takes many records per operation; on a clean volume
   (`clean 0x5a`) nothing replays it, so a writer leaves it untouched.
+
+## Shrinking (`fs_unix::vxfs_edit::trim`, 2026-12-27)
+
+Read off the MiSTer HP 715's HP-UX 11.11 disk (8 KiB blocks, 256 MiB AUs) and checked with its
+`fsck -F vxfs -o full` under QEMU:
+
+- **AU state file** (structural inode type `IFEAU`, 0o25, inode 32): 2 bits per AU, MSB first. 3
+  marks a wholly free AU, which keeps no extent map (all zero) and no AU summary counts. The free
+  count is the live maps' level-0 bits plus every free AU's blocks.
+- **`efree[]`** has 32 entries. A run of free AUs counts once, at the order of its length (three
+  free 32768-block AUs are one order-16 extent).
+- **Superblock checksum** (+0xbc): the 32-bit sum of the first 47 words, which include the size
+  (+36) and data size (+40). Free counts (+0xc0 on) are outside it.
+- **Device record** (`IFDEV`, inode 8 and replica 40): magic `0xa514fcf5`, the sum of its other
+  words at +4, the size in blocks at +12.
+- **Label inode** (`IFLAB`, 33): its first extent is a negative block number (-3, 2 blocks) and its
+  others hold backup superblocks, whose size, data size, OLT location and checksum follow the
+  primary's.
+- **OLT**: `vs_oltext[2]` (+368, +372) point at the table and its replica, which can move; its
+  inode-list record names the initial inode-list extents by block, so those stay.
+- Blocks past the end of a partial last AU are clear (in use) in its map.
+- An `ORG_EXT4` file's extents past its size can hold stale data: walk only what the size reaches.

@@ -108,7 +108,7 @@ pub struct LvTrim {
     pub name: String,
     pub lps: u32,
     pub new_lps: u32,
-    /// The JFS groups the filesystem keeps; `None` for paging space.
+    /// The groups an AIX JFS keeps, or the blocks an HP-UX VxFS keeps; `None` for paging space.
     pub jfs_ags: Option<u64>,
 }
 
@@ -147,9 +147,45 @@ pub fn aix_lv_trims<R: Read + Seek>(table: &PartitionTable, file: &mut R) -> Vec
     out
 }
 
+/// Free space an HP-UX VxFS keeps through a shrink: HP-UX 11.11 cannot grow it while mounted.
+fn hpux_headroom(used: u64) -> u64 {
+    (used / 10).max(16 << 20)
+}
+
+/// The HP-UX LVs a shrink can cut: each VxFS to its smallest plus headroom, with its extents moved.
+pub fn hpux_lv_trims<R: Read + Seek + Send>(table: &PartitionTable, file: &mut R) -> Vec<LvTrim> {
+    let PartitionTable::HpuxLvm(lvm) = table else {
+        return Vec::new();
+    };
+    let pe = lvm.pe_size;
+    let mut out = Vec::new();
+    for (lv, vol) in lvm.volumes.iter().filter(|(_, v)| v.complete) {
+        let mut r = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+        if fs_unix::vxfs::detect(&mut r, 0).is_none() {
+            continue;
+        }
+        let Ok(t) = fs_unix::vxfs_edit::trim::trim_info_ro(r, 0) else {
+            continue;
+        };
+        let used = t.min_blocks * t.bsize;
+        let new_bytes = (used + hpux_headroom(used)).div_ceil(pe) * pe;
+        let (lps, new_lps) = ((vol.size_bytes / pe) as u32, (new_bytes / pe) as u32);
+        if new_lps < lps {
+            out.push(LvTrim {
+                lv: *lv,
+                name: vol.name.clone(),
+                lps,
+                new_lps,
+                jfs_ags: Some(new_bytes / t.bsize),
+            });
+        }
+    }
+    out
+}
+
 /// The smallest and largest disk a volume group's physical volume takes; an AIX group's smallest
 /// counts its JFS LVs trimmed and its paging space cut.
-pub fn volume_group_bounds<R: Read + Seek>(
+pub fn volume_group_bounds<R: Read + Seek + Send>(
     table: &PartitionTable,
     file: &mut R,
     disk_size: u64,
@@ -162,7 +198,13 @@ pub fn volume_group_bounds<R: Read + Seek>(
                 .collect();
             part_tables::lvm::aix::pv_bounds_with(file, disk_size, &cut)?
         }
-        PartitionTable::HpuxLvm(_) => part_tables::lvm::hpux::pv_bounds(file)?,
+        PartitionTable::HpuxLvm(_) => {
+            let cut: Vec<(u32, u32)> = hpux_lv_trims(table, file)
+                .iter()
+                .map(|t| (t.lv, t.new_lps))
+                .collect();
+            part_tables::lvm::hpux::pv_bounds_with(file, &cut)?
+        }
         _ => bail!("not a volume group"),
     };
     // Whole MiB, so the smallest and largest sizes can be typed back as they read.
@@ -228,7 +270,30 @@ fn resize_volume_group(
             }
             part_tables::lvm::aix::resize_pv(file, old, new, log)?
         }
-        PartitionTable::HpuxLvm(_) => part_tables::lvm::hpux::resize_pv(file, new, log)?,
+        PartitionTable::HpuxLvm(lvm) => {
+            if new < part_tables::lvm::hpux::pv_bounds(file)?.floor {
+                for t in hpux_lv_trims(table, file) {
+                    let vol = &lvm
+                        .volumes
+                        .iter()
+                        .find(|(n, _)| *n == t.lv)
+                        .expect("listed")
+                        .1;
+                    let blocks = t.jfs_ags.expect("a VxFS trim");
+                    let w = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+                    fs_unix::vxfs_edit::trim::shrink(w, 0, blocks, log)
+                        .with_context(|| format!("shrink {}", t.name))?;
+                    part_tables::lvm::hpux::shrink_lv(file, t.lv, t.new_lps)?;
+                    log(&format!(
+                        "{}: {} MiB -> {} MiB (VxFS shrunk)",
+                        t.name,
+                        (t.lps as u64 * lvm.pe_size) >> 20,
+                        (t.new_lps as u64 * lvm.pe_size) >> 20
+                    ));
+                }
+            }
+            part_tables::lvm::hpux::resize_pv(file, new, log)?
+        }
         _ => bail!("not a volume group"),
     }
     Ok(())
