@@ -1135,7 +1135,8 @@ pub fn export_clonezilla_disk(
         partition_sizes,
         progress_cb,
         &cancel_check,
-        &mut log_cb,
+        // A closure, not `&mut log_cb`: mrustc can't build a dyn vtable for a borrowed closure.
+        |m: &str| log_cb(m),
     )?;
     let result = if matches!(
         format,
