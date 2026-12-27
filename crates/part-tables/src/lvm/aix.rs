@@ -327,7 +327,23 @@ impl PvLayout {
 
 /// The smallest and largest disk sizes the single-disk volume group on `f` can be resized to.
 pub fn pv_bounds<F: Read + Seek>(f: &mut F, disk_bytes: u64) -> io::Result<PvBounds> {
-    let l = PvLayout::read(f, disk_bytes)?;
+    pv_bounds_with(f, disk_bytes, &[])
+}
+
+/// [`pv_bounds`] once each `(LV, partitions)` in `shrunk` has been cut to that many.
+pub fn pv_bounds_with<F: Read + Seek>(
+    f: &mut F,
+    disk_bytes: u64,
+    shrunk: &[(u32, u32)],
+) -> io::Result<PvBounds> {
+    let mut l = PvLayout::read(f, disk_bytes)?;
+    for e in l.map.iter_mut() {
+        if let Some((lv, lp)) = *e {
+            if shrunk.iter().any(|&(s, n)| s == lv as u32 && lp > n) {
+                *e = None;
+            }
+        }
+    }
     Ok(PvBounds {
         floor: l.disk_for(l.floor()) * SECTOR,
         ceiling: l.disk_for(l.max_pps) * SECTOR,
@@ -405,6 +421,82 @@ pub fn resize_pv<F: Read + Write + Seek>(
         l.pp_count
     ));
     Ok(())
+}
+
+/// Byte offset in an LV's control block (its first sector) of the LV's size in partitions.
+const LVCB_LPS: usize = 208;
+
+/// The kind an LV's control block records (`jfs`, `paging`, `jfslog`, `boot`), if it has one.
+pub fn lv_kind<R: Read + Seek>(f: &mut R, vol: &LogicalVolume) -> Option<String> {
+    let (start, _) = *vol.runs.first()?;
+    let head = read_at(f, start, 32).ok()?;
+    if &head[0..8] != b"AIX LVCB" {
+        return None;
+    }
+    let kind = head[10..20].split(|&b| b == 0).next()?;
+    Some(String::from_utf8_lossy(kind).into_owned())
+}
+
+/// Shrink LV `lv` (its 1-based number) to `new_lps` partitions: the ones past it become free in
+/// both VGDA copies, and the LV's control block takes the new size. Its data must already fit.
+pub fn shrink_lv<F: Read + Write + Seek>(f: &mut F, lv: u32, new_lps: u32) -> io::Result<()> {
+    let rec = read_at(f, LVM_RECORD_SECTOR * SECTOR, 512)?;
+    if &rec[0..4] != b"_LVM" || !known_version(&rec) {
+        return Err(invalid("no AIX LVM record at sector 7".into()));
+    }
+    let vgda_len = (be32(&rec, 24) as u64).min(MAX_VGDA_SECTORS);
+    let psns = [be32(&rec, 28) as u64, be32(&rec, 32) as u64];
+    let mut copies = Vec::new();
+    for &psn in psns.iter().filter(|&&p| p != 0) {
+        let v = read_at(f, psn * SECTOR, (vgda_len * SECTOR) as usize)?;
+        copies.push(((be32(&v, 0), be32(&v, 4)), v));
+    }
+    let mut v = copies
+        .into_iter()
+        .max_by_key(|c| c.0)
+        .ok_or_else(|| invalid("no VGDA copy".into()))?
+        .1;
+    let shift = be16(&rec, 46) as u32;
+    let lvd = SECTOR as usize + (lv as usize - 1) * LVD_BYTES;
+    let old = be32(&v, lvd + 12);
+    if lv == 0 || lv as usize > be16(&v, 26) as usize || old == 0 || new_lps == 0 || new_lps > old {
+        return Err(invalid(format!(
+            "LV {lv} cannot go from {old} to {new_lps} partitions"
+        )));
+    }
+    let pvd = 17 * SECTOR as usize;
+    let pp_count = be16(&v, pvd + 16) as usize;
+    let psn1 = be32(&v, pvd + 20) as u64;
+    let mut first = None;
+    for pp in 0..pp_count {
+        let e = pvd + 32 + pp * PPE_BYTES;
+        if be16(&v, e) as u32 == lv {
+            let lp = be32(&v, e + 4);
+            if lp == 1 {
+                first = Some(pp as u64);
+            }
+            if lp > new_lps {
+                v[e..e + PPE_BYTES].fill(0);
+            }
+        }
+    }
+    v[lvd + 12..lvd + 16].copy_from_slice(&new_lps.to_be_bytes());
+    let secs = be32(&v, 0).wrapping_add(1).to_be_bytes();
+    let end = v.len();
+    v[0..4].copy_from_slice(&secs);
+    v[end - 512..end - 508].copy_from_slice(&secs);
+    for psn in psns.iter().filter(|&&p| p != 0) {
+        write_at(f, psn * SECTOR, &v)?;
+    }
+    if let Some(pp) = first {
+        let at = psn1 * SECTOR + (pp << shift);
+        let mut lvcb = read_at(f, at, 512)?;
+        if &lvcb[0..8] == b"AIX LVCB" && be16(&lvcb, LVCB_LPS) as u32 == old {
+            lvcb[LVCB_LPS..LVCB_LPS + 2].copy_from_slice(&(new_lps as u16).to_be_bytes());
+            write_at(f, at, &lvcb)?;
+        }
+    }
+    f.flush()
 }
 
 /// AIX 4.x writes version 1 and 5.1 writes 8 over the same layout; a scalable group (vg_type) differs.
@@ -630,6 +722,29 @@ mod tests {
         d[128 * 512 + VGSA_STALE] = 0x80;
         let err = pv_bounds(&mut Cursor::new(d), old).unwrap_err();
         assert!(err.to_string().contains("syncvg"), "{err}");
+    }
+
+    #[test]
+    fn shrink_lv_frees_its_tail_and_rewrites_its_control_block() {
+        let map = [(1, 1), (2, 1), (2, 2), (2, 3), (3, 1)];
+        let mut d = full_pv(&map, 5);
+        let lvcb = (4352 + 2048) * 512;
+        d[lvcb..lvcb + 8].copy_from_slice(b"AIX LVCB");
+        d[lvcb + 10..lvcb + 13].copy_from_slice(b"jfs");
+        d[lvcb + LVCB_LPS..lvcb + LVCB_LPS + 2].copy_from_slice(&3u16.to_be_bytes());
+        let old = d.len() as u64;
+        let mut c = Cursor::new(d);
+        let before = pv_bounds(&mut c, old).unwrap().floor;
+        let after = pv_bounds_with(&mut c, old, &[(2, 1)]).unwrap().floor;
+        assert_eq!(before - after, 2 * 2048 * 512, "two partitions fewer");
+        shrink_lv(&mut c, 2, 1).unwrap();
+        let lvm = AixLvm::detect(&mut c).unwrap();
+        let hd2 = &lvm.volumes[1].1;
+        assert_eq!((hd2.size_bytes, hd2.complete), (1 << 20, true));
+        assert_eq!(lv_kind(&mut c, hd2).as_deref(), Some("jfs"));
+        let d = c.into_inner();
+        assert_eq!(be16(&d, lvcb + LVCB_LPS), 1);
+        assert!(shrink_lv(&mut Cursor::new(d), 2, 2).is_err(), "never grows");
     }
 
     #[test]

@@ -66,6 +66,8 @@ pub mod jfs;
 #[cfg(feature = "jfs")]
 pub mod jfs1;
 #[cfg(feature = "jfs")]
+pub mod jfs1_trim;
+#[cfg(feature = "jfs")]
 pub mod jfs_fsck;
 #[cfg(feature = "minix")]
 pub mod minix;

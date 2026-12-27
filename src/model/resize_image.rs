@@ -98,14 +98,70 @@ pub fn volume_group_hint(table: &PartitionTable) -> Option<&'static str> {
     }
 }
 
-/// The smallest and largest disk a volume group's physical volume takes.
+/// Paging space kept when an AIX volume group shrinks past its free partitions; it holds no data.
+const AIX_PAGING_KEEP: u64 = 64 << 20;
+
+/// One AIX LV a shrink can cut: `(LV number, name, partitions now, partitions after, JFS groups)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LvTrim {
+    pub lv: u32,
+    pub name: String,
+    pub lps: u32,
+    pub new_lps: u32,
+    /// The JFS groups the filesystem keeps; `None` for paging space.
+    pub jfs_ags: Option<u64>,
+}
+
+/// The AIX LVs a shrink can cut: each JFS to its last used allocation group, paging to 64 MiB.
+pub fn aix_lv_trims<R: Read + Seek>(table: &PartitionTable, file: &mut R) -> Vec<LvTrim> {
+    use part_tables::lvm::aix::lv_kind;
+    let PartitionTable::AixLvm(lvm) = table else {
+        return Vec::new();
+    };
+    let pp = lvm.pp_size;
+    let mut out = Vec::new();
+    for (lv, vol) in lvm.volumes.iter().filter(|(_, v)| v.complete) {
+        let lps = (vol.size_bytes / pp) as u32;
+        let (new_bytes, ags) = match lv_kind(file, vol).as_deref() {
+            Some("jfs") => {
+                let mut r = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+                match fs_unix::jfs1_trim::trim_info(&mut r, 0) {
+                    Ok(t) => (t.min_ags * t.ag_bytes, Some(t.min_ags)),
+                    Err(_) => continue,
+                }
+            }
+            Some("paging") => (AIX_PAGING_KEEP, None),
+            _ => continue,
+        };
+        let new_lps = (new_bytes.div_ceil(pp) as u32).max(1);
+        if new_lps < lps {
+            out.push(LvTrim {
+                lv: *lv,
+                name: vol.name.clone(),
+                lps,
+                new_lps,
+                jfs_ags: ags,
+            });
+        }
+    }
+    out
+}
+
+/// The smallest and largest disk a volume group's physical volume takes; an AIX group's smallest
+/// counts its JFS LVs trimmed and its paging space cut.
 pub fn volume_group_bounds<R: Read + Seek>(
     table: &PartitionTable,
     file: &mut R,
     disk_size: u64,
 ) -> Result<part_tables::lvm::pv_resize::PvBounds> {
     let b = match table {
-        PartitionTable::AixLvm(_) => part_tables::lvm::aix::pv_bounds(file, disk_size)?,
+        PartitionTable::AixLvm(_) => {
+            let cut: Vec<(u32, u32)> = aix_lv_trims(table, file)
+                .iter()
+                .map(|t| (t.lv, t.new_lps))
+                .collect();
+            part_tables::lvm::aix::pv_bounds_with(file, disk_size, &cut)?
+        }
         PartitionTable::HpuxLvm(_) => part_tables::lvm::hpux::pv_bounds(file)?,
         _ => bail!("not a volume group"),
     };
@@ -115,6 +171,42 @@ pub fn volume_group_bounds<R: Read + Seek>(
         floor: b.floor.div_ceil(MIB) * MIB,
         ceiling: b.ceiling / MIB * MIB,
     })
+}
+
+/// Cut one AIX LV: its JFS loses its empty tail groups first, then the LV its tail partitions.
+fn trim_aix_lv(
+    table: &PartitionTable,
+    file: &mut std::fs::File,
+    t: &LvTrim,
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let PartitionTable::AixLvm(lvm) = table else {
+        bail!("not an AIX volume group");
+    };
+    let vol = &lvm
+        .volumes
+        .iter()
+        .find(|(n, _)| *n == t.lv)
+        .ok_or_else(|| anyhow::anyhow!("LV {} is gone", t.name))?
+        .1;
+    if let Some(ags) = t.jfs_ags {
+        let mut w = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+        fs_unix::jfs1_trim::trim(&mut w, 0, ags).with_context(|| format!("trim {}", t.name))?;
+    }
+    part_tables::lvm::aix::shrink_lv(file, t.lv, t.new_lps)?;
+    let mib = |n: u32| (n as u64 * lvm.pp_size) >> 20;
+    log(&format!(
+        "{}: {} MiB -> {} MiB{}",
+        t.name,
+        mib(t.lps),
+        mib(t.new_lps),
+        if t.jfs_ags.is_some() {
+            " (JFS trimmed)"
+        } else {
+            " (paging space)"
+        }
+    ));
+    Ok(())
 }
 
 /// Resize a volume group's physical volume from `old` to `new` bytes, moving what lies past a
@@ -127,7 +219,15 @@ fn resize_volume_group(
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
     match table {
-        PartitionTable::AixLvm(_) => part_tables::lvm::aix::resize_pv(file, old, new, log)?,
+        PartitionTable::AixLvm(_) => {
+            // The LVs are cut only when the free partitions alone cannot reach the new size.
+            if new < part_tables::lvm::aix::pv_bounds(file, old)?.floor {
+                for t in aix_lv_trims(table, file) {
+                    trim_aix_lv(table, file, &t, log)?;
+                }
+            }
+            part_tables::lvm::aix::resize_pv(file, old, new, log)?
+        }
         PartitionTable::HpuxLvm(_) => part_tables::lvm::hpux::resize_pv(file, new, log)?,
         _ => bail!("not a volume group"),
     }

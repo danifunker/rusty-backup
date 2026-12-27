@@ -290,3 +290,14 @@ number of clusters (CHKSCB, ALLOCCLR, FREESPADRIFT); 7.3 and 8.4 check neither. 
 ends the way INIT ends it: `volsize` is the device's block count, the last partial cluster belongs
 to BADBLK.SYS, and the control block's cylinders cover the whole volume. A 6.2 disk shrunk to
 622.7 MiB checks clean.
+
+AIX LVs shrink too (2026-12-26, later). The volume groups were stuck near their LVs' size: AIX
+4.3.3's rootvg holds 720 MB of data in 3.6 GB of LVs. When a shrink cannot reach its size with
+free partitions alone, each JFS LV is trimmed first (`fs_unix::jfs1_trim`): every allocation group
+after the last one holding data or an in-use inode is dropped, at a whole map page, rewriting only
+the superblock size (both copies) and the global header of `.inodemap` and `.diskmap`. Then the LV
+loses its tail partitions (`part_tables::lvm::aix::shrink_lv`: both VGDA copies and the LV control
+block's size at byte 208), and paging space goes to 64 MiB. AIX 4.3.3: `/` 1016 -> 128 MiB, `/usr`
+2344 -> 784 MiB, disk 4 GB -> 1,119 MB; checked on the RS/6000 core with `fsck -n`, a read of every
+file, and `chfs` growing the trimmed `/usr`. AIX 5.1 (its LVs already tight): 831 MB, paging cut.
+A JFS that holds data in its last groups (no relocation yet) keeps its size.
