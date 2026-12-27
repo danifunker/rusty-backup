@@ -20,6 +20,7 @@ use crate::controller::resize_image::{
 use crate::controller::Controller;
 use crate::model::job::NoNotify;
 use crate::model::partition_resize::stamp_mib;
+use disk_core::display::format_size;
 
 #[derive(Debug, Args)]
 pub struct ResizeImageArgs {
@@ -170,6 +171,14 @@ pub fn run(args: ResizeImageArgs) -> Result<()> {
         if row.mode != mode {
             bail!("--part {n}: {} ({})", mode.label(), row.note());
         }
+    }
+    for row in c.rows().iter().filter(|r| r.lv.is_some()) {
+        let title = row.title.trim_start_matches("Logical volume ");
+        println!(
+            "lv      {title}: {} ({})",
+            format_size(row.size),
+            row.note()
+        );
     }
     for (name, mode, text) in lv_wanted {
         let pos = c

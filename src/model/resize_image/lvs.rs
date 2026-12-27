@@ -144,7 +144,7 @@ fn aix_probe<R: Read + Seek>(
 ) {
     let kind = part_tables::lvm::aix::lv_kind(file, vol);
     match kind.as_deref() {
-        _ if pinned => p.fixed = Some(format!("{}: the boot image", vol.name)),
+        _ if pinned => p.fixed = Some(format!("{}: the boot image keeps its size", vol.name)),
         Some("jfs") => {
             let mut r = ExtentReader::new(&mut *file, vol.runs.clone());
             let name = part_tables::lvm::pv_resize::read_at(&mut r, 4096 + 24, 6)
@@ -169,7 +169,12 @@ fn aix_probe<R: Read + Seek>(
             p.minimum = Some(round_up(SWAP_KEEP, pp).min(vol.size_bytes));
         }
         Some(k) => p.fixed = Some(format!("{} ({k}) keeps its size", vol.name)),
-        None => p.fixed = Some(format!("{} has no LV control block", vol.name)),
+        None => {
+            p.fixed = Some(format!(
+                "{} has no LV control block and keeps its size",
+                vol.name
+            ))
+        }
     }
 }
 
@@ -252,7 +257,10 @@ fn hpux_probe<R: Read + Seek + Send>(
         p.minimum = Some(round_up(SWAP_KEEP, pe).min(vol.size_bytes));
         return;
     }
-    p.fixed = Some(format!("{} holds nothing this can resize", vol.name));
+    p.fixed = Some(format!(
+        "{} holds nothing this can resize and keeps its size",
+        vol.name
+    ));
 }
 
 /// Check `sizes` (`(LV, new bytes)`) against what each LV allows and what a disk of `disk` holds.

@@ -196,6 +196,9 @@ impl PartRow {
     /// "Used 12.0 MiB of 32.0 MiB" or why it cannot change.
     pub fn note(&self) -> String {
         if let Some(fs) = &self.fixed {
+            if self.lv.is_some() {
+                return fs.clone();
+            }
             let how = match self.whole {
                 true => "cannot be resized, so the disk keeps its size",
                 false => "cannot be resized, keeps its size (may still move)",
