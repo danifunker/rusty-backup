@@ -201,8 +201,14 @@ What's in the MiSTer build:
   when the PC ISO 9660 tree is what the browser opens by default. Reach the Mac
   side with `optical browse --filesystem hfs` / `optical extract --filesystem
   hfs` / `optical du --filesystem hfs` (the default `auto` keeps opening the PC
-  ISO 9660 tree), or pick it from the filesystem dropdown in the GUI's optical
-  disc browser.
+  ISO 9660 tree), or pick it from the filesystem dropdown in the optical disc
+  browser (the same picker in every GUI: egui, GTK, Win32, macOS, and the TUI).
+  A bare HFS volume next to the ISO with no partition map counts too.
+- **Every data track:** a disc's later data tracks are listed and browsable
+  as well. A BeOS 5 install CD shows its ISO 9660 and HFS track 1 plus its x86
+  and PowerPC BFS volumes (tracks 2 and 3) in the picker, in `optical info`
+  ("Data tracks"), and through `optical browse` / `extract --filesystem-index N`
+  or `--filesystem bfs`.
 - **Both-fork disc sizing:** `optical du <disc> <path>... [--filesystem hfs]`
   reports recursive data + resource fork bytes (and allocation-block-rounded
   size) for a path on a disc — the disc counterpart of the top-level `du`, so a
@@ -878,6 +884,7 @@ a bare `.iso` is auto-detected by magic).
 | CD-i | Philips CD-i (Green Book) discs — big-endian ISO 9660 variant. |
 | 3DO Opera | Panasonic / 3DO game discs (big-endian block tree). |
 | HP LIF boot area | HP-UX and NetBSD/hppa install CDs / DVDs: the LIF volume before the ISO (`ISL`, `HPUX`, `CDBOOT`, ...), offered as an extra filesystem (`--filesystem lif`, the Optical tab's picker, Commander). Plain `.iso` only. |
+| BFS (BeOS) | BeOS / Haiku volumes in either byte order, on any data track: a BeOS 5 CD's x86 and PowerPC install tracks (`--filesystem bfs`, `--filesystem-index N`, the Optical tab's picker). Read with Rusty Backup's own BFS driver over the track. |
 | PReP boot partition | PowerPC CDs (AIX CHRP diagnostics, OS/2 Warp for PowerPC): the MBR's type-`0x41` boot image as one file (`--filesystem prep`). Plain `.iso` only. |
 
 Game discs also carry a **console / serial / title / region** identity line

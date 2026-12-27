@@ -163,6 +163,8 @@ struct Shown {
     marks: MarkBar,
     windows: Vec<PaneWindow>,
     view_menu: bool,
+    /// The disc browser's filesystems (hybrid sides, later tracks, boot areas) and the open one.
+    disc_choices: Option<(Vec<(usize, String)>, Option<usize>)>,
 }
 
 pub struct BrowseView {
@@ -711,12 +713,21 @@ impl BrowseView {
                 w
             },
             view_menu: ctl.view_menu_shown(),
+            disc_choices: self.disc.then(|| {
+                let parts = pane.partition_label_parts();
+                let labels = parts.iter().map(|p| p.joined()).enumerate().collect();
+                (labels, pane.selected_partition())
+            }),
         }
     }
 
     /// Read the controller first and release it, then set the views inside the guard.
     fn refresh(&self) {
-        let shown = self.read();
+        let mut shown = self.read();
+        // The disc browser's filesystem picker is the header's switcher, as GTK's DiscHeader is.
+        if let Some((choices, current)) = shown.disc_choices.take() {
+            self.set_partitions(&choices, current);
+        }
         let follow = shown.follow;
         let view_menu = shown.view_menu && self.active.get();
         self.sync.run(|| self.show(shown));
@@ -1146,6 +1157,10 @@ impl BrowseView {
             C::Partition => {
                 let pick = self.form.picked(c);
                 let index = pick.and_then(|p| self.partitions.borrow().get(p).copied());
+                if let (true, Some(index)) = (self.disc, index) {
+                    self.apply(pane(P::SelectPartition(index)));
+                    return;
+                }
                 let f = self.on_partition.borrow().clone();
                 if let (Some(index), Some(f)) = (index, f) {
                     f(index);

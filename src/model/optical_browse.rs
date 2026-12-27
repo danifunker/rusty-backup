@@ -14,6 +14,7 @@ use opticaldiscs::browse::{open_disc_filesystem, open_hybrid_filesystem};
 use opticaldiscs::detect::DiscImageInfo;
 use opticaldiscs::formats::FilesystemType;
 
+use crate::model::optical_tracks;
 use crate::optical::boot_area::{self, BootArea};
 use disk_core::filesystem::Filesystem as RbFilesystem;
 
@@ -99,15 +100,35 @@ impl DiscChoice {
 
     /// The GNU tree-style listing of the whole volume.
     pub fn tree_listing(&self) -> Result<String, String> {
+        if self.is_bfs() {
+            let mut fs = self.filesystem()?;
+            return generate_rb_tree(&mut *fs).map_err(|e| format!("Failed to generate tree: {e}"));
+        }
         let mut fs = self
             .open()
             .map_err(|e| format!("Failed to open filesystem: {e}"))?;
         generate_optical_tree(&mut *fs).map_err(|e| format!("Failed to generate tree: {e}"))
     }
 
-    /// The selected filesystem's type (the primary, or the chosen hybrid side).
+    /// The selected filesystem's type (the primary, a hybrid side, or a later track).
     pub fn fs_type(&self) -> Option<FilesystemType> {
         selected_fs_type(self.info.as_ref(), self.selected)
+    }
+
+    /// The choice is a BFS volume, which browses through rusty-backup's own reader.
+    fn is_bfs(&self) -> bool {
+        self.fs_type() == Some(FilesystemType::Bfs)
+    }
+
+    /// The BFS volume of the choice, on its track.
+    fn bfs(&self) -> Result<Box<dyn RbFilesystem>, String> {
+        let info = self.info.as_ref();
+        let c = optical_tracks::choice(info, self.boot_areas.len(), self.selected)
+            .ok_or_else(|| format!("no filesystem choice {}", self.selected))?;
+        let track = optical_tracks::choice_track(info, c)
+            .ok_or_else(|| "this disc's BFS volume has no track to read".to_string())?;
+        optical_tracks::open_bfs_track(info, track, optical_tracks::track_bytes(info, track))
+            .map_err(|e| format!("{e:#}"))
     }
 
     /// The same disc on picker choice `selected`.
@@ -118,26 +139,36 @@ impl DiscChoice {
         }
     }
 
-    /// The choice's name as the pane shows it: "ISO 9660", "HFS+", or the boot area's label.
+    /// The choice's name as the pane shows it: "ISO 9660", "HFS+", "BFS", or the boot area's label.
     pub fn fs_name(&self) -> String {
         match self.fs_type() {
             Some(t) => t.display_name().to_string(),
             None => {
-                let hybrids = self.info.hybrid_filesystems.len();
-                let area = self.selected.checked_sub(1 + hybrids);
-                let area = area.and_then(|i| self.boot_areas.get(i));
-                area.map(|a| a.label.clone()).unwrap_or_default()
+                match optical_tracks::choice(&self.info, self.boot_areas.len(), self.selected) {
+                    Some(optical_tracks::OpticalChoice::BootArea(i)) => self
+                        .boot_areas
+                        .get(i)
+                        .map(|a| a.label.clone())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                }
             }
         }
     }
 
     /// The choice as a rusty-backup filesystem, for the browser pane's listing and copies.
     pub fn filesystem(&self) -> Result<Box<dyn RbFilesystem>, String> {
+        if self.is_bfs() {
+            return self.bfs();
+        }
         Ok(Box::new(self.optical_filesystem()?))
     }
 
     /// The choice for the host extractor: its entries carry Mac dates and POSIX modes.
     pub fn extract_filesystem(&self) -> Result<Box<dyn RbFilesystem>, String> {
+        if self.is_bfs() {
+            return self.bfs();
+        }
         Ok(Box::new(self.optical_filesystem()?.with_extract_metadata()))
     }
 
@@ -155,13 +186,8 @@ impl DiscChoice {
 
 /// The filesystem type of picker choice `selected`; a boot area has none.
 pub fn selected_fs_type(info: &DiscImageInfo, selected: usize) -> Option<FilesystemType> {
-    if selected == 0 {
-        Some(info.filesystem)
-    } else {
-        info.hybrid_filesystems
-            .get(selected - 1)
-            .map(|h| h.filesystem)
-    }
+    optical_tracks::choice(info, usize::MAX / 2, selected)
+        .and_then(|c| optical_tracks::choice_fs(info, c))
 }
 
 /// Human-friendly size string.
@@ -186,15 +212,60 @@ fn open_choice(
         // A drive always presents its primary volume.
         return opticaldiscs::browse::open_physical_filesystem(disc_path);
     }
-    let hybrids = info.hybrid_filesystems.len();
-    match selected {
-        0 => open_disc_filesystem(info),
-        i if i <= hybrids => open_hybrid_filesystem(info, i - 1),
-        i => match boot_areas.get(i - 1 - hybrids) {
-            Some(area) => boot_area::open(disc_path, area),
-            None => Err(FilesystemError::NotFound(format!("filesystem choice {i}"))),
-        },
+    use optical_tracks::OpticalChoice;
+    match optical_tracks::choice(info, boot_areas.len(), selected) {
+        Some(OpticalChoice::Primary) => open_disc_filesystem(info),
+        Some(OpticalChoice::Hybrid(i)) => open_hybrid_filesystem(info, i),
+        Some(OpticalChoice::Track(i)) => {
+            let t = &info.track_filesystems[i];
+            let reader = info
+                .open_track_reader(t.track)
+                .map_err(|e| FilesystemError::NotFound(format!("track {}: {e}", t.track)))?;
+            opticaldiscs::browse::open_filesystem_from_reader(reader, t.filesystem)
+        }
+        Some(OpticalChoice::BootArea(i)) => boot_area::open(disc_path, &boot_areas[i]),
+        None => Err(FilesystemError::NotFound(format!(
+            "filesystem choice {selected}"
+        ))),
     }
+}
+
+/// The tree listing of a filesystem rusty-backup reads itself (a BFS track).
+fn generate_rb_tree(
+    fs: &mut dyn RbFilesystem,
+) -> Result<String, disk_core::filesystem::FilesystemError> {
+    let root = fs.root()?;
+    let mut out = format!("{}\n", fs.volume_label().unwrap_or("/"));
+    let (mut dirs, mut files) = (0u64, 0u64);
+    fn walk(
+        fs: &mut dyn RbFilesystem,
+        dir: &disk_core::entry::FileEntry,
+        prefix: &str,
+        out: &mut String,
+        dirs: &mut u64,
+        files: &mut u64,
+    ) -> Result<(), disk_core::filesystem::FilesystemError> {
+        let kids = fs.list_directory(dir)?;
+        for (i, k) in kids.iter().enumerate() {
+            let last = i + 1 == kids.len();
+            out.push_str(&format!(
+                "{prefix}{}{}\n",
+                if last { "\\-- " } else { "|-- " },
+                k.name
+            ));
+            if k.is_directory() {
+                *dirs += 1;
+                let deeper = format!("{prefix}{}", if last { "    " } else { "|   " });
+                walk(fs, k, &deeper, out, dirs, files)?;
+            } else {
+                *files += 1;
+            }
+        }
+        Ok(())
+    }
+    walk(fs, &root, "", &mut out, &mut dirs, &mut files)?;
+    out.push_str(&format!("\n{dirs} directories, {files} files\n"));
+    Ok(out)
 }
 
 /// Generate a GNU tree-style listing of all files and directories.

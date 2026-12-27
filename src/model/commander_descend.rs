@@ -253,6 +253,17 @@ pub fn open_image_partition(path: &Path, part: &PartitionInfo) -> Result<Box<dyn
 /// data file must sit next to `path`.
 #[cfg(feature = "optical")]
 pub fn open_optical(path: &Path, label: Option<String>) -> Result<Box<dyn Filesystem>> {
+    // A disc whose first track is a BeOS volume reads through rusty-backup's own BFS.
+    if let Ok(info) = opticaldiscs::detect::DiscImageInfo::open(path) {
+        if info.filesystem == opticaldiscs::formats::FilesystemType::Bfs {
+            use crate::model::optical_tracks::{
+                choice_track, open_bfs_track, track_bytes, OpticalChoice,
+            };
+            if let Some(track) = choice_track(&info, OpticalChoice::Primary) {
+                return open_bfs_track(&info, track, track_bytes(&info, track));
+            }
+        }
+    }
     let fs = crate::fs::optical_fs::OpticalFilesystem::open(path, label).map_err(|e| {
         // NKit-scrubbed GC/Wii images identify as a normal disc but can't be
         // reconstructed by `nod`; give the user an actionable message.
@@ -294,6 +305,7 @@ pub const OPTICAL_FS_NAMES: &[(&str, &str)] = &[
     ("Hfs", "HFS (Mac)"),
     ("HfsPlus", "HFS+ (Mac)"),
     ("Efs", "IRIX EFS"),
+    ("Bfs", "BFS (BeOS)"),
 ];
 
 /// Turn an opticaldiscs `FilesystemType` debug token + optional volume label
@@ -335,7 +347,8 @@ pub fn optical_filesystems(path: &Path) -> Vec<OpticalFsChoice> {
         .collect()
 }
 
-/// The picker labels of a disc: its primary filesystem, the hybrid sides, then the boot areas.
+/// The picker labels of a disc: its primary filesystem, the hybrid sides, the later data tracks,
+/// then the boot areas.
 #[cfg(feature = "optical")]
 pub fn optical_choice_labels(
     info: &opticaldiscs::detect::DiscImageInfo,
@@ -349,6 +362,11 @@ pub fn optical_choice_labels(
     for h in &info.hybrid_filesystems {
         let ty = format!("{:?}", h.filesystem);
         labels.push(optical_fs_label(ty.as_str(), h.volume_label.as_deref()));
+    }
+    for t in &info.track_filesystems {
+        let ty = format!("{:?}", t.filesystem);
+        let name = optical_fs_label(ty.as_str(), t.volume_label.as_deref());
+        labels.push(format!("Track {}: {name}", t.track));
     }
     labels.extend(areas.iter().map(|a| a.label.clone()));
     labels
@@ -374,9 +392,28 @@ pub fn open_optical_hybrid(
     use opticaldiscs::detect::DiscImageInfo;
     let info = DiscImageInfo::open(path)
         .map_err(|e| anyhow::anyhow!("open disc image {}: {e:#}", path.display()))?;
-    // Indices past the hybrid volumes are boot areas (see `optical_filesystems`).
-    if let Some(area) = index
-        .checked_sub(info.hybrid_filesystems.len())
+    // Past the hybrid sides come the later data tracks, then the boot areas.
+    let past = index.checked_sub(info.hybrid_filesystems.len());
+    if let Some(t) = past.and_then(|i| info.track_filesystems.get(i)) {
+        let bytes = crate::model::optical_tracks::track_bytes(&info, t.track);
+        if t.filesystem == opticaldiscs::formats::FilesystemType::Bfs {
+            return crate::model::optical_tracks::open_bfs_track(&info, t.track, bytes);
+        }
+        let reader = info
+            .open_track_reader(t.track)
+            .map_err(|e| anyhow::anyhow!("open track {}: {e}", t.track))?;
+        let inner = opticaldiscs::browse::open_filesystem_from_reader(reader, t.filesystem)
+            .map_err(|e| anyhow::anyhow!("open track {}: {e}", t.track))?;
+        let fs = crate::fs::optical_fs::OpticalFilesystem::from_inner(
+            inner,
+            format!("{:?}", t.filesystem),
+            label,
+        )
+        .map_err(|e| anyhow::anyhow!("wrap track {}: {e}", t.track))?;
+        return Ok(Box::new(fs));
+    }
+    if let Some(area) = past
+        .and_then(|i| i.checked_sub(info.track_filesystems.len()))
         .and_then(|i| crate::optical::boot_area::detect(path).into_iter().nth(i))
     {
         let inner = crate::optical::boot_area::open(path, &area)

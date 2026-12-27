@@ -1806,7 +1806,7 @@ dependencies = [
  "byteorder",
  "disk-core",
  "log",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -1856,7 +1856,7 @@ dependencies = [
  "log",
  "tar",
  "tempfile",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -1868,7 +1868,7 @@ dependencies = [
  "flate2",
  "lzma-rs",
  "tempfile",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -2426,7 +2426,7 @@ dependencies = [
  "anyhow",
  "byteorder",
  "disk-core",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -2480,7 +2480,7 @@ name = "fs-cpm"
 version = "0.2.3"
 dependencies = [
  "disk-core",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -2536,7 +2536,7 @@ dependencies = [
  "disk-core",
  "encoding_rs",
  "tempfile",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -2589,7 +2589,7 @@ dependencies = [
  "fs-mac",
  "log",
  "tempfile",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -4750,9 +4750,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opticaldiscs"
-version = "0.16.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ede66f155aa97fd2aa4317a7fedebad3a098bdcb410119e2a2633e35e741b896"
+version = "0.17.0"
 dependencies = [
  "encoding_rs",
  "flate2",
