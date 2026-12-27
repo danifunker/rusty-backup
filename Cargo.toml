@@ -432,6 +432,3 @@ exclude = ["regression-tests/runner"]
 # debugger needs locals. Details: docs/build-memory-crashes.md.
 [profile.dev]
 debug = "line-tables-only"
-
-[patch.crates-io]
-opticaldiscs = { path = "../opticaldiscs-rs" }

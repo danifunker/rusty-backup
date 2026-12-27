@@ -59,7 +59,7 @@ default = []
 # MAME CHD, built from source (LIBCHDMAN_FORCE_SOURCE=1, LIBCHDMAN_CPU=portable for pre-Haswell
 # Macs): libchdman-rs 0.289.6 is the first that builds on 1.73. On by the 10.7 macOS build only.
 chd = ["dep:libchdman-rs"]
-# Optical disc images through opticaldiscs 0.16.3 (1.73-ready). cd-da-reader (drives, CD audio)
+# Optical disc images through opticaldiscs 0.17.0 (1.73-ready). cd-da-reader (drives, CD audio)
 # is edition 2024 and stays out, so `cd-audio` is never on here.
 optical = ["dep:opticaldiscs"]
 # C libzstd, compiled from source by zstd-sys — honors MACOSX_DEPLOYMENT_TARGET,
@@ -166,7 +166,7 @@ filetime = "0.2"
 bzip2 = "=0.5.2"
 zip = { version = "=2.4.2", default-features = false, features = ["deflate", "aes-crypto"] }
 libchdman-rs = { version = "0.289.7", optional = true }
-opticaldiscs = { version = "0.16.3", features = ["drives"], optional = true }
+opticaldiscs = { version = "0.17.0", features = ["drives"], optional = true }
 base64 = "0.22"
 serde_yml = { version = "=0.0.12", optional = true }
 csv = "1"

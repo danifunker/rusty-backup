@@ -4751,6 +4751,8 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 [[package]]
 name = "opticaldiscs"
 version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fcea2cccea6b78755d0a58500afe2771eaf2863e379bc91d3578e614ec4613f"
 dependencies = [
  "encoding_rs",
  "flate2",
