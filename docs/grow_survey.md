@@ -277,6 +277,11 @@ the engine (`part_tables::lvm::{aix,hpux}::resize_pv`) does the rest.
   MiSTer RS/6000 7248 core: a 4 GB rootvg shrunk to 991 MB (floor + 100 MiB, 176 partitions moved)
   boots to CDE with `lsvg` showing no stale partitions, `fsck` clean and every file under
   `/usr/bin` and `/usr/lib` readable; grown to 2 GB, `chfs -a size=+400M /usr` takes the new space.
+  AIX 4.3.3 on the same core: its 4 GB rootvg shrunk to 3,727 MiB (floor + 100 MiB) boots, `lsvg`
+  shows 465 partitions with none stale, every file under `/usr/bin` and `/usr/lib` reads, and
+  `chfs` grows `/var` into the free partitions. HP-UX 10.20 on the MiSTer HP 715 core (its VGDA
+  carries no checksum): `vg00` grown from 4 to 6 GB boots to HP VUE, `vgdisplay` shows 1535
+  extents with 512 free, and a 1.5 GB HFS LV made in them takes `/usr/bin` and checks clean.
 - AIX 5.1's LVM record carries version 8 where 4.3.3's carries 1, over the same layout; the detector
   took only 1, so AIX 5.1 disks read as their PReP MBR until now.
 
