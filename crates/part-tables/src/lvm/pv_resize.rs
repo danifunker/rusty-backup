@@ -93,7 +93,7 @@ pub struct GrowPlan {
 
 /// Grow `lv` from `old` to `new` extents in `map`; a contiguous LV takes the extents right after
 /// its last, moving whatever else sits there. A pinned LV in the way refuses, unless `movable`
-/// lets it go whole to a free run of its own (swap, which only its start names).
+/// lets it go whole to a free run of its own, its data copied first.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_grow(
     map: &[Option<(u16, u32)>],

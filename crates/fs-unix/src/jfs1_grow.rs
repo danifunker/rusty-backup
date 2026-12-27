@@ -8,10 +8,11 @@
 //! Version 0 pages carry their header first (bitmaps at 512); version 1 keeps a control page of
 //! eight 512-byte headers before every eight bitmap pages (bitmaps at 0 and 2048).
 //!
-//! The maps grow by pages taken right after the first new group's inode table. A map file
-//! already addressed through its indirect block takes more entries there; one still direct can
-//! grow to eight pages, since going indirect also takes a slot in `.indirect`, which this does
-//! not write. Checked against AIX 4.3.3's own `chfs`: its maps and headers come out the same.
+//! The maps grow by pages taken right after the first new group's inode table. A map file past
+//! eight pages is addressed through one indirect page listing every page (the eight direct words
+//! stay filled); going indirect takes the first free slot of `.indirect`'s table (its second page,
+//! from word 65) as `0x80000000 | address`, and the inode keeps that slot before the address, as
+//! AIX 4.3.3's `chfs` does. Checked against `chfs`: its maps and headers come out the same.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -67,10 +68,8 @@ impl Map {
 
     /// The most groups this map reaches without changing how its file is addressed.
     fn max_groups(&self) -> u64 {
-        let limit = match self.pages.len() {
-            0..=8 => 8,
-            _ => 1024,
-        };
+        // One indirect page addresses 1024 pages; a direct file goes indirect on the way.
+        let limit = 1024;
         let mut b = 0;
         while self.file_pages_for(b + 1) <= limit {
             b += 1;
@@ -182,8 +181,14 @@ pub fn grow<F: Read + Write + Seek>(
     let first = info.ags * g.ag_frags + table_frags;
     let mut next = first;
     let mut added: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+    let mut roots: [Option<u64>; 2] = [None, None];
     for (k, m) in [&v.inodes, &v.disk].into_iter().enumerate() {
         let need = m.file_pages_for(new_ags.div_ceil(m.capacity()));
+        // A file outgrowing its eight direct pages gets an indirect page, as AIX allocates it.
+        if m.pages.len() <= 8 && need > 8 {
+            roots[k] = Some(next);
+            next += fpp;
+        }
         for _ in m.pages.len() as u64..need {
             added[k].push(next);
             next += fpp;
@@ -286,7 +291,20 @@ pub fn grow<F: Read + Write + Seek>(
         let blocks = be32(&raw, 24) as u64 + added[k].len() as u64 * fpp;
         raw[24..28].copy_from_slice(&(blocks as u32).to_be_bytes());
         let old = m.pages.len();
-        if pages.len() <= 8 {
+        if let Some(root) = roots[k] {
+            for (i, p) in pages.iter().enumerate().take(8).skip(old) {
+                let o = 80 + i * 4;
+                raw[o..o + 4].copy_from_slice(&((p / v.g.frag) as u32).to_be_bytes());
+            }
+            let mut table = vec![0u8; PAGE as usize];
+            for (i, p) in pages.iter().enumerate() {
+                table[i * 4..i * 4 + 4].copy_from_slice(&((p / v.g.frag) as u32).to_be_bytes());
+            }
+            write_at(f, base + root * v.g.frag, &table)?;
+            let slot = take_indirect_slot(f, base, &v, root)?;
+            raw[80 + 32..80 + 36].copy_from_slice(&slot.to_be_bytes());
+            raw[80 + 36..80 + 40].copy_from_slice(&(root as u32).to_be_bytes());
+        } else if pages.len() <= 8 {
             for (i, fr) in added[k].iter().enumerate() {
                 let o = 80 + (old + i) * 4;
                 raw[o..o + 4].copy_from_slice(&(*fr as u32).to_be_bytes());
@@ -309,6 +327,28 @@ pub fn grow<F: Read + Write + Seek>(
     }
     f.flush()?;
     Ok(())
+}
+
+/// The first free slot of `.indirect`'s table (its second page, from word 65), which now names the
+/// indirect page at fragment `root`; AIX stores the slot as the inode's word after the direct ones.
+fn take_indirect_slot<F: Read + Write + Seek>(
+    f: &mut F,
+    base: u64,
+    v: &Volume,
+    root: u64,
+) -> Result<u32, FilesystemError> {
+    let pages = super::file_pages(f, base, &v.g, 4)?;
+    let at = *pages
+        .get(1)
+        .ok_or_else(|| bad(".indirect has no slot table"))?;
+    let mut table = vec![0u8; PAGE as usize];
+    read_at(f, base + at, &mut table)?;
+    let slot = (65..1024)
+        .find(|&i| be32(&table, i * 4) & 0x8000_0000 == 0)
+        .ok_or_else(|| bad(".indirect has no free slot"))?;
+    let word = 0x8000_0000 | root as u32;
+    write_at(f, base + at + slot as u64 * 4, &word.to_be_bytes())?;
+    Ok(slot as u32)
 }
 
 /// Every page's tree and free counts must be what its bitmap gives, or the volume is refused.

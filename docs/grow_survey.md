@@ -324,7 +324,8 @@ the physical volume's resize and grows after it, so a grow can use extents the b
 - **Extents** (`part_tables::lvm::pv_resize::plan_grow`): a grow takes free extents right after the
   LV's last one, then the first hole that holds the rest. HP-UX's contiguous LVs (boot, root, swap,
   dump) take the extents right after their last: other LVs' extents there move to free ones, and a
-  swap or dump LV (no data) moves whole to a free run, with the LIF `LABEL` taking its new start.
+  contiguous LV in the way (swap, dump, or `/` with its data) moves whole to a free run, copied
+  first, with the LIF `LABEL` taking its new start; only `LABEL`'s boot LV never moves.
   `LABEL` holds the boot, root, swap and dump LVs' start and size (KiB, words 5, 9, 13, 17), which
   `lvlnboot` writes; every resize now keeps the sizes in step (`hpux::relabel`). AIX raises an
   LV's maximum (`chlv -x`, the LVD word at 4) and the control block's size with it.
@@ -332,8 +333,11 @@ the physical volume's resize and grows after it, so a grow can use extents the b
   reserved in the disk map. Each map page's header keeps per-group free counts and a 4-ary max-tree
   over its bitmap (leaves of 64 bits: version 0 the longest free run inside one byte in unary,
   version 1 the longest run as a count). AIX 4.3.3's own `chfs` on the same volume writes the same
-  86 map pages byte for byte. A map file that would outgrow its eight direct pages is refused (going
-  indirect also takes a slot in `.indirect`), which caps a 512-byte-fragment `/var` at 56 MiB here.
+  86 map pages byte for byte. A map file past eight pages goes through one indirect page that
+  lists every page (the direct words stay filled), and takes the first free slot of `.indirect`'s
+  table (its second page, from word 65) as `0x80000000 | address`, the slot number stored in the
+  inode before that address: what AIX's own `chfs` wrote when it took `/var`'s disk map from 8 to
+  15 pages. (AIX's `vind` word is otherwise a stale cache index; files share values.)
 - **HP-UX VxFS grow** (`fs_unix::vxfs_edit::trim::grow`): new allocation units marked wholly free
   in `IFEAU`, the extent map (both copies) and AU summary extended with a new extent, then the same
   size commit as a shrink. The free-extent vector counts a run of free AUs as its aligned

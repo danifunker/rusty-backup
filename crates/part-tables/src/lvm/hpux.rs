@@ -426,7 +426,7 @@ pub fn grow_lv<F: Read + Write + Seek>(
         )));
     }
     let contiguous = l.pinned.contains(&(lv as u16));
-    let swaps = swap_lvs(f, &l)?;
+    let swaps = movable_lvs(f, &l)?;
     let pinned = |n: u16| l.pinned.contains(&n);
     let movable = |n: u16| swaps.contains(&n);
     let name = |n: u16| format!("lvol{n}");
@@ -440,7 +440,7 @@ pub fn grow_lv<F: Read + Write + Seek>(
         &movable,
         &name,
     )?;
-    // A swap LV moved whole starts somewhere new, which `LABEL` must say.
+    // A contiguous LV moved whole starts somewhere new, which `LABEL` must say.
     let kib = |pe: usize| l.data_kib + pe as u64 * l.pe_kib;
     let starts: Vec<(u64, u64)> = plan
         .moves
@@ -502,7 +502,7 @@ pub fn check_lv_sizes<F: Read + Seek>(
         }
     }
     let new_count = l.pes_for(new_bytes / KIB);
-    let swaps = swap_lvs(f, &l)?;
+    let swaps = movable_lvs(f, &l)?;
     let pinned = |lv: u16| l.pinned.contains(&lv);
     let movable = |lv: u16| swaps.contains(&lv);
     let name = |lv: u16| format!("lvol{lv}");
@@ -550,24 +550,28 @@ fn label_entries<F: Read + Seek>(f: &mut F) -> io::Result<Option<(u64, Vec<u8>)>
     Ok(Some((at, read_at(f, at, 256)?)))
 }
 
-/// The LVs `LABEL` names as swap or dump: no data, so a grow may move one whole.
-fn swap_lvs<F: Read + Seek>(f: &mut F, l: &PvLayout) -> io::Result<Vec<u16>> {
-    let Some((_, lab)) = label_entries(f)? else {
-        return Ok(Vec::new());
+/// The contiguous LVs a grow may move whole: every one but the boot LV `LABEL` names first, which
+/// the boot loader reaches before LVM is up. A moved LV's `LABEL` entry takes its new start.
+fn movable_lvs<F: Read + Seek>(f: &mut F, l: &PvLayout) -> io::Result<Vec<u16>> {
+    let boot = match label_entries(f)? {
+        Some((_, lab)) => {
+            let start = u32::from_be_bytes([lab[20], lab[21], lab[22], lab[23]]) as u64;
+            match start >= l.data_kib && (start - l.data_kib) % l.pe_kib == 0 {
+                true => l
+                    .map
+                    .get(((start - l.data_kib) / l.pe_kib) as usize)
+                    .copied()
+                    .flatten(),
+                false => None,
+            }
+        }
+        None => None,
     };
-    let be = |o: usize| u32::from_be_bytes([lab[o], lab[o + 1], lab[o + 2], lab[o + 3]]) as u64;
-    let mut out = Vec::new();
-    // Swap and dump are the third and fourth `(start KiB, size KiB)` entries.
-    for o in [52usize, 68] {
-        let start = be(o);
-        if start < l.data_kib || (start - l.data_kib) % l.pe_kib != 0 {
-            continue;
-        }
-        if let Some(Some((lv, 0))) = l.map.get(((start - l.data_kib) / l.pe_kib) as usize) {
-            out.push(*lv);
-        }
-    }
-    Ok(out)
+    Ok(l.pinned
+        .iter()
+        .copied()
+        .filter(|&lv| boot.map_or(true, |(b, _)| b != lv))
+        .collect())
 }
 
 /// The boot LVs' sizes in the LIF `LABEL` file (what `lvlnboot` writes), set to their LVs' sizes.
