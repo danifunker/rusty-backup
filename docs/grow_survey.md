@@ -360,4 +360,5 @@ the physical volume's resize and grows after it, so a grow can use extents the b
   2 GB with `/` 16 -> 400 MiB and `/var` (512-byte fragments) 16 -> 200 MiB, both of whose maps
   went indirect, `/usr` and `/opt` grown too: `df` shows them, both fill to 96% and `fsck` is
   clean. HP-UX 10.20 (QEMU `fsck`, then the HP 715): `/stand` 48 -> 200 MiB with swap moved and
-  grown to 768 MiB, boots to the VUE login. Its `/` is VxFS layout 3, which keeps its size here.
+  grown to 768 MiB, boots; `bdf`, `swapinfo` and `lvlnboot -v` show both, 130 MB fills `/stand`
+  to 97%, and it shuts down clean. Its `/` is VxFS layout 3, which keeps its size here.
