@@ -1186,7 +1186,7 @@ fn the_inspect_tools_expand_the_image_and_refuse_what_does_not_apply() {
     let img = dir.path().join("vol.img");
     std::fs::write(
         &img,
-        fs_pc::fat::create_blank_fat(16 << 20, Some("T")).unwrap(),
+        crate::controller::test_fixtures::blank_fat(16 << 20, Some("T")),
     )
     .unwrap();
     let before = std::fs::metadata(&img).unwrap().len();

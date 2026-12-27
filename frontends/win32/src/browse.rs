@@ -77,6 +77,9 @@ fn new_controller(notify: &Arc<dyn Notify>, disc: bool) -> CommanderController {
     ctl
 }
 
+/// A disc's filesystems as (index, label) pairs, and the open one.
+type DiscChoices = (Vec<(usize, String)>, Option<usize>);
+
 /// Everything a refresh shows, read while the controller is borrowed.
 struct Shown {
     pane: PaneShown,
@@ -98,7 +101,7 @@ struct Shown {
     windows: Vec<PaneWindow>,
     view_menu: bool,
     /// The disc browser's filesystems (hybrid sides, later tracks, boot areas) and the open one.
-    disc_choices: Option<(Vec<(usize, String)>, Option<usize>)>,
+    disc_choices: Option<DiscChoices>,
 }
 
 pub struct BrowseView {
@@ -121,7 +124,7 @@ pub struct BrowseView {
     partition_ids: RefCell<Vec<usize>>,
     on_partition: RefCell<Option<PickFn>>,
     /// What the disc picker last showed, so a refresh never rebuilds an open list.
-    disc_shown: RefCell<Option<(Vec<(usize, String)>, Option<usize>)>>,
+    disc_shown: RefCell<Option<DiscChoices>>,
     close: HWND,
     job: HWND,
     progress: HWND,
