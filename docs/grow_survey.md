@@ -311,4 +311,5 @@ since HP-UX 11.11 cannot grow a mounted VxFS without OnlineJFS. The MiSTer HP 71
 (3 GB of data) goes to 4.4 GB: `/opt` 2924 -> 2104 MiB with 19,349 runs moved, `/usr` 2224 -> 1220,
 `/var` 756 -> 276, `/` 200 -> 104. HP-UX 11.11's `fsck -F vxfs -o full -n` passes on all of them,
 they mount, and every file reads back identical. Swap and the HFS `/stand` keep their size. The
-disk itself does not boot under QEMU (its boot data names the 715's SCSI path), shrunk or not.
+disk itself does not boot under QEMU (its boot data names the 715's SCSI path), shrunk or not, but
+on the MiSTer HP 715 core the 4.4 GB disk boots to the CDE login, its boot-time VxFS checks clean.
