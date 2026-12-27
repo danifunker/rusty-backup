@@ -1,4 +1,4 @@
-//! `rb-cli resize-image IMG --size SIZE [--part N=SIZE|fill|min|keep]...` — the GUI's Resize
+//! `rb-cli resize-image IMG --size SIZE [--part N=SIZE|fill|min|keep]... [--lv NAME=SIZE]...` — the GUI's Resize
 //! Image wizard without the questions: a new disk size, each partition's new size with its
 //! filesystem, and the volume checks before and after. It drives the same
 //! `controller::resize_image` the GUIs do, on what a headless Inspect reads from the image.
@@ -33,6 +33,11 @@ pub struct ResizeImageArgs {
     /// partition. A bare volume, or an AIX / HP-UX volume group, is the one row `1=fill`.
     #[arg(long = "part", value_name = "N=SIZE")]
     pub parts: Vec<String>,
+    /// An AIX or HP-UX logical volume's new size, by name or mount point: `hd2=1200M`,
+    /// `/usr=fill`, `lvol4=min` or `lvol4=keep`. Its filesystem (JFS, VxFS, HFS) grows or
+    /// shrinks with it; paging and swap only change size.
+    #[arg(long = "lv", value_name = "NAME=SIZE")]
+    pub lvs: Vec<String>,
     /// Write the resized image here (default: `NAME-resized.EXT` beside the image).
     #[arg(long, conflicts_with = "in_place")]
     pub out: Option<PathBuf>,
@@ -45,6 +50,16 @@ pub struct ResizeImageArgs {
     /// Resize even when the check before finds problems.
     #[arg(long)]
     pub force: bool,
+}
+
+/// `NAME=SIZE` as a logical volume's name and the mode and field it sets.
+fn lv_arg(text: &str) -> Result<(String, PartMode, Option<String>)> {
+    let (name, what) = text.split_once('=').ok_or_else(|| {
+        anyhow!("--lv {text}: expected NAME=SIZE, NAME=fill, NAME=min or NAME=keep")
+    })?;
+    let (_, mode, field) =
+        part_arg(&format!("1={what}")).map_err(|e| anyhow!("--lv {text}: {e}"))?;
+    Ok((name.trim().to_string(), mode, field))
 }
 
 /// `N=SIZE` as a row position and the mode and field it sets.
@@ -107,6 +122,7 @@ pub fn run(args: ResizeImageArgs) -> Result<()> {
         .iter()
         .map(|p| part_arg(p))
         .collect::<Result<_>>()?;
+    let lv_wanted: Vec<_> = args.lvs.iter().map(|p| lv_arg(p)).collect::<Result<_>>()?;
     let mut inspect = InspectController::new(InspectServices {
         jobs: JobRegistry::new(),
         notify: Arc::new(NoNotify),
@@ -153,6 +169,20 @@ pub fn run(args: ResizeImageArgs) -> Result<()> {
         let row = &c.rows()[pos];
         if row.mode != mode {
             bail!("--part {n}: {} ({})", mode.label(), row.note());
+        }
+    }
+    for (name, mode, text) in lv_wanted {
+        let pos = c
+            .row_by_lv(&name)
+            .map_err(|e| anyhow!("--lv {name}: {e}"))?;
+        let index = c.rows()[pos].index;
+        match text {
+            Some(text) => c.apply(A::SetSizeText { index, text }),
+            None => c.apply(A::SetMode { index, mode }),
+        };
+        let row = &c.rows()[pos];
+        if row.mode != mode {
+            bail!("--lv {name}: {} ({})", mode.label(), row.note());
         }
     }
     if let Some(e) = c.live_error() {

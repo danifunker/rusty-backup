@@ -276,3 +276,25 @@ fn a_ufs2_volume_grows_with_lazily_initialised_groups() {
     drop(fs);
     assert_clean(Cursor::new(&img), "UFS2, filled");
 }
+
+/// `UFS_GROW=image:offset:bytes` grows that volume in place and prints what it did.
+#[test]
+fn grow_from_env() {
+    let Ok(spec) = std::env::var("UFS_GROW") else {
+        return;
+    };
+    let mut it = spec.split(':');
+    let (path, off, bytes) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let r = resize_ufs_in_place(
+        &mut f,
+        off.parse().unwrap(),
+        bytes.parse().unwrap(),
+        &mut |m| println!("{m}"),
+    );
+    println!("grow: {r:?}");
+}

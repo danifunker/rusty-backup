@@ -56,5 +56,6 @@ pub fn request(path: &Path, job: &WireResizeJob) -> Result<ResizeImageRequest> {
         check_after: job.check_after,
         known_errors: job.known_errors.clone(),
         rebuild: job.rebuild.clone(),
+        lv_sizes: job.lv_sizes.clone(),
     })
 }

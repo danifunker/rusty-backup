@@ -30,7 +30,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use serde::{Deserialize, Serialize};
 
 use super::pv_resize::{
-    copy_bytes, floor_extents, invalid, plan_moves, read_at, write_at, ExtentMap, PvBounds,
+    copy_bytes, floor_extents, invalid, plan_grow, plan_moves, read_at, write_at, ExtentMap,
+    PvBounds, PvGeometry,
 };
 use super::LogicalVolume;
 
@@ -499,6 +500,113 @@ pub fn shrink_lv<F: Read + Write + Seek>(f: &mut F, lv: u32, new_lps: u32) -> io
     f.flush()
 }
 
+impl PvLayout {
+    /// Both VGDA copies, with a newer stamp in the header and the trailer alike.
+    fn write_vgda<F: Write + Seek>(&mut self, f: &mut F) -> io::Result<()> {
+        let secs = be32(&self.vgda, 0).wrapping_add(1).to_be_bytes();
+        let end = self.vgda.len();
+        self.vgda[0..4].copy_from_slice(&secs);
+        self.vgda[end - 512..end - 508].copy_from_slice(&secs);
+        for psn in self.vgda_psn {
+            write_at(f, psn * SECTOR, &self.vgda)?;
+        }
+        f.flush()
+    }
+}
+
+/// How the single-disk volume group on `f` (a disk of `disk_bytes`) sizes its physical volume.
+pub fn geometry<F: Read + Seek>(f: &mut F, disk_bytes: u64) -> io::Result<PvGeometry> {
+    let l = PvLayout::read(f, disk_bytes)?;
+    Ok(PvGeometry {
+        extent_bytes: l.pp_sectors * SECTOR,
+        head_bytes: l.psn1 * SECTOR,
+        tail_bytes: (l.reloc.1 + l.tail) * SECTOR,
+        max_extents: l.max_pps,
+        hpux: false,
+    })
+}
+
+/// The LVs the firmware finds by their sector (the boot image), which never grow or move.
+pub fn pinned_lvs<F: Read + Seek>(f: &mut F, disk_bytes: u64) -> io::Result<Vec<u32>> {
+    Ok(PvLayout::read(f, disk_bytes)?
+        .pinned
+        .iter()
+        .map(|&lv| lv as u32)
+        .collect())
+}
+
+/// Grow LV `lv` to `new_lps` partitions from the free ones, after its last where they are free;
+/// its maximum (`chlv -x`) and its control block's size follow.
+pub fn grow_lv<F: Read + Write + Seek>(
+    f: &mut F,
+    disk_bytes: u64,
+    lv: u32,
+    new_lps: u32,
+) -> io::Result<()> {
+    let mut l = PvLayout::read(f, disk_bytes)?;
+    let max_lvs = be16(&l.vgda, 26) as u32;
+    let lvd = SECTOR as usize + (lv.max(1) as usize - 1) * LVD_BYTES;
+    let old = if lv == 0 || lv > max_lvs {
+        0
+    } else {
+        be32(&l.vgda, lvd + 12)
+    };
+    if old == 0 || new_lps < old {
+        return Err(invalid(format!(
+            "LV {lv} cannot grow from {old} to {new_lps} partitions"
+        )));
+    }
+    if l.pinned.contains(&(lv as u16)) {
+        return Err(invalid(format!(
+            "{} is the boot image, which the firmware finds by its place",
+            l.names[lv as usize - 1]
+        )));
+    }
+    let map0: ExtentMap = l
+        .map
+        .iter()
+        .map(|e| e.map(|(n, lp)| (n, lp.saturating_sub(1))))
+        .collect();
+    let name = |n: u16| l.names.get(n as usize - 1).cloned().unwrap_or_default();
+    let none = |_: u16| false;
+    let plan = plan_grow(&map0, lv as u16, old, new_lps, false, &none, &none, &name)?;
+    let pvd = 17 * SECTOR as usize;
+    let entry = |pp: usize| pvd + 32 + pp * PPE_BYTES;
+    let template = (0..l.pp_count)
+        .find(|&pp| be16(&l.vgda, entry(pp)) as u32 == lv)
+        .map(|pp| l.vgda[entry(pp)..entry(pp) + PPE_BYTES].to_vec());
+    let mut first_pp = None;
+    for pp in 0..l.pp_count {
+        if l.map[pp] == Some((lv as u16, 1)) {
+            first_pp = Some(pp as u64);
+        }
+    }
+    for (k, &pp) in plan.added.iter().enumerate() {
+        let mut e = template.clone().unwrap_or_else(|| {
+            let mut e = vec![0u8; PPE_BYTES];
+            e[0..2].copy_from_slice(&(lv as u16).to_be_bytes());
+            e[8..10].copy_from_slice(&1u16.to_be_bytes());
+            e
+        });
+        e[4..8].copy_from_slice(&(old + 1 + k as u32).to_be_bytes());
+        l.vgda[entry(pp)..entry(pp) + PPE_BYTES].copy_from_slice(&e);
+    }
+    l.vgda[lvd + 12..lvd + 16].copy_from_slice(&new_lps.to_be_bytes());
+    if be32(&l.vgda, lvd + 4) < new_lps {
+        l.vgda[lvd + 4..lvd + 8].copy_from_slice(&new_lps.to_be_bytes());
+    }
+    l.write_vgda(f)?;
+    if let Some(pp) = first_pp {
+        let at = (l.psn1 + pp * l.pp_sectors) * SECTOR;
+        let mut lvcb = read_at(f, at, 512)?;
+        if &lvcb[0..8] == b"AIX LVCB" && be16(&lvcb, LVCB_LPS) as u32 == old {
+            lvcb[LVCB_LPS..LVCB_LPS + 2].copy_from_slice(&(new_lps as u16).to_be_bytes());
+            write_at(f, at, &lvcb)?;
+        }
+    }
+    f.flush()
+}
+
 /// AIX 4.x writes version 1 and 5.1 writes 8 over the same layout; a scalable group (vg_type) differs.
 fn known_version(rec: &[u8]) -> bool {
     matches!(be16(rec, 60), 1 | 8) && be16(rec, 62) == 0
@@ -745,6 +853,26 @@ mod tests {
         let d = c.into_inner();
         assert_eq!(be16(&d, lvcb + LVCB_LPS), 1);
         assert!(shrink_lv(&mut Cursor::new(d), 2, 2).is_err(), "never grows");
+    }
+
+    #[test]
+    fn grow_lv_takes_free_partitions_after_its_last_and_raises_its_maximum() {
+        let map = [(1, 1), (2, 1), (2, 2), (2, 3), (3, 1)];
+        let mut d = full_pv(&map, 5);
+        let lvcb = (4352 + 2048) * 512;
+        d[lvcb..lvcb + 8].copy_from_slice(b"AIX LVCB");
+        d[lvcb + LVCB_LPS..lvcb + LVCB_LPS + 2].copy_from_slice(&3u16.to_be_bytes());
+        let disk = d.len() as u64;
+        let mut c = Cursor::new(d);
+        shrink_lv(&mut c, 2, 1).unwrap();
+        grow_lv(&mut c, disk, 2, 3).unwrap();
+        let lvm = AixLvm::detect(&mut c).unwrap();
+        let hd2 = &lvm.volumes[1].1;
+        assert_eq!((hd2.size_bytes, hd2.complete), (3 << 20, true));
+        assert_eq!(hd2.runs.len(), 1, "the new partitions follow its first");
+        assert!(grow_lv(&mut c, disk, 2, 4).is_err(), "no partition is free");
+        let d = c.into_inner();
+        assert_eq!(be16(&d, lvcb + LVCB_LPS), 3);
     }
 
     #[test]

@@ -310,7 +310,13 @@ fn a_volume_group_shrinks_with_its_extents_moved_and_grows_back() {
     let mut c = wizard(&img);
     let row = c.rows()[0].clone();
     assert!(row.whole && row.group.is_some(), "{row:?}");
-    assert_eq!(c.rows().len(), 1, "the LVs resize as one volume group");
+    let lvs: Vec<_> = c.rows().iter().filter(|r| r.lv.is_some()).collect();
+    assert_eq!(lvs.len(), 3, "a row per LV under the group's own");
+    assert!(
+        lvs.iter()
+            .all(|r| r.fixed.is_some() && r.modes() == [PartMode::Keep]),
+        "LVs with no filesystem keep their size: {lvs:?}"
+    );
     let floor = 2 * MIB;
     assert_eq!(
         row.minimum,

@@ -313,3 +313,37 @@ since HP-UX 11.11 cannot grow a mounted VxFS without OnlineJFS. The MiSTer HP 71
 they mount, and every file reads back identical. Swap and the HFS `/stand` keep their size. The
 disk itself does not boot under QEMU (its boot data names the 715's SCSI path), shrunk or not, but
 on the MiSTer HP 715 core the 4.4 GB disk boots to the CDE login, its boot-time VxFS checks clean.
+
+### Each logical volume on its own (2026-12-27)
+
+Resize Image lists a volume group's LVs under the group's row, each with Keep, Fill, Minimum or
+Custom, in every front end (they are ordinary wizard rows), and `rb-cli resize-image --lv
+NAME=SIZE` takes them by name or mount point (`--lv hd2=1500M --lv /var=fill`). Shrinks run before
+the physical volume's resize and grows after it, so a grow can use extents the bigger disk adds.
+
+- **Extents** (`part_tables::lvm::pv_resize::plan_grow`): a grow takes free extents right after the
+  LV's last one, then the first hole that holds the rest. HP-UX's contiguous LVs (boot, root, swap,
+  dump) take the extents right after their last: other LVs' extents there move to free ones, and a
+  swap or dump LV (no data) moves whole to a free run, with the LIF `LABEL` taking its new start.
+  `LABEL` holds the boot, root, swap and dump LVs' start and size (KiB, words 5, 9, 13, 17), which
+  `lvlnboot` writes; every resize now keeps the sizes in step (`hpux::relabel`). AIX raises an
+  LV's maximum (`chlv -x`, the LVD word at 4) and the control block's size with it.
+- **AIX JFS grow** (`fs_unix::jfs1_trim::grow`): new allocation groups with zeroed inode tables,
+  reserved in the disk map. Each map page's header keeps per-group free counts and a 4-ary max-tree
+  over its bitmap (leaves of 64 bits: version 0 the longest free run inside one byte in unary,
+  version 1 the longest run as a count). AIX 4.3.3's own `chfs` on the same volume writes the same
+  86 map pages byte for byte. A map file that would outgrow its eight direct pages is refused (going
+  indirect also takes a slot in `.indirect`), which caps a 512-byte-fragment `/var` at 56 MiB here.
+- **HP-UX VxFS grow** (`fs_unix::vxfs_edit::trim::grow`): new allocation units marked wholly free
+  in `IFEAU`, the extent map (both copies) and AU summary extended with a new extent, then the same
+  size commit as a shrink. The free-extent vector counts a run of free AUs as its aligned
+  power-of-two pieces, buddy-style (HP-UX's `fsck` says "free extent vector incorrect" otherwise;
+  the shrink had only passed because its runs happened to align).
+- **HP-UX HFS grow**: the UFS grower's 4.3BSD static-group path under HP's magic. HP's `mkfs`
+  sizes the cylinder summary for many more groups than it makes, so it grows in place.
+- **Verified.** HP-UX 11.11 (QEMU, the disk `vgimport`ed): the MiSTer's 4.4 GB disk to 6 GB with
+  `/stand` 300 -> 500 MiB (swap moved out of its way), swap 256 -> 512, `/` 104 -> 400 (contiguous,
+  74 extents moved aside), `/home` 20 -> 964 MiB: `fsck -F vxfs -o full` and `fsck -F hfs` clean on
+  every LV, `/` still strict/contiguous, 800 MB written to the new `/home`. AIX 4.3.3 on the
+  RS/6000 core: 1.1 to 2 GB with `/` 128 -> 200 MiB, `/usr` 784 -> 1504, paging 64 -> 128, `/var`
+  8 -> 56: boots to CDE, `df` and `lsvg -l` show the new sizes, paging active at 128 MB.

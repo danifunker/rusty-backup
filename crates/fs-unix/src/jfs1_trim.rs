@@ -295,6 +295,10 @@ pub fn trim<F: Read + Write + Seek>(
     Ok(())
 }
 
+#[path = "jfs1_grow.rs"]
+mod grow;
+pub use grow::{grow, grow_info, Jfs1Grow};
+
 #[cfg(test)]
 #[path = "jfs1_trim_tests.rs"]
 mod tests;

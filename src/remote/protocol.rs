@@ -115,6 +115,9 @@ pub struct WireResizeJob {
     /// `(index, errors)` the check before found and the user went on past; an older client sends none.
     #[serde(default)]
     pub known_errors: Vec<(usize, usize)>,
+    /// A volume group's logical volumes that change, `(LV, bytes)`; an older client sends none.
+    #[serde(default)]
+    pub lv_sizes: Vec<(u32, u64)>,
 }
 
 /// Client → server control messages.

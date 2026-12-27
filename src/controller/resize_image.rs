@@ -26,6 +26,8 @@ pub use crate::model::resize_image::{Step, StepState, Verdict};
 pub use disk_core::display::format_size;
 
 const MIB: u64 = 1024 * 1024;
+/// A logical volume's row index: this plus its LV number, clear of any partition index.
+pub const LV_ROW: usize = 1 << 20;
 
 /// The `purpose` of each picker and confirmation this controller asks for.
 pub mod purpose {
@@ -166,6 +168,10 @@ pub struct PartRow {
     pub whole: bool,
     /// A volume group: what becomes of its LVs, said in place of the bare-volume note.
     pub group: Option<String>,
+    /// A volume group's logical volume, sized on its own: its LV number.
+    pub lv: Option<u32>,
+    /// The largest it grows to, when it has a limit.
+    pub maximum: Option<u64>,
     pub mode: PartMode,
     /// The size field, MiB.
     pub text: String,
@@ -203,9 +209,13 @@ impl PartRow {
             }
             return format!("A bare volume: it is the whole disk. Smallest: {smallest}");
         }
+        let most = match self.maximum {
+            Some(m) => format!(", largest: {}", format_size(m)),
+            None => String::new(),
+        };
         match self.minimum {
-            Some(m) => format!("Smallest: {}", format_size(m)),
-            None => "Smallest: unknown".to_string(),
+            Some(m) => format!("Smallest: {}{most}", format_size(m)),
+            None => format!("Smallest: unknown{most}"),
         }
     }
 }
@@ -302,6 +312,8 @@ pub struct ResizeImageController {
     disk_changed: bool,
     /// The check job is a Repair, which writes the image.
     repairing: bool,
+    /// A volume group's geometry, once probed: how many extents a disk size holds.
+    pv: Option<part_tables::lvm::pv_resize::PvGeometry>,
 }
 
 impl ResizeImageController {
@@ -334,6 +346,7 @@ impl ResizeImageController {
             open_request: None,
             disk_changed: false,
             repairing: false,
+            pv: None,
         }
     }
 
@@ -424,6 +437,47 @@ impl ResizeImageController {
     }
 
     /// The row of the partition `rb-cli inspect` lists as `idx` (1-based, containers counted).
+    /// The row of a volume group's logical volume, by its name (`hd2`, `lvol4`) or mount (`/usr`).
+    pub fn row_by_lv(&self, name: &str) -> Result<usize, String> {
+        let names = |r: &PartRow| {
+            let t = r.title.trim_start_matches("Logical volume ");
+            let lv = t.split(' ').next().unwrap_or("").to_string();
+            let mnt = t
+                .split_once('(')
+                .and_then(|(_, m)| m.split(',').next())
+                .map(|m| m.trim().trim_end_matches(')').to_string())
+                .unwrap_or_default();
+            (lv, mnt)
+        };
+        let found: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.lv.is_some())
+            .filter(|(_, r)| {
+                let (lv, mnt) = names(r);
+                lv == name || mnt == name
+            })
+            .map(|(i, _)| i)
+            .collect();
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] => {
+                let all: Vec<String> = self
+                    .rows
+                    .iter()
+                    .filter(|r| r.lv.is_some())
+                    .map(|r| names(r).0)
+                    .collect();
+                Err(match all.is_empty() {
+                    true => "the image is not a volume group".to_string(),
+                    false => format!("no logical volume {name}; the group has {}", all.join(", ")),
+                })
+            }
+            _ => Err(format!("{name} names more than one logical volume")),
+        }
+    }
+
     pub fn row_by_idx(&self, idx: usize) -> Result<usize, String> {
         let parts = self.partitions();
         let p = idx
@@ -550,6 +604,13 @@ impl ResizeImageController {
     }
 
     fn title(&self, index: usize) -> String {
+        if index >= LV_ROW {
+            return self
+                .rows
+                .iter()
+                .find(|r| r.index == index)
+                .map_or_else(|| "Logical volume".to_string(), |r| r.title.clone());
+        }
         let place = self.source.as_ref().and_then(|s| s.places.get(&index));
         match place {
             Some(p) => format!(
@@ -562,6 +623,12 @@ impl ResizeImageController {
 
     /// "2: Data", as a bar segment names a partition.
     fn short_title(&self, index: usize) -> String {
+        if index >= LV_ROW {
+            return self
+                .title(index)
+                .trim_start_matches("Logical volume ")
+                .to_string();
+        }
         match self.source.as_ref().and_then(|s| s.places.get(&index)) {
             Some(p) => format!("{}: {}", p.number, p.label),
             None => format!("{}", index + 1),
@@ -586,6 +653,13 @@ impl ResizeImageController {
             if let Some(m) = r.minimum.filter(|m| size < *m) {
                 return Err(format!(
                     "{} can shrink to {} at the smallest.",
+                    self.title(r.index),
+                    format_size(m)
+                ));
+            }
+            if let Some(m) = r.maximum.filter(|m| size > *m && r.mode != PartMode::Fill) {
+                return Err(format!(
+                    "{} can grow to {} at the most.",
                     self.title(r.index),
                     format_size(m)
                 ));
@@ -640,6 +714,41 @@ impl ResizeImageController {
             .map_or(0, |s| engine::table_tail(&s.plan.table))
     }
 
+    /// Each logical volume's new size at a disk of `disk`, a Fill row taking the free extents.
+    fn lv_sizes(&self, disk: u64) -> Result<Vec<(usize, u64)>, String> {
+        let lv_rows: Vec<&PartRow> = self.rows.iter().filter(|r| r.lv.is_some()).collect();
+        let Some(pv) = self.pv.filter(|_| !lv_rows.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let ext = pv.extent_bytes.max(1);
+        let typed = self.typed_sizes()?;
+        let mut sizes: Vec<(usize, u64)> = typed
+            .into_iter()
+            .filter(|(i, _)| *i >= LV_ROW)
+            .map(|(i, s)| (i, s.div_ceil(ext) * ext))
+            .collect();
+        let room = pv.extents_for(disk) as u64 * ext;
+        let used: u64 = sizes.iter().map(|s| s.1).sum();
+        if let Some(fill) = lv_rows.iter().find(|r| r.mode == PartMode::Fill) {
+            if let Some(s) = sizes.iter_mut().find(|(i, _)| *i == fill.index) {
+                s.1 = (s.1 + room.saturating_sub(used)).max(fill.size);
+                if let Some(m) = fill.maximum {
+                    s.1 = s.1.min(m.max(fill.size));
+                }
+            }
+        }
+        let used: u64 = sizes.iter().map(|s| s.1).sum();
+        if used > room {
+            return Err(format!(
+                "The logical volumes need {}; at {} the volume group holds {}.",
+                format_size(used),
+                format_size(disk),
+                format_size(room)
+            ));
+        }
+        Ok(sizes)
+    }
+
     /// The final sizes, with a Fill row given the space the others leave.
     pub fn final_sizes(&self) -> Result<Vec<(usize, u64)>, String> {
         let disk = self.disk_size()?;
@@ -647,7 +756,11 @@ impl ResizeImageController {
             let Some(row) = self.rows.first() else {
                 return Ok(Vec::new());
             };
-            if let Some(m) = row.minimum.filter(|m| disk < *m) {
+            let lv_set = self
+                .rows
+                .iter()
+                .any(|r| r.lv.is_some() && r.mode != PartMode::Keep);
+            if let Some(m) = row.minimum.filter(|m| disk < *m && !lv_set) {
                 let what = match row.group {
                     Some(_) => "volume group",
                     None => "volume",
@@ -660,7 +773,9 @@ impl ResizeImageController {
             if row.fixed.is_some() && disk != row.size {
                 return Err(row.note());
             }
-            return Ok(vec![(row.index, disk)]);
+            let mut out = vec![(row.index, disk)];
+            out.extend(self.lv_sizes(disk)?);
+            return Ok(out);
         }
         let mut sizes = self.typed_sizes()?;
         let room = disk.max(self.old_disk);
@@ -752,14 +867,20 @@ impl ResizeImageController {
             kind: SegmentKind::Free,
             partition: None,
         };
-        let mut before: Vec<LayoutSegment> = self.rows.iter().map(|r| seg(r, r.size)).collect();
-        let used: u64 = self.rows.iter().map(|r| r.size).sum();
+        // A volume group with its LVs listed shows the LVs, not the group's one row.
+        let has_lvs = self.rows.iter().any(|r| r.lv.is_some());
+        let shown: Vec<&PartRow> = self
+            .rows
+            .iter()
+            .filter(|r| !has_lvs || r.lv.is_some())
+            .collect();
+        let mut before: Vec<LayoutSegment> = shown.iter().map(|r| seg(r, r.size)).collect();
+        let used: u64 = shown.iter().map(|r| r.size).sum();
         if self.old_disk > used + MIB {
             before.push(free(self.old_disk - used));
         }
         let sizes = self.final_sizes().unwrap_or_default();
-        let mut after: Vec<LayoutSegment> = self
-            .rows
+        let mut after: Vec<LayoutSegment> = shown
             .iter()
             .map(|r| {
                 let size = sizes
@@ -769,7 +890,14 @@ impl ResizeImageController {
                 seg(r, size)
             })
             .collect();
-        if let Some(f) = self.free_at_end().filter(|f| *f >= MIB) {
+        let free_after = match has_lvs {
+            true => self
+                .disk_size()
+                .ok()
+                .map(|d| d.saturating_sub(after.iter().map(|s| s.size_bytes).sum::<u64>())),
+            false => self.free_at_end(),
+        };
+        if let Some(f) = free_after.filter(|f| *f >= MIB) {
             after.push(free(f));
         }
         (before, after)
@@ -832,6 +960,27 @@ impl ResizeImageController {
                 }
                 lines.push(format!("{title}: {}", parts.join(", ")));
             }
+        }
+        for r in self.rows.iter().filter(|r| r.lv.is_some()) {
+            let Some(&(_, size)) = sizes.iter().find(|(i, _)| *i == r.index) else {
+                continue;
+            };
+            if size == r.size {
+                continue;
+            }
+            let fs = !r.title.ends_with("(paging)") && !r.title.ends_with("(swap)");
+            let how = match (size > r.size, fs) {
+                (true, true) => "grown with its filesystem",
+                (false, true) => "shrunk with its filesystem",
+                (true, false) => "grown",
+                (false, false) => "shrunk",
+            };
+            lines.push(format!(
+                "{}: {} -> {} {how}",
+                r.title,
+                format_size(r.size),
+                format_size(size)
+            ));
         }
         if let Some(f) = self.free_at_end().filter(|f| *f > 0) {
             lines.push(format!("Free space left at the end: {}", format_size(f)));
@@ -911,6 +1060,8 @@ impl ResizeImageController {
                 os_grows: None,
                 whole: engine::is_whole_disk(&source.plan.table),
                 group: engine::volume_group_hint(&source.plan.table).map(String::from),
+                lv: None,
+                maximum: None,
                 mode: match engine::is_whole_disk(&source.plan.table) {
                     true => PartMode::Fill,
                     false => PartMode::Keep,
@@ -918,6 +1069,29 @@ impl ResizeImageController {
                 text: stamp_mib(p.size_bytes),
             })
             .collect();
+        // A volume group's LVs have rows from the start, so every shell lays them out once.
+        let color = fresh.rows.first().and_then(|r| r.color_index).unwrap_or(0);
+        for (k, (lv, name, size)) in engine::lvs::listed(&source.plan.table)
+            .into_iter()
+            .enumerate()
+        {
+            fresh.rows.push(PartRow {
+                index: LV_ROW + lv as usize,
+                title: format!("Logical volume {name}"),
+                color_index: Some(color + k + 1),
+                size,
+                minimum: None,
+                fixed: Some(format!("{name}: still being read")),
+                hfs_block: None,
+                os_grows: None,
+                whole: false,
+                group: None,
+                lv: Some(lv),
+                maximum: None,
+                mode: PartMode::Keep,
+                text: stamp_mib(size),
+            });
+        }
         fresh.source = Some(source);
         for i in 0..fresh.rows.len() {
             fresh.rows[i].title = fresh.title(fresh.rows[i].index);
@@ -1007,7 +1181,11 @@ impl ResizeImageController {
             return;
         }
         if mode == PartMode::Fill {
-            for r in self.rows.iter_mut().filter(|r| r.mode == PartMode::Fill) {
+            for r in self
+                .rows
+                .iter_mut()
+                .filter(|r| r.mode == PartMode::Fill && !r.whole)
+            {
                 r.mode = PartMode::Keep;
                 r.text = stamp_mib(r.size);
             }
@@ -1042,9 +1220,15 @@ impl ResizeImageController {
     fn request(&self) -> Option<ResizeImageRequest> {
         let source = self.source.as_ref()?;
         let sizes = self.final_sizes().ok()?;
+        let changed = |i: &usize, s: &u64| self.rows.iter().any(|r| r.index == *i && r.size != *s);
+        let lv_sizes = sizes
+            .iter()
+            .filter(|(i, s)| *i >= LV_ROW && changed(i, s))
+            .map(|&(i, s)| ((i - LV_ROW) as u32, s))
+            .collect();
         let sizes = sizes
             .into_iter()
-            .filter(|(i, s)| self.rows.iter().any(|r| r.index == *i && r.size != *s))
+            .filter(|(i, s)| *i < LV_ROW && changed(i, s))
             .collect();
         Some(ResizeImageRequest {
             source: source.plan.path.clone(),
@@ -1066,6 +1250,7 @@ impl ResizeImageController {
                     .collect(),
                 false => Vec::new(),
             },
+            lv_sizes,
             rebuild: self
                 .rows
                 .iter()
@@ -1223,11 +1408,46 @@ impl ResizeImageController {
             match done {
                 Ok(probes) => {
                     for p in probes {
+                        let color = self
+                            .rows
+                            .iter()
+                            .find(|r| r.index == p.index)
+                            .and_then(|r| r.color_index)
+                            .unwrap_or(0);
                         if let Some(r) = self.rows.iter_mut().find(|r| r.index == p.index) {
                             r.fixed = p.fixed.or_else(|| r.fixed.take());
                             r.minimum = p.minimum.or(r.minimum);
                             r.hfs_block = p.hfs_block;
                             r.os_grows = p.os_grows;
+                        }
+                        if p.pv.is_some() {
+                            self.pv = p.pv;
+                        }
+                        for (k, lv) in p.lvs.into_iter().enumerate() {
+                            let index = LV_ROW + lv.lv as usize;
+                            if let Some(r) = self.rows.iter_mut().find(|r| r.index == index) {
+                                r.title = format!("Logical volume {}", lv.label);
+                                r.minimum = lv.minimum;
+                                r.maximum = lv.maximum;
+                                r.fixed = lv.fixed;
+                                continue;
+                            }
+                            self.rows.push(PartRow {
+                                index,
+                                title: format!("Logical volume {}", lv.label),
+                                color_index: Some(color + k + 1),
+                                size: lv.size,
+                                minimum: lv.minimum,
+                                fixed: lv.fixed,
+                                hfs_block: None,
+                                os_grows: None,
+                                whole: false,
+                                group: None,
+                                lv: Some(lv.lv),
+                                maximum: lv.maximum,
+                                mode: PartMode::Keep,
+                                text: stamp_mib(lv.size),
+                            });
                         }
                     }
                 }

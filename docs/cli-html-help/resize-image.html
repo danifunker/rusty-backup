@@ -21,6 +21,8 @@
 <dd>The disk's new size (e.g. `512M`, `2G`)</dd>
 <dt><code>--part</code></dt>
 <dd>A partition's new size by its `inspect` idx: `2=300M`, `2=fill`, `2=min` or `2=keep`, per partition. A bare volume, or an AIX / HP-UX volume group, is the one row `1=fill`</dd>
+<dt><code>--lv</code></dt>
+<dd>An AIX or HP-UX logical volume's new size, by name or mount point: `hd2=1200M`, `/usr=fill`, `lvol4=min` or `lvol4=keep`. Its filesystem (JFS, VxFS, HFS) grows or shrinks with it; paging and swap only change size</dd>
 <dt><code>--out</code></dt>
 <dd>Write the resized image here (default: `NAME-resized.EXT` beside the image)</dd>
 <dt><code>--in-place</code></dt>

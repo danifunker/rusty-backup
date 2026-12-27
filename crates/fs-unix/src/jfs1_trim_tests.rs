@@ -120,3 +120,26 @@ fn refuses_a_cut_past_data_or_off_a_page_boundary() {
     );
     assert_eq!(img, before, "a refused trim writes nothing");
 }
+
+/// `JFS_GROW=image:offset:groups` grows that volume in place and prints what it did.
+#[test]
+fn grow_from_env() {
+    let Ok(spec) = std::env::var("JFS_GROW") else {
+        return;
+    };
+    let mut it = spec.split(':');
+    let (path, off, ags) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let off: u64 = off.parse().unwrap();
+    println!("before: {:?}", grow_info(&mut f, off));
+    println!("grow: {:?}", grow(&mut f, off, ags.parse().unwrap()));
+    println!(
+        "after: {:?} {:?}",
+        grow_info(&mut f, off),
+        trim_info(&mut f, off)
+    );
+}

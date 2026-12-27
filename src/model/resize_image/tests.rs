@@ -25,6 +25,7 @@ fn request(path: &Path, disk_mib: u64, sizes: &[(usize, u64)]) -> ResizeImageReq
         check_after: true,
         known_errors: Vec::new(),
         rebuild: Vec::new(),
+        lv_sizes: Vec::new(),
     }
 }
 
@@ -383,5 +384,31 @@ fn a_vxfs_volume_shrinks_with_its_extents_and_counts_in_step() {
         let again = trim_info(std::io::Cursor::new(&mut img), 0).unwrap();
         assert_eq!(again.blocks, t.min_blocks, "{name}");
         assert_eq!(vxfs_files(&img), before, "{name}");
+    }
+}
+
+#[test]
+fn a_vxfs_volume_grows_and_its_files_and_counts_hold() {
+    use fs_unix::vxfs_edit::trim::{grow, trim_info};
+    for (name, add) in [("hpux1111_lab1k.img.zst", 4), ("hpux1111_lab8k.img.zst", 3)] {
+        let mut img = hpux_vxfs(name);
+        let before = vxfs_files(&img);
+        let t = trim_info(std::io::Cursor::new(&mut img), 0).unwrap();
+        // Past several new allocation units, so the extent map and AU states must grow too.
+        let new = t.blocks + add * 32768 + 1000;
+        img.resize((new * t.bsize) as usize, 0);
+        grow(std::io::Cursor::new(&mut img), 0, new, &mut |_| {}).unwrap();
+        // trim_info refuses a volume whose maps and superblock disagree on the free count.
+        let again = trim_info(std::io::Cursor::new(&mut img), 0).unwrap();
+        assert_eq!(again.blocks, new, "{name}");
+        assert_eq!(vxfs_files(&img), before, "{name}");
+        let r = fs_unix::vxfs_edit::trim::shrink(
+            std::io::Cursor::new(&mut img),
+            0,
+            t.blocks,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(r.new_blocks, t.blocks, "{name}: shrinks back");
     }
 }

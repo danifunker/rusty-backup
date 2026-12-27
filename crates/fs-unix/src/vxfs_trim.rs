@@ -8,8 +8,8 @@
 //!
 //! A wholly free allocation unit keeps no extent map: structural inode type `IFEAU` (inode 32)
 //! holds 2 bits per AU, MSB first, and 3 marks a free one, so the free count is the live maps'
-//! level-0 bits plus every free AU's blocks. Each run of free AUs counts once in `efree[]` (32
-//! entries) at the order of its length. The
+//! level-0 bits plus every free AU's blocks. A run of free AUs counts in `efree[]` (32 entries) as
+//! its aligned power-of-two pieces, buddy-style, each at the order of its length. The
 //! superblock checksum (+0xbc) is the 32-bit sum of its first 47 words, the size among them, and
 //! the device record (`IFDEV`) carries the size too, at +12, with the sum of its other words at
 //! +4. So do the backup superblocks the label inode (`IFLAB`, 33) points at with its non-negative
@@ -236,13 +236,22 @@ impl Eau {
 
 impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
     fn structural_of_type(&mut self, kind: u32) -> Result<Vec<super::Inode>, FilesystemError> {
+        Ok(self
+            .structural_inos(kind)?
+            .into_iter()
+            .map(|i| i.1)
+            .collect())
+    }
+
+    /// Every structural inode of type `kind`, with its number.
+    fn structural_inos(&mut self, kind: u32) -> Result<Vec<(u32, super::Inode)>, FilesystemError> {
         let st = self.fs.st_ilist.clone();
         let mut out = Vec::new();
         for ino in 0..(st.size / INODE_SIZE) as u32 {
             let r = self.fs.raw_inode(&st, ino)?;
             let i = self.fs.decode_inode(&r);
             if i.mode & IFTYPE == kind {
-                out.push(i);
+                out.push((ino, i));
             }
         }
         Ok(out)
@@ -308,6 +317,158 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
             end = end.max(run.map_or(b + 1, |r| r.block + r.len));
         }
         Ok(end)
+    }
+}
+
+impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
+    /// Write the volume at its new size: free counts, maps, AU summaries, the device record and
+    /// every superblock copy, with `remap` giving where a moved block went.
+    fn commit_size(
+        &mut self,
+        eau: &mut Eau,
+        total: u64,
+        new_blocks: u64,
+        remap: &dyn Fn(u64) -> u64,
+    ) -> Result<(), FilesystemError> {
+        let bs = self.fs.bsize;
+        let old_nau = total.div_ceil(self.aulen);
+        let new_nau = new_blocks.div_ceil(self.aulen);
+        let mut free = 0u64;
+        let mut efree = [0u64; 32];
+        // A run of wholly free AUs counts as its aligned power-of-two pieces, buddy-style.
+        let aulen = self.aulen;
+        let mut run: Option<(u64, u64)> = None;
+        let close = |run: &mut Option<(u64, u64)>, efree: &mut [u64; 32]| {
+            if let Some((mut at, end)) = run.take() {
+                while at < end {
+                    let mut n = 1u64;
+                    while at % (n * 2) == 0 && at + n * 2 <= end {
+                        n *= 2;
+                    }
+                    efree[(63 - (n * aulen).leading_zeros()).min(31) as usize] += 1;
+                    at += n;
+                }
+            }
+        };
+        for au in 0..new_nau {
+            if eau.state(au) == EAU_FREE {
+                free += self.aulen;
+                run = Some((run.map_or(au, |r| r.0), au + 1));
+                continue;
+            }
+            close(&mut run, &mut efree);
+            let range = au as usize * AU_MAP_BYTES..(au as usize + 1) * AU_MAP_BYTES;
+            let (map, cnt) = regen_au(&self.maps[range.clone()]);
+            free += (0..16)
+                .map(|p| {
+                    map[p * PIECE_BYTES..p * PIECE_BYTES + 256]
+                        .iter()
+                        .map(|b| b.count_ones() as u64)
+                        .sum::<u64>()
+                })
+                .sum::<u64>();
+            for (k, c) in cnt.iter().enumerate() {
+                efree[k] += *c as u64;
+            }
+            if self.dirty[au as usize] {
+                self.maps[range].copy_from_slice(&map);
+                let emap = self.emap.clone();
+                self.write_file(&emap, au * AU_MAP_BYTES as u64, &map)?;
+                let mut sum = [0u8; 32];
+                for (k, c) in cnt.iter().enumerate() {
+                    self.put16(&mut sum, k * 2, *c);
+                }
+                let aus = self.aus.clone();
+                self.write_file(&aus, au * 32, &sum)?;
+            }
+        }
+        close(&mut run, &mut efree);
+        let aus = self.aus.clone();
+        for au in new_nau..old_nau {
+            self.write_file(&aus, au * 32, &[0u8; 32])?;
+        }
+        for i in eau.inodes.clone() {
+            let bits = eau.bits.clone();
+            self.write_file(&i, 0, &bits)?;
+        }
+        // The device record holds the size too, and its second word is the sum of all the others.
+        for dev in self.structural_of_type(IFDEV)? {
+            let mut rec = vec![0u8; dev.size.min(bs) as usize];
+            self.fs.read_inode_range(&dev, 0, &mut rec)?;
+            if rec.len() < 16
+                || self.fs.u32_at(&rec, 0) != DEV_MAGIC
+                || self.fs.u32_at(&rec, 12) as u64 != total
+            {
+                return Err(FilesystemError::Unsupported(
+                    "vxfs: the device record is not the single-device kind this knows".into(),
+                ));
+            }
+            self.put32(&mut rec, 12, new_blocks as u32);
+            let sum = (0..rec.len() / 4)
+                .filter(|&w| w != 1)
+                .fold(0u32, |s, w| s.wrapping_add(self.fs.u32_at(&rec, w * 4)));
+            self.put32(&mut rec, 4, sum);
+            self.write_file(&dev, 0, &rec)?;
+        }
+        let mut sb = self.sb.clone();
+        let olt = [
+            remap(self.fs.u32_at(&sb, SB_OLT) as u64),
+            remap(self.fs.u32_at(&sb, SB_OLT + 4) as u64),
+        ];
+        self.put32(&mut sb, SB_OLT, olt[0] as u32);
+        self.put32(&mut sb, SB_OLT + 4, olt[1] as u32);
+        self.put32(&mut sb, SB_SIZE, new_blocks as u32);
+        self.put32(&mut sb, SB_DSIZE, new_blocks as u32);
+        self.put32(&mut sb, SB_FREE, free as u32);
+        for (k, n) in efree.iter().enumerate() {
+            self.put32(&mut sb, SB_EFREE + k * 4, *n as u32);
+        }
+        let sum = (0..47).fold(0u32, |s, w| {
+            if w * 4 == SB_CHECKSUM {
+                s
+            } else {
+                s.wrapping_add(self.fs.u32_at(&sb, w * 4))
+            }
+        });
+        self.put32(&mut sb, SB_CHECKSUM, sum);
+        self.write_phys(0, self.fs.sb_off, &sb)?;
+        // The label inode's non-negative extents hold backup superblocks: their geometry follows.
+        let mut copies = Vec::new();
+        for lab in self.structural_of_type(IFLAB)? {
+            for i in 0..10 {
+                let (b, n) = (
+                    self.fs.u32_at(&lab.org_area, 16 + i * 8),
+                    self.fs.u32_at(&lab.org_area, 20 + i * 8),
+                );
+                if lab.org == ORG_EXT4 && n != 0 && b < 0x8000_0000 && (b as u64) < new_blocks {
+                    copies.extend(b as u64..b as u64 + n as u64);
+                }
+            }
+        }
+        copies.sort_unstable();
+        copies.dedup();
+        for blk in copies {
+            let mut copy = self.fs.read_blocks(blk, 1)?;
+            if copy.len() < 1024 || self.fs.u32_at(&copy, 0) != self.fs.u32_at(&sb, 0) {
+                continue;
+            }
+            self.put32(&mut copy, SB_SIZE, new_blocks as u32);
+            self.put32(&mut copy, SB_DSIZE, new_blocks as u32);
+            for at in [SB_OLT, SB_OLT + 4] {
+                let moved = remap(self.fs.u32_at(&copy, at) as u64);
+                self.put32(&mut copy, at, moved as u32);
+            }
+            let sum = (0..47).fold(0u32, |s, w| {
+                if w * 4 == SB_CHECKSUM {
+                    s
+                } else {
+                    s.wrapping_add(self.fs.u32_at(&copy, w * 4))
+                }
+            });
+            self.put32(&mut copy, SB_CHECKSUM, sum);
+            self.write_phys(blk, 0, &copy[..1024])?;
+        }
+        Ok(())
     }
 }
 
@@ -577,134 +738,7 @@ pub fn shrink<R: Read + Write + Seek + Send>(
     for au in new_nau..ed.nau {
         eau.set(au, 0);
     }
-    let mut free = 0u64;
-    let mut efree = [0u64; 32];
-    // A run of wholly free AUs counts once, at the order of its length.
-    let mut run = 0u64;
-    let close = |run: &mut u64, efree: &mut [u64; 32]| {
-        if *run > 0 {
-            efree[(63 - run.leading_zeros()).min(31) as usize] += 1;
-            *run = 0;
-        }
-    };
-    for au in 0..new_nau {
-        if eau.state(au) == EAU_FREE {
-            free += ed.aulen;
-            run += ed.aulen;
-            continue;
-        }
-        close(&mut run, &mut efree);
-        let range = au as usize * AU_MAP_BYTES..(au as usize + 1) * AU_MAP_BYTES;
-        let (map, cnt) = regen_au(&ed.maps[range.clone()]);
-        free += (0..16)
-            .map(|p| {
-                map[p * PIECE_BYTES..p * PIECE_BYTES + 256]
-                    .iter()
-                    .map(|b| b.count_ones() as u64)
-                    .sum::<u64>()
-            })
-            .sum::<u64>();
-        for (k, c) in cnt.iter().enumerate() {
-            efree[k] += *c as u64;
-        }
-        if ed.dirty[au as usize] {
-            ed.maps[range].copy_from_slice(&map);
-            let emap = ed.emap.clone();
-            ed.write_file(&emap, au * AU_MAP_BYTES as u64, &map)?;
-            let mut sum = [0u8; 32];
-            for (k, c) in cnt.iter().enumerate() {
-                ed.put16(&mut sum, k * 2, *c);
-            }
-            let aus = ed.aus.clone();
-            ed.write_file(&aus, au * 32, &sum)?;
-        }
-    }
-    close(&mut run, &mut efree);
-    let aus = ed.aus.clone();
-    for au in new_nau..ed.nau {
-        ed.write_file(&aus, au * 32, &[0u8; 32])?;
-    }
-    for i in eau.inodes.clone() {
-        let bits = eau.bits.clone();
-        ed.write_file(&i, 0, &bits)?;
-    }
-    // The device record holds the size too, and its second word is the sum of all the others.
-    for dev in ed.structural_of_type(IFDEV)? {
-        let mut rec = vec![0u8; dev.size.min(bs) as usize];
-        ed.fs.read_inode_range(&dev, 0, &mut rec)?;
-        if rec.len() < 16
-            || ed.fs.u32_at(&rec, 0) != DEV_MAGIC
-            || ed.fs.u32_at(&rec, 12) as u64 != total
-        {
-            return Err(FilesystemError::Unsupported(
-                "vxfs: the device record is not the single-device kind this knows".into(),
-            ));
-        }
-        ed.put32(&mut rec, 12, new_blocks as u32);
-        let sum = (0..rec.len() / 4)
-            .filter(|&w| w != 1)
-            .fold(0u32, |s, w| s.wrapping_add(ed.fs.u32_at(&rec, w * 4)));
-        ed.put32(&mut rec, 4, sum);
-        ed.write_file(&dev, 0, &rec)?;
-    }
-    let mut sb = ed.sb.clone();
-    let olt = [
-        remap(ed.fs.u32_at(&sb, SB_OLT) as u64),
-        remap(ed.fs.u32_at(&sb, SB_OLT + 4) as u64),
-    ];
-    ed.put32(&mut sb, SB_OLT, olt[0] as u32);
-    ed.put32(&mut sb, SB_OLT + 4, olt[1] as u32);
-    ed.put32(&mut sb, SB_SIZE, new_blocks as u32);
-    ed.put32(&mut sb, SB_DSIZE, new_blocks as u32);
-    ed.put32(&mut sb, SB_FREE, free as u32);
-    for (k, n) in efree.iter().enumerate() {
-        ed.put32(&mut sb, SB_EFREE + k * 4, *n as u32);
-    }
-    let sum = (0..47).fold(0u32, |s, w| {
-        if w * 4 == SB_CHECKSUM {
-            s
-        } else {
-            s.wrapping_add(ed.fs.u32_at(&sb, w * 4))
-        }
-    });
-    ed.put32(&mut sb, SB_CHECKSUM, sum);
-    ed.write_phys(0, ed.fs.sb_off, &sb)?;
-    // The label inode's non-negative extents hold backup superblocks: their geometry follows.
-    let mut copies = Vec::new();
-    for lab in ed.structural_of_type(IFLAB)? {
-        for i in 0..10 {
-            let (b, n) = (
-                ed.fs.u32_at(&lab.org_area, 16 + i * 8),
-                ed.fs.u32_at(&lab.org_area, 20 + i * 8),
-            );
-            if lab.org == ORG_EXT4 && n != 0 && b < 0x8000_0000 && (b as u64) < new_blocks {
-                copies.extend(b as u64..b as u64 + n as u64);
-            }
-        }
-    }
-    copies.sort_unstable();
-    copies.dedup();
-    for blk in copies {
-        let mut copy = ed.fs.read_blocks(blk, 1)?;
-        if copy.len() < 1024 || ed.fs.u32_at(&copy, 0) != ed.fs.u32_at(&sb, 0) {
-            continue;
-        }
-        ed.put32(&mut copy, SB_SIZE, new_blocks as u32);
-        ed.put32(&mut copy, SB_DSIZE, new_blocks as u32);
-        for at in [SB_OLT, SB_OLT + 4] {
-            let moved = remap(ed.fs.u32_at(&copy, at) as u64);
-            ed.put32(&mut copy, at, moved as u32);
-        }
-        let sum = (0..47).fold(0u32, |s, w| {
-            if w * 4 == SB_CHECKSUM {
-                s
-            } else {
-                s.wrapping_add(ed.fs.u32_at(&copy, w * 4))
-            }
-        });
-        ed.put32(&mut copy, SB_CHECKSUM, sum);
-        ed.write_phys(blk, 0, &copy[..1024])?;
-    }
+    ed.commit_size(&mut eau, total, new_blocks, &remap)?;
     ed.fs.reader.flush()?;
     log(&format!(
         "VxFS: {total} -> {new_blocks} blocks, {} run(s) ({moved_blocks} blocks) moved below the new end",
@@ -721,6 +755,30 @@ pub fn shrink<R: Read + Write + Seek + Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `VXFS_GROW=image:offset:blocks` grows that volume in place and prints the result.
+    #[test]
+    fn grow_from_env() {
+        let Ok(spec) = std::env::var("VXFS_GROW") else {
+            return;
+        };
+        let mut it = spec.split(':');
+        let (path, off, blocks) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let off: u64 = off.parse().unwrap();
+        let r = grow(
+            f.try_clone().unwrap(),
+            off,
+            blocks.parse().unwrap(),
+            &mut |m| println!("{m}"),
+        );
+        println!("grow: {r:?}");
+        println!("after: {:?}", trim_info(f, off));
+    }
 
     /// `VXFS_SHRINK=image:offset:blocks` shrinks that volume in place and prints the result.
     #[test]
@@ -752,5 +810,175 @@ mod tests {
         });
         println!("shrink: {r:?}");
         println!("after: {:?}", trim_info(f, off));
+    }
+}
+/// Grow the VxFS volume at `offset` to `new_blocks`: the new allocation units are free, and the
+/// extent map and AU summary grow to cover them.
+pub fn grow<R: Read + Write + Seek + Send>(
+    reader: R,
+    offset: u64,
+    new_blocks: u64,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), FilesystemError> {
+    let mut ed = VxfsEditor::open(reader, offset)?;
+    let total = ed.fs.total_blocks;
+    let (bs, aulen) = (ed.fs.bsize, ed.aulen);
+    if new_blocks <= total || new_blocks > u32::MAX as u64 {
+        return Err(FilesystemError::Unsupported(format!(
+            "vxfs: a grow goes past {total} blocks"
+        )));
+    }
+    let mut eau = ed.read_eau()?;
+    let sb_free = ed.fs.u32_at(&ed.sb, SB_FREE) as u64;
+    let counted = (0..total).filter(|&b| ed.free_in(&eau, b)).count() as u64;
+    if counted != sb_free {
+        return Err(FilesystemError::InvalidData(format!(
+            "vxfs: the maps count {counted} free blocks and the superblock {sb_free}; run fsck first"
+        )));
+    }
+    let (old_nau, new_nau) = (ed.nau, new_blocks.div_ceil(aulen));
+    let eau_room: u64 = eau.inodes.first().map_or(0, |i| i.size);
+    if new_nau.div_ceil(4) > eau_room {
+        return Err(FilesystemError::Unsupported(format!(
+            "vxfs: the free-AU map holds {} allocation units",
+            eau_room * 4
+        )));
+    }
+    ed.maps.resize(new_nau as usize * AU_MAP_BYTES, 0);
+    ed.dirty.resize(new_nau as usize, false);
+    ed.free_aus.resize(new_nau as usize, false);
+    eau.bits.resize(new_nau.div_ceil(4) as usize, 0);
+    ed.fs.total_blocks = new_blocks;
+    ed.nau = new_nau;
+    // The old last AU's tail past the old end was held in use; it is free up to the new end.
+    if total % aulen != 0 && eau.state(old_nau - 1) != EAU_FREE {
+        let end = (old_nau * aulen).min(new_blocks);
+        ed.mark(total, end - total, true);
+    }
+    // New AUs are wholly free; a partial last one gets a live map with its tail in use.
+    for au in old_nau..new_nau {
+        eau.set(au, EAU_FREE);
+        if (au + 1) * aulen > new_blocks {
+            ed.expand_au(&mut eau, au);
+        }
+    }
+    let emaps = ed.structural_inos(IFEMP)?;
+    let need = new_nau * AU_MAP_BYTES as u64;
+    if need > ed.emap.size {
+        let add = (need - ed.emap.size).div_ceil(bs);
+        let at = ed.take_run(&mut eau, add, old_nau)?;
+        ed.write_zeros(at, add)?;
+        for (ino, _) in &emaps {
+            ed.append_extent(*ino, at, add, need)?;
+        }
+        log(&format!("VxFS: extent map grew by {add} blocks"));
+    }
+    let auss = ed.structural_inos(IFAUS)?;
+    let need = new_nau * 32;
+    let held = ed.aus.size.div_ceil(bs) * bs;
+    if need > held {
+        let add = (need - held).div_ceil(bs);
+        let at = ed.take_run(&mut eau, add, old_nau)?;
+        ed.write_zeros(at, add)?;
+        for (ino, _) in &auss {
+            ed.append_extent(*ino, at, add, held + add * bs)?;
+        }
+    }
+    ed.emap = ed.structural_of_type(IFEMP)?.remove(0);
+    ed.aus = ed.structural_of_type(IFAUS)?.remove(0);
+    let aus = ed.aus.clone();
+    for au in old_nau..new_nau {
+        if eau.state(au) == EAU_FREE {
+            ed.write_file(&aus, au * 32, &[0u8; 32])?;
+        }
+    }
+    ed.commit_size(&mut eau, total, new_blocks, &|b| b)?;
+    ed.fs.reader.flush()?;
+    log(&format!(
+        "VxFS: {total} -> {new_blocks} blocks, {} new allocation units",
+        new_nau - old_nau
+    ));
+    Ok(())
+}
+
+const IFEMP: u32 = 0o2400000000;
+const IFAUS: u32 = 0o2600000000;
+
+impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
+    /// `len` free blocks in one run, from the old space when it has one, else the first new AU.
+    fn take_run(
+        &mut self,
+        eau: &mut Eau,
+        len: u64,
+        first_new: u64,
+    ) -> Result<u64, FilesystemError> {
+        let saved = self.fs.total_blocks;
+        self.fs.total_blocks = first_new.min(self.nau) * self.aulen;
+        let old = self.alloc(len, 1);
+        self.fs.total_blocks = saved;
+        if let Ok(runs) = old {
+            return Ok(runs[0].0);
+        }
+        if first_new >= self.nau || len > self.aulen {
+            return Err(FilesystemError::DiskFull(format!(
+                "vxfs: no run of {len} free blocks for the growing maps"
+            )));
+        }
+        self.expand_au(eau, first_new);
+        let at = first_new * self.aulen;
+        self.mark(at, len, false);
+        Ok(at)
+    }
+
+    fn write_zeros(&mut self, at: u64, len: u64) -> Result<(), FilesystemError> {
+        let zero = vec![0u8; self.fs.bsize as usize];
+        for b in at..at + len {
+            self.write_phys(b, 0, &zero)?;
+        }
+        Ok(())
+    }
+
+    /// Add the run `at`/`len` to the end of structural inode `inode`, which becomes `size` bytes.
+    fn append_extent(
+        &mut self,
+        ino: u32,
+        at: u64,
+        len: u64,
+        size: u64,
+    ) -> Result<(), FilesystemError> {
+        const AREA: usize = 80;
+        let st = self.fs.st_ilist.clone();
+        let mut raw = self.fs.raw_inode(&st, ino)?;
+        let bs = self.fs.bsize;
+        let have = self.fs.u64_at(&raw, 16).div_ceil(bs);
+        let slot = match raw[49] {
+            ORG_TYPED => (0..6)
+                .map(|k| AREA + k * 16)
+                .find(|&o| self.fs.u64_at(&raw, o) == 0),
+            ORG_EXT4 => (0..10)
+                .map(|k| AREA + 16 + k * 8)
+                .find(|&o| self.fs.u32_at(&raw, o + 4) == 0),
+            _ => None,
+        };
+        let Some(o) = slot else {
+            return Err(FilesystemError::Unsupported(format!(
+                "vxfs: structural inode {ino} has no free extent slot to grow into"
+            )));
+        };
+        if raw[49] == ORG_TYPED {
+            let hdr = (2u64 << 56) | have;
+            self.put64(&mut raw, o, hdr);
+            self.put32(&mut raw, o + 8, at as u32);
+            self.put32(&mut raw, o + 12, len as u32);
+        } else {
+            self.put32(&mut raw, o, at as u32);
+            self.put32(&mut raw, o + 4, len as u32);
+        }
+        self.put64(&mut raw, 16, size);
+        let blocks = self.fs.u32_at(&raw, 64) as u64 + len;
+        self.put32(&mut raw, 64, blocks as u32);
+        self.write_file(&st, ino as u64 * INODE_SIZE, &raw)?;
+        self.fs.indirect_cache = None;
+        Ok(())
     }
 }

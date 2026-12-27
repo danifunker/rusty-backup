@@ -89,10 +89,10 @@ pub fn volume_group_row(
 pub fn volume_group_hint(table: &PartitionTable) -> Option<&'static str> {
     match table {
         PartitionTable::AixLvm(_) => Some(
-            "The disk is one AIX volume group: its logical volumes move with it, and the new              partitions are free for chfs -a size=+N /fs in AIX",
+            "The disk is one AIX volume group: size its logical volumes below, or keep them and the new partitions stay free for chfs in AIX",
         ),
         PartitionTable::HpuxLvm(_) => Some(
-            "The disk is one HP-UX volume group: its logical volumes move with it, and the new              extents are free for lvextend and extendfs in HP-UX",
+            "The disk is one HP-UX volume group: size its logical volumes below, or keep them and the new extents stay free for lvextend in HP-UX",
         ),
         _ => None,
     }
@@ -258,8 +258,17 @@ fn resize_volume_group(
     file: &mut std::fs::File,
     old: u64,
     new: u64,
+    lv_sizes: &[(u32, u64)],
     log: &mut dyn FnMut(&str),
 ) -> Result<()> {
+    if lvs::any_change(table, lv_sizes) {
+        lvs::shrink_lvs(table, file, old, lv_sizes, log)?;
+        match table {
+            PartitionTable::AixLvm(_) => part_tables::lvm::aix::resize_pv(file, old, new, log)?,
+            _ => part_tables::lvm::hpux::resize_pv(file, new, log)?,
+        }
+        return lvs::grow_lvs(file, new, lv_sizes, log);
+    }
     match table {
         PartitionTable::AixLvm(_) => {
             // The LVs are cut only when the free partitions alone cannot reach the new size.
@@ -489,6 +498,12 @@ pub struct PartProbe {
     pub hfs_block: Option<u32>,
     /// A filesystem its own OS grows once the partition is bigger: the command to run.
     pub os_grows: Option<String>,
+    /// A volume group's logical volumes, each sized on its own.
+    #[serde(default)]
+    pub lvs: Vec<lvs::LvProbe>,
+    /// A volume group's geometry: the extents a disk of a given size holds.
+    #[serde(default)]
+    pub pv: Option<part_tables::lvm::pv_resize::PvGeometry>,
 }
 
 /// Classic HFS (an MDB without an embedded HFS+ volume): its allocation block size.
@@ -529,6 +544,8 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
                 minimum,
                 hfs_block: None,
                 os_grows: None,
+                lvs: lvs::probe_lvs(&table, &mut file, p.size_bytes),
+                pv: lvs::geometry(&table, &mut file, p.size_bytes).ok(),
             });
             continue;
         }
@@ -573,6 +590,8 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
             minimum,
             hfs_block,
             os_grows,
+            lvs: Vec::new(),
+            pv: None,
         });
     }
     Ok(out)
@@ -598,6 +617,8 @@ pub struct ResizeImageRequest {
     pub known_errors: Vec<(usize, usize)>,
     /// Classic HFS partitions rebuilt at a new allocation block size: `(index, block size)`.
     pub rebuild: Vec<(usize, u32)>,
+    /// A volume group's logical volumes that change: `(LV number, new size in bytes)`.
+    pub lv_sizes: Vec<(u32, u64)>,
 }
 
 impl ResizeImageRequest {
@@ -806,7 +827,8 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
             format_size(req.disk_size)
         );
     }
-    if plans.is_empty() && req.disk_size == old_disk_size {
+    let lv_change = lvs::any_change(&req.table, &req.lv_sizes);
+    if plans.is_empty() && req.disk_size == old_disk_size && !lv_change {
         bail!("nothing to change: the disk and every partition keep their size");
     }
     if let Some(max) = icon_record(&req.table, &mut file)?.and_then(|s0| icon_hd::max_sectors(&s0))
@@ -848,7 +870,15 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
             );
         }
     }
-    if is_volume_group(&req.table) {
+    if is_volume_group(&req.table) && lv_change {
+        lvs::check_sizes(
+            &req.table,
+            &mut file,
+            old_disk_size,
+            req.disk_size,
+            &req.lv_sizes,
+        )?;
+    } else if is_volume_group(&req.table) {
         let b = volume_group_bounds(&req.table, &mut file, old_disk_size)?;
         if req.disk_size < b.floor || req.disk_size > b.ceiling {
             bail!(
@@ -937,7 +967,8 @@ pub fn steps(req: &ResizeImageRequest, layout: &Layout) -> Vec<Step> {
         steps.push(Step::Grow);
     }
     // A 2MG's header and volume take the new size together, in the one step.
-    if !layout.plans.is_empty() || (twomg && req.disk_size != layout.old_disk_size) {
+    let lv_change = lvs::any_change(&req.table, &req.lv_sizes);
+    if !layout.plans.is_empty() || (twomg && req.disk_size != layout.old_disk_size) || lv_change {
         steps.push(Step::Partitions);
     }
     if !req.rebuild.is_empty() {
@@ -1110,7 +1141,14 @@ fn run_step(
             let mut file = open_rw(target)?;
             ctx.set_can_cancel(false);
             let old = layout.old_disk_size;
-            resize_volume_group(&req.table, &mut file, old, req.disk_size, &mut log)?;
+            resize_volume_group(
+                &req.table,
+                &mut file,
+                old,
+                req.disk_size,
+                &req.lv_sizes,
+                &mut log,
+            )?;
             ctx.set_can_cancel(true);
             Ok(format!(
                 "the volume group, to {}",
@@ -1470,6 +1508,7 @@ fn check_after(path: &Path, req: &ResizeImageRequest, layout: &Layout) -> Vec<(u
 
 #[cfg(feature = "remote")]
 pub mod daemon;
+pub mod lvs;
 
 /// Where a resize runs: on this machine's file, or by the daemon that serves a remote image.
 #[derive(Clone)]
@@ -1586,6 +1625,7 @@ fn wire_job(req: &ResizeImageRequest) -> crate::remote::protocol::WireResizeJob 
         rebuild: req.rebuild.clone(),
         expect: daemon::expect_of(&req.partitions),
         known_errors: req.known_errors.clone(),
+        lv_sizes: req.lv_sizes.clone(),
     }
 }
 

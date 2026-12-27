@@ -26,7 +26,9 @@
 //!   inodes initialised, as `growfs` leaves them. FreeBSD's CRC32C check-hashes on groups and
 //!   the superblock are restamped.
 //!
-//! Refused: HP-UX HFS, soft-updates journals, gjournal, WAPBL, snapshots, and shrinking. Memory is one group header, one summary area and one block of zeros; the
+//! * **HP-UX HFS**: 4.3BSD static groups under HP's superblock magic.
+//!
+//! Refused: soft-updates journals, gjournal, WAPBL, snapshots, and shrinking. Memory is one group header, one summary area and one block of zeros; the
 //! new groups' data areas are never written, and an inode table that already reads as zeros
 //! (the new end of a sparse file) is not written either.
 
@@ -34,8 +36,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::ufs::{
     read_i16, read_i32, read_i64, read_u32, write_i16, write_i32, write_i64, write_u32, UfsEndian,
-    CG43_OFF_FREE, CG43_OFF_IUSED, CG43_OFF_MAGIC, CG_MAGIC, CG_OFF_MAGIC, MAGIC_OFF, MAGIC_UFS1,
-    MAGIC_UFS2, SB_OFFSET_UFS1,
+    CG43_OFF_FREE, CG43_OFF_IUSED, CG43_OFF_MAGIC, CG_MAGIC, CG_OFF_MAGIC, HPUX_MAGIC_FD,
+    HPUX_MAGIC_LFN, MAGIC_OFF, MAGIC_UFS1, MAGIC_UFS2, SB_OFFSET_UFS1,
 };
 use disk_core::filesystem::FilesystemError;
 
@@ -291,7 +293,8 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
                 UfsEndian::Big => u32::from_be_bytes(magic),
                 UfsEndian::Little => u32::from_le_bytes(magic),
             };
-            if m == MAGIC_UFS2 || (m == MAGIC_UFS1 && sbo == SB_OFFSET_UFS1) {
+            let ufs1 = matches!(m, MAGIC_UFS1 | HPUX_MAGIC_LFN | HPUX_MAGIC_FD);
+            if m == MAGIC_UFS2 || (ufs1 && sbo == SB_OFFSET_UFS1) {
                 found = Some((sb.clone(), endian, sbo, m == MAGIC_UFS2));
             }
         }
@@ -468,7 +471,13 @@ fn open_vol<R: Read + Seek>(r: &mut R, part: u64) -> Result<Option<Vol>, Filesys
             v.ncg_for(v.size)
         )));
     }
-    if v.cssize != (v.ncg * CSUM_SIZE).next_multiple_of(fsize) {
+    // HP-UX's mkfs leaves room in the summary for more groups; it must at least hold these.
+    let exact = v.cssize == (v.ncg * CSUM_SIZE).next_multiple_of(fsize);
+    let roomy = v.flavour == UfsFlavour::Static43
+        && v.cssize >= v.ncg * CSUM_SIZE
+        && v.cssize % fsize == 0
+        && read_u32(&v.sb, MAGIC_OFF, e) != MAGIC_UFS1;
+    if !exact && !roomy {
         return Err(unsupported(
             "fs_cssize is not the size this many groups take",
         ));
@@ -747,10 +756,8 @@ fn check_groups<R: Read + Seek>(r: &mut R, part: u64, v: &Vol) -> Result<(), Fil
         seen.push(c);
         let cg = read_cg(r, part, v, c)?;
         let copy = read_at(r, part + v.cgsblock(c) * v.fsize + MAGIC_OFF as u64, 4)?;
-        let magic = match v.flavour {
-            UfsFlavour::Ufs2 => MAGIC_UFS2,
-            _ => MAGIC_UFS1,
-        };
+        // Every copy carries the primary's magic: HP-UX HFS keeps its own.
+        let magic = read_u32(&v.sb, MAGIC_OFF, v.endian);
         if read_u32(&copy, 0, v.endian) != magic {
             return Err(unsupported(format!(
                 "cylinder group {c} keeps no superblock copy where FFS puts one"
@@ -1136,7 +1143,7 @@ pub fn resize_ufs_in_place<F: Read + Write + Seek>(
     };
     let part = partition_offset;
     let e = v.endian;
-    let new_cssize = (ncg * CSUM_SIZE).next_multiple_of(v.fsize);
+    let new_cssize = (ncg * CSUM_SIZE).next_multiple_of(v.fsize).max(v.cssize);
     let (old_csf, new_csf) = (v.cs_frags(v.cssize), v.cs_frags(new_cssize));
     let ncyl = match v.flavour {
         UfsFlavour::Bsd44 | UfsFlavour::Ufs2 => ncg,

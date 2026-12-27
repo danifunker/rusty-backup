@@ -30,7 +30,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use serde::{Deserialize, Serialize};
 
 use super::pv_resize::{
-    copy_bytes, floor_extents, invalid, plan_moves, read_at, write_at, ExtentMap, PvBounds,
+    copy_bytes, floor_extents, invalid, plan_grow, plan_moves, read_at, write_at, ExtentMap,
+    PvBounds, PvGeometry,
 };
 use super::LogicalVolume;
 
@@ -358,7 +359,8 @@ pub fn shrink_lv<F: Read + Write + Seek>(f: &mut F, lv: u32, new_extents: u32) -
         }
     }
     l.vgda[e..e + 2].copy_from_slice(&(new_extents as u16).to_be_bytes());
-    l.write_vgda(f)
+    l.write_vgda(f)?;
+    relabel(f)
 }
 
 impl PvLayout {
@@ -379,6 +381,239 @@ impl PvLayout {
         }
         f.flush()
     }
+}
+
+/// How the single-disk volume group on `f` sizes its physical volume.
+pub fn geometry<F: Read + Seek>(f: &mut F) -> io::Result<PvGeometry> {
+    let l = PvLayout::read(f)?;
+    Ok(PvGeometry {
+        extent_bytes: l.pe_kib * KIB,
+        head_bytes: (1 + l.data_kib) * KIB,
+        tail_bytes: 0,
+        max_extents: l.max_pe,
+        hpux: true,
+    })
+}
+
+/// The contiguous LVs (boot, root, swap, dump): each grows only into the extents right after it.
+pub fn contiguous_lvs<F: Read + Seek>(f: &mut F) -> io::Result<Vec<u32>> {
+    Ok(PvLayout::read(f)?
+        .pinned
+        .iter()
+        .map(|&lv| lv as u32)
+        .collect())
+}
+
+/// Grow LV `lv` (`lvolN`) to `new_extents` from the free ones; a contiguous LV takes the extents
+/// right after it, moving another LV's extents out of the way first.
+pub fn grow_lv<F: Read + Write + Seek>(
+    f: &mut F,
+    lv: u32,
+    new_extents: u32,
+    log: &mut dyn FnMut(&str),
+) -> io::Result<()> {
+    let mut l = PvLayout::read(f)?;
+    let h16 = |v: &[u8], o: usize| u16::from_be_bytes([v[o], v[o + 1]]);
+    let max_lvs = h16(&l.vgda, 16) as u32;
+    let e = KIB as usize + (lv.max(1) as usize - 1) * 16;
+    let old = match lv == 0 || lv > max_lvs {
+        true => 0,
+        false => h16(&l.vgda, e) as u32,
+    };
+    if old == 0 || new_extents < old || new_extents > u16::MAX as u32 {
+        return Err(invalid(format!(
+            "lvol{lv} cannot grow from {old} to {new_extents} extents"
+        )));
+    }
+    let contiguous = l.pinned.contains(&(lv as u16));
+    let swaps = swap_lvs(f, &l)?;
+    let pinned = |n: u16| l.pinned.contains(&n);
+    let movable = |n: u16| swaps.contains(&n);
+    let name = |n: u16| format!("lvol{n}");
+    let plan = plan_grow(
+        &l.map,
+        lv as u16,
+        old,
+        new_extents,
+        contiguous,
+        &pinned,
+        &movable,
+        &name,
+    )?;
+    // A swap LV moved whole starts somewhere new, which `LABEL` must say.
+    let kib = |pe: usize| l.data_kib + pe as u64 * l.pe_kib;
+    let starts: Vec<(u64, u64)> = plan
+        .moves
+        .iter()
+        .filter(|&&(from, _)| matches!(l.map[from], Some((n, 0)) if movable(n)))
+        .map(|&(from, to)| (kib(from), kib(to)))
+        .collect();
+    let at = |pe: usize| (l.data_kib + pe as u64 * l.pe_kib) * KIB;
+    for &(from, to) in &plan.moves {
+        copy_bytes(f, at(from), at(to), l.pe_kib * KIB)?;
+    }
+    if !plan.moves.is_empty() {
+        log(&format!(
+            "Moved {} extents out of lvol{lv}'s way",
+            plan.moves.len()
+        ));
+    }
+    let entry = |pe: usize| l.pv + 16 + pe * 4;
+    for &(from, to) in &plan.moves {
+        let v = l.vgda[entry(from)..entry(from) + 4].to_vec();
+        l.vgda[entry(to)..entry(to) + 4].copy_from_slice(&v);
+        l.vgda[entry(from)..entry(from) + 4].fill(0);
+    }
+    for (k, &pe) in plan.added.iter().enumerate() {
+        l.vgda[entry(pe)..entry(pe) + 2].copy_from_slice(&(lv as u16).to_be_bytes());
+        l.vgda[entry(pe) + 2..entry(pe) + 4]
+            .copy_from_slice(&((old as usize + k) as u16).to_be_bytes());
+    }
+    l.vgda[e..e + 2].copy_from_slice(&(new_extents as u16).to_be_bytes());
+    l.write_vgda(f)?;
+    if let (false, Some((at, mut lab))) = (starts.is_empty(), label_entries(f)?) {
+        for o in [20usize, 36, 52, 68] {
+            let s = u32::from_be_bytes([lab[o], lab[o + 1], lab[o + 2], lab[o + 3]]) as u64;
+            if let Some(&(_, to)) = starts.iter().find(|m| m.0 == s) {
+                lab[o..o + 4].copy_from_slice(&(to as u32).to_be_bytes());
+            }
+        }
+        write_at(f, at, &lab)?;
+    }
+    relabel(f)
+}
+
+/// Whether the LVs in `sizes` (`(LV, extents)`) can take those sizes on a disk of `new_bytes`:
+/// shrinks first, then the disk, then each grow in turn, as the resize runs them.
+pub fn check_lv_sizes<F: Read + Seek>(
+    f: &mut F,
+    new_bytes: u64,
+    sizes: &[(u32, u32)],
+) -> io::Result<()> {
+    let l = PvLayout::read(f)?;
+    let h16 = |o: usize| u16::from_be_bytes([l.vgda[o], l.vgda[o + 1]]);
+    let count = |lv: u32| h16(KIB as usize + (lv.max(1) as usize - 1) * 16) as u32;
+    let mut map = l.map.clone();
+    for &(lv, n) in sizes.iter().filter(|s| s.1 < count(s.0)) {
+        for e in map.iter_mut() {
+            if matches!(*e, Some((x, le)) if x as u32 == lv && le >= n) {
+                *e = None;
+            }
+        }
+    }
+    let new_count = l.pes_for(new_bytes / KIB);
+    let swaps = swap_lvs(f, &l)?;
+    let pinned = |lv: u16| l.pinned.contains(&lv);
+    let movable = |lv: u16| swaps.contains(&lv);
+    let name = |lv: u16| format!("lvol{lv}");
+    for (from, to) in plan_moves(&map, new_count, &pinned, &name)? {
+        map[to] = map[from].take();
+    }
+    map.resize(new_count, None);
+    for &(lv, n) in sizes.iter().filter(|s| s.1 > count(s.0)) {
+        let old = count(lv);
+        let g = plan_grow(
+            &map,
+            lv as u16,
+            old,
+            n,
+            pinned(lv as u16),
+            &pinned,
+            &movable,
+            &name,
+        )?;
+        for &(from, to) in &g.moves {
+            map[to] = map[from].take();
+        }
+        for (k, &pe) in g.added.iter().enumerate() {
+            map[pe] = Some((lv as u16, old + k as u32));
+        }
+    }
+    Ok(())
+}
+
+/// The LIF `LABEL` file's byte offset and its first 256 bytes, which hold the boot entries.
+fn label_entries<F: Read + Seek>(f: &mut F) -> io::Result<Option<(u64, Vec<u8>)>> {
+    let head = read_at(f, 0, 256)?;
+    if !crate::lif::looks_like_lif(&head) {
+        return Ok(None);
+    }
+    let be = |b: &[u8], o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as u64;
+    let entries = read_at(f, be(&head, 8) * 256, 2048)?;
+    let Some(at) = entries
+        .chunks_exact(32)
+        .find(|e| &e[0..10] == b"LABEL     ")
+        .map(|e| be(e, 12) * 256)
+    else {
+        return Ok(None);
+    };
+    Ok(Some((at, read_at(f, at, 256)?)))
+}
+
+/// The LVs `LABEL` names as swap or dump: no data, so a grow may move one whole.
+fn swap_lvs<F: Read + Seek>(f: &mut F, l: &PvLayout) -> io::Result<Vec<u16>> {
+    let Some((_, lab)) = label_entries(f)? else {
+        return Ok(Vec::new());
+    };
+    let be = |o: usize| u32::from_be_bytes([lab[o], lab[o + 1], lab[o + 2], lab[o + 3]]) as u64;
+    let mut out = Vec::new();
+    // Swap and dump are the third and fourth `(start KiB, size KiB)` entries.
+    for o in [52usize, 68] {
+        let start = be(o);
+        if start < l.data_kib || (start - l.data_kib) % l.pe_kib != 0 {
+            continue;
+        }
+        if let Some(Some((lv, 0))) = l.map.get(((start - l.data_kib) / l.pe_kib) as usize) {
+            out.push(*lv);
+        }
+    }
+    Ok(out)
+}
+
+/// The boot LVs' sizes in the LIF `LABEL` file (what `lvlnboot` writes), set to their LVs' sizes.
+pub fn relabel<F: Read + Write + Seek>(f: &mut F) -> io::Result<()> {
+    let Some(lvm) = HpuxLvm::detect(f) else {
+        return Ok(());
+    };
+    let head = read_at(f, 0, 256)?;
+    if !lvm.has_lif {
+        return Ok(());
+    }
+    let be = |b: &[u8], o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as u64;
+    let dir = be(&head, 8) * 256;
+    let entries = read_at(f, dir, 2048)?;
+    let Some(label) = entries
+        .chunks_exact(32)
+        .find(|e| &e[0..10] == b"LABEL     ")
+        .map(|e| be(e, 12) * 256)
+    else {
+        return Ok(());
+    };
+    let mut lab = read_at(f, label, 256)?;
+    let mut changed = false;
+    // `(start KiB, size KiB)` at words 5, 9, 13, 17: boot, root, swap, dump.
+    for k in 0..4 {
+        let o = 20 + k * 16;
+        let start = be(&lab, o) * KIB;
+        let Some(vol) = lvm
+            .volumes
+            .iter()
+            .map(|(_, v)| v)
+            .find(|v| start != 0 && v.runs.first().map(|r| r.0) == Some(start))
+        else {
+            continue;
+        };
+        let kib = (vol.size_bytes / KIB) as u32;
+        if be(&lab, o + 4) as u32 != kib {
+            lab[o + 4..o + 8].copy_from_slice(&kib.to_be_bytes());
+            changed = true;
+        }
+    }
+    if changed {
+        write_at(f, label, &lab)?;
+        f.flush()?;
+    }
+    Ok(())
 }
 
 /// The bad-block directory's size pvcreate gives a disk of `kib`, one entry per 8 MiB less one.
@@ -757,6 +992,24 @@ mod tests {
         assert_eq!(word_sum(&d[128 * 1024..166 * 1024]), 0);
         assert_eq!(&d[128 * 1024..166 * 1024], &d[176 * 1024..214 * 1024]);
         assert!(shrink_lv(&mut Cursor::new(d), 2, 2).is_err(), "never grows");
+    }
+
+    #[test]
+    fn grow_lv_takes_the_freed_extents_back_and_keeps_the_checksum() {
+        let map = [(1, 0), (2, 0), (2, 1), (2, 2), (3, 0)];
+        let mut c = Cursor::new(full_pv(&map, 5, true));
+        shrink_lv(&mut c, 2, 1).unwrap();
+        grow_lv(&mut c, 2, 3, &mut |_| {}).unwrap();
+        let lvm = HpuxLvm::detect(&mut c).unwrap();
+        let lvol2 = &lvm.volumes[1].1;
+        assert_eq!((lvol2.size_bytes, lvol2.complete), (3 * 64 * 1024, true));
+        assert!(
+            grow_lv(&mut c, 2, 4, &mut |_| {}).is_err(),
+            "no extent is free"
+        );
+        let d = c.into_inner();
+        assert_eq!(word_sum(&d[128 * 1024..166 * 1024]), 0);
+        assert_eq!(&d[128 * 1024..166 * 1024], &d[176 * 1024..214 * 1024]);
     }
 
     #[test]
