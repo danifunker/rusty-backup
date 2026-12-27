@@ -351,3 +351,13 @@ the physical volume's resize and grows after it, so a grow can use extents the b
   every LV, `/` still strict/contiguous, 800 MB written to the new `/home`. AIX 4.3.3 on the
   RS/6000 core: 1.1 to 2 GB with `/` 128 -> 200 MiB, `/usr` 784 -> 1504, paging 64 -> 128, `/var`
   8 -> 56: boots to CDE, `df` and `lsvg -l` show the new sizes, paging active at 128 MB.
+- **On the hardware cores (2026-12-27, later).** HP-UX 11.11 on the MiSTer HP 715: the 7 GB disk
+  (`/stand` 1000 MiB, `/` moved whole, swap moved, `/var` 776, `/home` 964) boots; `bdf`, `swapinfo`
+  and `lvlnboot -v` show every new size and the moved root and swap; 500 MB into the new `/var` and
+  700 MB into the new `/stand`; after a reboot every boot-time check reads OK. (The first boot
+  replayed the VxFS logs of five LVs, including untouched ones whose contents are byte-identical
+  to the 4.4 GB disk that booted clean, and never again.) AIX 5.1 on the RS/6000 core: 831 MB to
+  2 GB with `/` 16 -> 400 MiB and `/var` (512-byte fragments) 16 -> 200 MiB, both of whose maps
+  went indirect, `/usr` and `/opt` grown too: `df` shows them, both fill to 96% and `fsck` is
+  clean. HP-UX 10.20 (QEMU `fsck`, then the HP 715): `/stand` 48 -> 200 MiB with swap moved and
+  grown to 768 MiB, boots to the VUE login. Its `/` is VxFS layout 3, which keeps its size here.
