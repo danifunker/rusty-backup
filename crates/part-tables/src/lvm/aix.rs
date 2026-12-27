@@ -535,6 +535,20 @@ pub fn pinned_lvs<F: Read + Seek>(f: &mut F, disk_bytes: u64) -> io::Result<Vec<
         .collect())
 }
 
+/// The LVs with an LP on more than one PP (mirrored), which only AIX can grow.
+pub fn mirrored_lvs<F: Read + Seek>(f: &mut F, disk_bytes: u64) -> io::Result<Vec<u32>> {
+    let l = PvLayout::read(f, disk_bytes)?;
+    let mut seen: Vec<(u16, u32)> = l.map.iter().flatten().copied().collect();
+    seen.sort_unstable();
+    let mut out: Vec<u32> = seen
+        .windows(2)
+        .filter(|w| w[0] == w[1])
+        .map(|w| w[0].0 as u32)
+        .collect();
+    out.dedup();
+    Ok(out)
+}
+
 /// Grow LV `lv` to `new_lps` partitions from the free ones, after its last where they are free;
 /// its maximum (`chlv -x`) and its control block's size follow.
 pub fn grow_lv<F: Read + Write + Seek>(
@@ -559,6 +573,21 @@ pub fn grow_lv<F: Read + Write + Seek>(
     if l.pinned.contains(&(lv as u16)) {
         return Err(invalid(format!(
             "{} is the boot image, which the firmware finds by its place",
+            l.names[lv as usize - 1]
+        )));
+    }
+    // A mirrored LP sits on more than one PP; a grow here would give its new LPs one copy only.
+    let mut lps: Vec<u32> = l
+        .map
+        .iter()
+        .filter_map(|e| e.filter(|e| e.0 as u32 == lv).map(|e| e.1))
+        .collect();
+    let count = lps.len();
+    lps.sort_unstable();
+    lps.dedup();
+    if lps.len() != count {
+        return Err(invalid(format!(
+            "{} is mirrored; grow it with extendlv in AIX",
             l.names[lv as usize - 1]
         )));
     }
@@ -873,6 +902,20 @@ mod tests {
         assert!(grow_lv(&mut c, disk, 2, 4).is_err(), "no partition is free");
         let d = c.into_inner();
         assert_eq!(be16(&d, lvcb + LVCB_LPS), 3);
+    }
+
+    #[test]
+    fn a_mirrored_lv_never_grows_here() {
+        let map = [(1, 1), (2, 1), (2, 1), (3, 1)];
+        let d = full_pv(&map, 6);
+        let disk = d.len() as u64;
+        let mut c = Cursor::new(d);
+        assert_eq!(mirrored_lvs(&mut c, disk).unwrap(), vec![2]);
+        assert!(
+            grow_lv(&mut c, disk, 2, 2).is_err(),
+            "one copy for the new LP"
+        );
+        grow_lv(&mut c, disk, 3, 2).unwrap();
     }
 
     #[test]

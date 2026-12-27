@@ -567,6 +567,10 @@ fn movable_lvs<F: Read + Seek>(f: &mut F, l: &PvLayout) -> io::Result<Vec<u16>> 
         }
         None => None,
     };
+    // A boot disk whose boot LV cannot be told apart moves none of them whole.
+    if boot.is_none() && crate::lif::looks_like_lif(&read_at(f, 0, 256)?) {
+        return Ok(Vec::new());
+    }
     Ok(l.pinned
         .iter()
         .copied()

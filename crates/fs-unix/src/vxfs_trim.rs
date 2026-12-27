@@ -28,6 +28,8 @@ pub struct VxfsTrim {
     pub blocks: u64,
     pub min_blocks: u64,
     pub bsize: u64,
+    /// The most a grow reaches: what the free-AU map (`IFEAU`) has room to describe.
+    pub max_blocks: u64,
 }
 
 /// Where an extent pointer lives: in an inode record's organisation area, or in an indirect block.
@@ -551,6 +553,7 @@ pub fn trim_info<R: Read + Write + Seek + Send>(
         blocks: total,
         min_blocks: hi,
         bsize: ed.fs.bsize,
+        max_blocks: grow_limit(&eau, ed.aulen).max(total),
     })
 }
 
@@ -837,11 +840,10 @@ pub fn grow<R: Read + Write + Seek + Send>(
         )));
     }
     let (old_nau, new_nau) = (ed.nau, new_blocks.div_ceil(aulen));
-    let eau_room: u64 = eau.inodes.first().map_or(0, |i| i.size);
-    if new_nau.div_ceil(4) > eau_room {
+    if new_blocks > grow_limit(&eau, aulen) {
         return Err(FilesystemError::Unsupported(format!(
-            "vxfs: the free-AU map holds {} allocation units",
-            eau_room * 4
+            "vxfs: the free-AU map holds {} blocks",
+            grow_limit(&eau, aulen)
         )));
     }
     ed.maps.resize(new_nau as usize * AU_MAP_BYTES, 0);
@@ -883,6 +885,11 @@ pub fn grow<R: Read + Write + Seek + Send>(
         for (ino, _) in &auss {
             ed.append_extent(*ino, at, add, held + add * bs)?;
         }
+    } else if need > ed.aus.size {
+        // The new summaries fit the last block: the size reaches its end, as an append leaves it.
+        for (ino, _) in &auss {
+            ed.set_structural_size(*ino, held)?;
+        }
     }
     ed.emap = ed.structural_of_type(IFEMP)?.remove(0);
     ed.aus = ed.structural_of_type(IFAUS)?.remove(0);
@@ -899,6 +906,12 @@ pub fn grow<R: Read + Write + Seek + Send>(
         new_nau - old_nau
     ));
     Ok(())
+}
+
+/// The most blocks a grow reaches: four AUs per byte of `IFEAU`, and 32-bit block numbers.
+fn grow_limit(eau: &Eau, aulen: u64) -> u64 {
+    let room = eau.inodes.first().map_or(0, |i| i.size);
+    (room * 4 * aulen).min(u32::MAX as u64)
 }
 
 const IFEMP: u32 = 0o2400000000;
@@ -924,10 +937,12 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
                 "vxfs: no run of {len} free blocks for the growing maps"
             )));
         }
+        // A second call finds what the first took already marked, so the runs never overlap.
         self.expand_au(eau, first_new);
-        let at = first_new * self.aulen;
-        self.mark(at, len, false);
-        Ok(at)
+        self.fs.total_blocks = ((first_new + 1) * self.aulen).min(saved);
+        let new = self.alloc(len, 1);
+        self.fs.total_blocks = saved;
+        Ok(new?[0].0)
     }
 
     fn write_zeros(&mut self, at: u64, len: u64) -> Result<(), FilesystemError> {
@@ -935,6 +950,16 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
         for b in at..at + len {
             self.write_phys(b, 0, &zero)?;
         }
+        Ok(())
+    }
+
+    /// Set structural inode `ino`'s size, its blocks unchanged.
+    fn set_structural_size(&mut self, ino: u32, size: u64) -> Result<(), FilesystemError> {
+        let st = self.fs.st_ilist.clone();
+        let mut raw = self.fs.raw_inode(&st, ino)?;
+        self.put64(&mut raw, 16, size);
+        self.write_file(&st, ino as u64 * INODE_SIZE, &raw)?;
+        self.fs.indirect_cache = None;
         Ok(())
     }
 

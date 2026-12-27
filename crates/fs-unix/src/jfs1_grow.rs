@@ -360,7 +360,9 @@ fn check_pages(m: &Map) -> Result<(), FilesystemError> {
         let h = hp * PAGE as usize + ho;
         let at = bp * PAGE as usize;
         let in_page = be32(&m.data, h + 12) as u64;
-        if in_page == 0 || in_page > cap || at + PAGE as usize > m.data.len() {
+        // Groups sit at `page * cap + slot`, so every page but the last must be full.
+        let expect = (m.groups - b * cap).min(cap);
+        if in_page != expect || at + PAGE as usize > m.data.len() {
             return Err(bad("a map page's group count is out of range"));
         }
         let bits = (in_page * m.per_ag / 8) as usize;

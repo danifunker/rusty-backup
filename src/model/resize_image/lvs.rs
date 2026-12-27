@@ -109,6 +109,12 @@ pub fn probe_lvs<R: Read + Seek + Send>(
         }
         _ => Vec::new(),
     };
+    let aix_mirrored = match table {
+        PartitionTable::AixLvm(_) => {
+            part_tables::lvm::aix::mirrored_lvs(file, disk).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
     let swaps = hpux_swap_starts(table, file);
     let mut out = Vec::new();
     for (lv, vol) in vols {
@@ -129,6 +135,10 @@ pub fn probe_lvs<R: Read + Seek + Send>(
         match table {
             PartitionTable::AixLvm(_) => aix_probe(file, vol, ext, aix_pinned.contains(lv), &mut p),
             _ => hpux_probe(file, vol, ext, &swaps, &mut p),
+        }
+        // A mirrored LV's new LPs would get one copy: it shrinks here, and grows in AIX.
+        if aix_mirrored.contains(lv) && p.fixed.is_none() {
+            p.maximum = Some(vol.size_bytes);
         }
         out.push(p);
     }
@@ -228,7 +238,7 @@ fn hpux_probe<R: Read + Seek + Send>(
                 let used = t.min_blocks * t.bsize;
                 p.minimum =
                     Some(round_up(used + super::hpux_headroom(used), pe).min(vol.size_bytes));
-                p.maximum = Some(((u32::MAX as u64) * t.bsize) / pe * pe);
+                p.maximum = Some((t.max_blocks * t.bsize).max(vol.size_bytes) / pe * pe);
             }
             Err(e) => p.fixed = Some(format!("{}: {e}", vol.name)),
         }
@@ -301,11 +311,33 @@ pub fn check_sizes<R: Read + Seek + Send>(
             size / ext
         })
         .sum();
+    let ext_sizes: Vec<(u32, u32)> = sizes
+        .iter()
+        .map(|&(lv, s)| (lv, (round_up(s, ext) / ext) as u32))
+        .collect();
+    // The disk's own limits once the shrinks are done, as resize_pv will hold it to them.
+    let shrunk: Vec<(u32, u32)> = ext_sizes
+        .iter()
+        .copied()
+        .filter(|&(lv, n)| {
+            vols.iter()
+                .any(|(l, v)| *l == lv && (n as u64) * ext < v.size_bytes)
+        })
+        .collect();
+    let b = match table {
+        PartitionTable::AixLvm(_) => {
+            part_tables::lvm::aix::pv_bounds_with(file, old_disk, &shrunk)?
+        }
+        _ => part_tables::lvm::hpux::pv_bounds_with(file, &shrunk)?,
+    };
+    if disk < b.floor || disk > b.ceiling {
+        bail!(
+            "with these logical volumes the disk can be {} to {}",
+            format_size(b.floor),
+            format_size(b.ceiling)
+        );
+    }
     if let PartitionTable::HpuxLvm(_) = table {
-        let ext_sizes: Vec<(u32, u32)> = sizes
-            .iter()
-            .map(|&(lv, s)| (lv, (round_up(s, ext) / ext) as u32))
-            .collect();
         part_tables::lvm::hpux::check_lv_sizes(file, disk, &ext_sizes)?;
     }
     let room = geometry(table, file, old_disk)?.extents_for(disk) as u64;
