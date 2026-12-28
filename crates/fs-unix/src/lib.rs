@@ -19,7 +19,7 @@
 //! | `romfs` | [`romfs`] | Linux romfs (`-rom1fs-`): read-only |
 //! | `uwbfs` | [`uwbfs`] | UnixWare / SCO boot filesystem: read-only |
 //! | `sysv` | [`sysv`] | System V (68000, x86) and 68000 Xenix (UniPlus, Lisa Xenix): read-only |
-//! | `bfs` | [`bfs`], [`bfs_fsck`], [`bfs_write`] | BeOS / Haiku BFS: read, edit, create, check |
+//! | `bfs` | [`bfs`], [`bfs_fsck`], [`bfs_write`], [`bfs_resize`] | BeOS / Haiku BFS: read, edit, create, check, resize |
 //! | `ofs` | [`ofs`], [`ofs_fsck`], [`ofs_write`] | the old BeOS fs (BeBox prototypes, DR8 and earlier): read, edit, check. Off by default; pulls in `fs-mac` with no features, for the Mac type / creator codes |
 
 // `is_multiple_of` & co. come from disk-core's rust173 polyfill on 1.73; the real floor check is a 1.73 build.
@@ -29,6 +29,8 @@
 pub mod bfs;
 #[cfg(feature = "bfs")]
 pub mod bfs_fsck;
+#[cfg(feature = "bfs")]
+pub mod bfs_resize;
 #[cfg(feature = "bfs")]
 pub mod bfs_write;
 #[cfg(feature = "btrfs")]

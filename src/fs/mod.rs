@@ -299,6 +299,9 @@ pub fn resize_filesystem_for(
     if detected == "fep" {
         fs_fep::fep::resize_fep_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     }
+    if detected == "bfs" {
+        fs_unix::bfs_resize::resize_bfs_in_place(file, partition_offset, new_size_bytes, log_cb)?;
+    }
     Ok(())
 }
 
@@ -372,6 +375,12 @@ pub fn grow_limit_for(
         let max = u64::from(fs_hpfs::resize::HPFS_MAX_SECTORS) * 512;
         return Ok(Some((max, "the most OS/2 mounts")));
     }
+    if let Some(l) = fs_unix::bfs_resize::bfs_grow_limit(file, partition_offset) {
+        return Ok(Some((
+            l,
+            "what its bitmap reaches with 1,536 journal blocks left",
+        )));
+    }
     Ok(None)
 }
 
@@ -380,7 +389,7 @@ pub fn grow_limit_for(
 pub(crate) fn grow_reads_new_space<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> bool {
     !matches!(
         detect_filesystem_type(reader, partition_offset),
-        "fat" | "exfat" | "ufs" | "ods" | "os9" | "hpfs" | "fep"
+        "fat" | "exfat" | "ufs" | "ods" | "os9" | "hpfs" | "fep" | "bfs"
     )
 }
 
@@ -411,7 +420,7 @@ pub enum InPlaceResize {
 /// [`in_place_resize_support`] checks separately.
 const IN_PLACE_RESIZABLE: &[&str] = &[
     "fat", "ntfs", "exfat", "hfs", "hfsplus", "ext", "btrfs", "efs", "efs_v1", "qdos", "affs",
-    "prodos", "human68k", "ufs", "ods", "os9", "hpfs", "fep",
+    "prodos", "human68k", "ufs", "ods", "os9", "hpfs", "fep", "bfs",
 ];
 
 /// Classify the filesystem at `partition_offset` for in-place resizing.

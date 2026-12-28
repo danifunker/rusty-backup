@@ -930,6 +930,11 @@ fn parse_small_data(e: BfsEndian, buf: &[u8]) -> Vec<SmallData> {
 }
 
 impl<R: Read + Seek + Send> Filesystem for BfsFilesystem<R> {
+    fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
+        crate::bfs_resize::bfs_shrink_floor(&mut self.reader, self.partition_offset)
+            .ok_or_else(|| FilesystemError::Unsupported("bfs: no shrink floor".into()))
+    }
+
     fn root(&mut self) -> Result<FileEntry, FilesystemError> {
         let block = self.sb.root_dir.to_block(self.sb.ag_shift);
         let mut entry = FileEntry::root();

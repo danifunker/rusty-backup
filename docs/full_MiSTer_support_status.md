@@ -89,7 +89,8 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   create + fsck in both byte orders, since BeOS/Intel writes little-endian and
   BeOS/PPC big.
   B+tree directories with leaf splits on the write path; editing is refused
-  while the journal is non-empty, because we do not maintain the log),
+  while the journal is non-empty, because we do not maintain the log; grows
+  and shrinks in place, the bitmap taking the journal's head),
   BeOS OFS (the pre-BFS filesystem of the 1993-94 Hobbit BeBox and the early
   PowerPC Developer Releases; read + edit + create + fsck, big-endian, no
   inodes — a file's
@@ -245,6 +246,7 @@ Legend for the **Support** column:
 |---|---|---|---|---|
 | XL1200 | Symbolics XL1200 Lisp Machine (Genera) | SCSI2SD HDD (`boot0.vhd`) | Symbolics FEP file system | **Yes** -- browse, extract, edit (files, directories, versions), create a blank data disk, fsck, and grow / shrink in place. Disks it writes read back through the core's own `tools/fepfs.py`; not yet checked on a real Genera disk or booted on the core. |
 | Sun-2 / Sun-3 | Sun-2 / Sun-3 workstations (SunOS) | SCSI HDD, QIC tape (`.qic`) | Sun disk label + SunOS UFS; `SUN2TAPE` tapes (boot code, XDR table of contents, a.out kernels, UFS miniroots, V7 tar, `compress(1)` `.Z` tar) | **Partial** -- the SCSI disk images browse (Sun label + UFS), and tapes browse and edit (add / mkdir / rename / delete / chmod / chown inside tar, `.tar.Z` and UFS tape files; the tape is rebuilt and the original kept as `<name>.bak`). Untouched tape files stay byte-identical and host `tar` / `gzip` / `fsck` accept the rebuilt sections, but **no edited tape has been booted on the Sun-2 / Sun-3 cores yet** (test tapes wait in `rb-fixtures/to-verify/sun-tape-edit/`). Tape files themselves cannot be added, removed or renamed. |
+| BeBox | Be BeBox Dual603 (BeOS R3-R5 PowerPC) | SCSI / IDE HDD (`.vhd`, `.img`), CD (`.iso`, `.cue`/`.bin`, `.chd`) | BFS (big-endian), bare or partitioned; BeOS OFS on the earliest releases | **Yes** -- browse, extract, edit, create, fsck, and grow or shrink a BFS disk (Resize Image, `rb-cli resize-image`). A BeOS 5 disk grown 256 MiB -> 2 GiB boots in the core and BeOS reports the new size. A stock 1 KiB-block volume grows to 4,352 MiB (the journal gives up its head to the bitmap, and BeOS R5 needs about 1,050 journal blocks to boot). |
 
 These are not counted in the tally above.
 
