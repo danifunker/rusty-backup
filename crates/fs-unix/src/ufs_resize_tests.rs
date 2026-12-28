@@ -191,8 +191,8 @@ fn the_summary_moves_when_its_next_fragments_are_taken() {
         assert_eq!(tree(&mut f), before, "{what}");
         assert_clean(&mut f, &what);
         assert_tables(&mut f, &what);
-        // Nothing past the metadata was written: the file stays sparse.
-        #[cfg(unix)]
+        // Nothing past the metadata was written: the file stays sparse (macOS runners don't report holes).
+        #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt;
             let used = std::fs::metadata(&path).unwrap().blocks() * 512;
