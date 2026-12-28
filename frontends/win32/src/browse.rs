@@ -77,6 +77,9 @@ fn new_controller(notify: &Arc<dyn Notify>, disc: bool) -> CommanderController {
     ctl
 }
 
+/// A disc's filesystems as (index, label) pairs, and the open one.
+type DiscChoices = (Vec<(usize, String)>, Option<usize>);
+
 /// Everything a refresh shows, read while the controller is borrowed.
 struct Shown {
     pane: PaneShown,
@@ -97,6 +100,8 @@ struct Shown {
     marks: MarkBar,
     windows: Vec<PaneWindow>,
     view_menu: bool,
+    /// The disc browser's filesystems (hybrid sides, later tracks, boot areas) and the open one.
+    disc_choices: Option<DiscChoices>,
 }
 
 pub struct BrowseView {
@@ -118,6 +123,8 @@ pub struct BrowseView {
     partition: Combo,
     partition_ids: RefCell<Vec<usize>>,
     on_partition: RefCell<Option<PickFn>>,
+    /// What the disc picker last showed, so a refresh never rebuilds an open list.
+    disc_shown: RefCell<Option<DiscChoices>>,
     close: HWND,
     job: HWND,
     progress: HWND,
@@ -280,6 +287,7 @@ impl BrowseView {
             partition,
             partition_ids: RefCell::default(),
             on_partition: RefCell::default(),
+            disc_shown: RefCell::default(),
             close,
             job,
             progress,
@@ -670,12 +678,24 @@ impl BrowseView {
                 w
             },
             view_menu: ctl.view_menu_shown(),
+            disc_choices: self.disc.then(|| {
+                let parts = pane.partition_label_parts();
+                let labels = parts.iter().map(|p| p.joined()).enumerate().collect();
+                (labels, pane.selected_partition())
+            }),
         }
     }
 
     /// Read the controller first and release it, then set the controls inside the guard.
     fn refresh(&self) {
-        let shown = self.read();
+        let mut shown = self.read();
+        // The disc browser's filesystem picker is the header's switcher, as GTK's DiscHeader is.
+        if let Some(disc) = shown.disc_choices.take() {
+            if self.disc_shown.borrow().as_ref() != Some(&disc) {
+                self.set_partitions(&disc.0, disc.1);
+                self.disc_shown.replace(Some(disc));
+            }
+        }
         let follow = shown.follow;
         let view_menu = shown.view_menu && self.active.get();
         self.sync.run(|| self.show(shown));
@@ -1215,6 +1235,10 @@ impl Handler for BrowseView {
             if code == CBN_SELCHANGE {
                 let pick = self.partition.picked();
                 let index = pick.and_then(|p| self.partition_ids.borrow().get(p).copied());
+                if let (true, Some(index)) = (self.disc, index) {
+                    self.apply(A::Pane(Side::Left, P::SelectPartition(index)));
+                    return;
+                }
                 let f = self.on_partition.borrow().clone();
                 if let (Some(index), Some(f)) = (index, f) {
                     f(index);

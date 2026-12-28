@@ -22,7 +22,7 @@ pub(crate) mod overlay;
 pub mod provision;
 use part_tables::rdb;
 pub mod resize;
-pub mod restore_patch;
+
 use part_tables::sgi;
 use part_tables::sgi_dklabel;
 pub mod sgi_hdd_builder;
@@ -131,6 +131,8 @@ pub enum PartitionTable {
     Overlay(DriveOverlay),
     /// NEC PC-98 hard disk; read-only table, see `part_tables::pc98`.
     Pc98(Pc98Table),
+    /// ZX Spectrum +3e IDEDOS disk; see `part_tables::idedos`. +3DOS partitions grow in place.
+    Idedos(part_tables::idedos::IdedosTable),
     /// HP-UX LVM physical volume (HP-UX 10.x / 11.x), single-disk groups only;
     /// see `src/partition/lvm/hpux.rs`.
     HpuxLvm(HpuxLvm),
@@ -465,6 +467,9 @@ impl PartitionTable {
         if let Some(table) = Pc98Table::detect(reader) {
             return Ok(PartitionTable::Pc98(table));
         }
+        if let Some(table) = part_tables::idedos::IdedosTable::detect(reader) {
+            return Ok(PartitionTable::Idedos(table));
+        }
         reader
             .seek(SeekFrom::Start(0))
             .map_err(RustyBackupError::Io)?;
@@ -752,6 +757,7 @@ impl PartitionTable {
             | PartitionTable::Apollo(_)
             | PartitionTable::Xbox(_)
             | PartitionTable::Pc98(_)
+            | PartitionTable::Idedos(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_) => Some(raw),
             // Solaris `format(1M)` numbers slices from 0 and `index` keeps the
@@ -780,6 +786,7 @@ impl PartitionTable {
                 | PartitionTable::Xbox(_)
                 | PartitionTable::Overlay(_)
                 | PartitionTable::Pc98(_)
+                | PartitionTable::Idedos(_)
                 | PartitionTable::HpuxLvm(_)
                 | PartitionTable::AixLvm(_)
                 | PartitionTable::SolarisX86 { .. }
@@ -974,6 +981,7 @@ impl PartitionTable {
             PartitionTable::Xbox(layout) => xbox_partitions(layout),
             PartitionTable::Overlay(overlay) => mbr_partitions(&overlay.mbr),
             PartitionTable::Pc98(table) => pc98_partitions(table),
+            PartitionTable::Idedos(table) => rows::idedos_partitions(table),
             PartitionTable::HpuxLvm(lvm) => hpux_lvm_partitions(lvm),
             PartitionTable::AixLvm(lvm) => {
                 lvm_rows("AIX LVM", &lvm.volumes, lvm.pp_start, Vec::new())
@@ -1296,6 +1304,7 @@ impl PartitionTable {
             PartitionTable::Xbox(_) => "Xbox",
             PartitionTable::Overlay(o) => o.kind.name(),
             PartitionTable::Pc98(_) => "PC-98",
+            PartitionTable::Idedos(_) => "IDEDOS",
             PartitionTable::HpuxLvm(_) => "HP-UX LVM",
             PartitionTable::AixLvm(_) => "AIX LVM",
             PartitionTable::SolarisX86 { .. } => "Solaris-x86",
@@ -1333,6 +1342,7 @@ impl PartitionTable {
             | PartitionTable::Apollo(_)
             | PartitionTable::Xbox(_)
             | PartitionTable::Pc98(_)
+            | PartitionTable::Idedos(_)
             | PartitionTable::HpuxLvm(_)
             | PartitionTable::AixLvm(_)
             | PartitionTable::SolarisX86 { .. }
@@ -1343,8 +1353,6 @@ impl PartitionTable {
         }
     }
 }
-
-use part_tables::PartitionSizeOverride;
 
 #[cfg(test)]
 mod tests;
@@ -1408,6 +1416,7 @@ mod type_name_parity {
             PartitionTable::Xbox(_) => 18,
             PartitionTable::Overlay(_) => 19,
             PartitionTable::Pc98(_) => 20,
+            PartitionTable::Idedos(_) => 21,
         }
     }
 
@@ -1629,3 +1638,5 @@ mod unrecognized_media_tests {
 
 #[cfg(test)]
 mod moved_tests;
+#[cfg(test)]
+mod relabel_tests;

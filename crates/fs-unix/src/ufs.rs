@@ -943,6 +943,23 @@ impl<R: Read + Seek + Send> UfsFilesystem<R> {
 
     /// Read the SB-sized prefix (`SB_READ_SIZE` bytes) at CG `cg`'s replica
     /// slot. Failures bubble up — callers (fsck) turn them into warnings.
+    /// Where a 4.3BSD-family `fsck` (SunOS, Solaris, NeXTSTEP) reserves the cylinder summary:
+    /// right after group 0's metadata, whatever `fs_csaddr` says. `None` on 4.4BSD volumes.
+    pub(crate) fn old_summary_reservation(
+        &mut self,
+    ) -> Result<Option<(u64, u64)>, FilesystemError> {
+        if self.cg_layout != CgLayout::Bsd43 && self.rot_dyn.is_none() {
+            return Ok(None);
+        }
+        self.reader
+            .seek(SeekFrom::Start(self.partition_offset + self.sb_offset))?;
+        let mut sb = vec![0u8; SB_READ_SIZE];
+        self.reader.read_exact(&mut sb)?;
+        let dblkno = read_i32(&sb, 0x014, self.endian).max(0) as u64;
+        let cssize = read_i32(&sb, 0x09C, self.endian).max(0) as u64;
+        Ok(Some((dblkno, cssize.div_ceil(self.fsize))))
+    }
+
     pub(crate) fn read_replica_sb_bytes(&mut self, cg: u32) -> Result<Vec<u8>, FilesystemError> {
         let off = self
             .replica_sb_byte_offset(cg)

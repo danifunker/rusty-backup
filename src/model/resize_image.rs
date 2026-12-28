@@ -22,10 +22,16 @@ use disk_core::display::format_size;
 const SECTOR: u64 = 512;
 const COPY_CHUNK: usize = 1024 * 1024;
 
-/// Bytes a table keeps after its last partition: GPT's backup entries and header.
+/// Bytes a table keeps after its last partition: GPT's backup entries and header, Sun's alternates.
 pub fn table_tail(table: &PartitionTable) -> u64 {
     match table {
         PartitionTable::Gpt { .. } => 33 * SECTOR,
+        // A Sun label's alternate cylinders sit at the end of the disk, outside every slice.
+        PartitionTable::Sun(l) => u64::from(l.acyl) * l.sectors_per_cylinder * SECTOR,
+        // Solaris x86 keeps its alternates past the data cylinders, and its partition ends on one.
+        PartitionTable::SolarisX86 { label, .. } => {
+            (u64::from(label.acyl) + 1) * label.sectors_per_cylinder * SECTOR
+        }
         _ => 0,
     }
 }
@@ -33,6 +39,273 @@ pub fn table_tail(table: &PartitionTable) -> u64 {
 /// A bare volume (a superfloppy, an `.hfv`): no table, the one volume is the whole disk.
 pub fn is_bare(table: &PartitionTable) -> bool {
     matches!(table, PartitionTable::None { .. })
+}
+
+/// An AIX or HP-UX volume group: the physical volume is the whole disk, resized as one.
+pub fn is_volume_group(table: &PartitionTable) -> bool {
+    matches!(
+        table,
+        PartitionTable::AixLvm(_) | PartitionTable::HpuxLvm(_)
+    )
+}
+
+/// One volume fills the disk and takes its size: a bare volume or a volume group.
+pub fn is_whole_disk(table: &PartitionTable) -> bool {
+    is_bare(table) || is_volume_group(table)
+}
+
+/// The type string of the one row a volume group shows in Resize Image.
+pub const VOLUME_GROUP_ROW: &str = "LVM-PV";
+
+/// A volume group's one row, `(row, label, kind)`: its LVs move with it and grow in their OS.
+pub fn volume_group_row(
+    table: &PartitionTable,
+    disk_size: u64,
+) -> Option<(PartitionInfo, String, &'static str)> {
+    let (count, kind) = match table {
+        PartitionTable::AixLvm(l) => (l.volumes.len(), "AIX LVM"),
+        PartitionTable::HpuxLvm(l) => (l.volumes.len(), "HP-UX LVM"),
+        _ => return None,
+    };
+    let row = PartitionInfo {
+        index: 0,
+        type_name: format!("{kind} volume group"),
+        partition_type_byte: 0,
+        start_lba: 0,
+        start_byte: None,
+        size_bytes: disk_size,
+        bootable: false,
+        is_logical: false,
+        is_extended_container: false,
+        partition_type_string: Some(VOLUME_GROUP_ROW.to_string()),
+        hfs_block_size: None,
+        rdb_part_block: None,
+        drv_name: None,
+    };
+    Some((row, format!("volume group, {count} logical volumes"), kind))
+}
+
+/// What a volume group's LVs need afterwards, said once in the wizard.
+pub fn volume_group_hint(table: &PartitionTable) -> Option<&'static str> {
+    match table {
+        PartitionTable::AixLvm(_) => Some(
+            "The disk is one AIX volume group: size its logical volumes below, or keep them and the new partitions stay free for chfs in AIX",
+        ),
+        PartitionTable::HpuxLvm(_) => Some(
+            "The disk is one HP-UX volume group: size its logical volumes below, or keep them and the new extents stay free for lvextend in HP-UX",
+        ),
+        _ => None,
+    }
+}
+
+/// Paging space kept when an AIX volume group shrinks past its free partitions; it holds no data.
+const AIX_PAGING_KEEP: u64 = 64 << 20;
+
+/// One AIX LV a shrink can cut: `(LV number, name, partitions now, partitions after, JFS groups)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LvTrim {
+    pub lv: u32,
+    pub name: String,
+    pub lps: u32,
+    pub new_lps: u32,
+    /// The groups an AIX JFS keeps, or the blocks an HP-UX VxFS keeps; `None` for paging space.
+    pub jfs_ags: Option<u64>,
+}
+
+/// The AIX LVs a shrink can cut: each JFS to its last used allocation group, paging to 64 MiB.
+pub fn aix_lv_trims<R: Read + Seek>(table: &PartitionTable, file: &mut R) -> Vec<LvTrim> {
+    use part_tables::lvm::aix::lv_kind;
+    let PartitionTable::AixLvm(lvm) = table else {
+        return Vec::new();
+    };
+    let pp = lvm.pp_size;
+    let mut out = Vec::new();
+    for (lv, vol) in lvm.volumes.iter().filter(|(_, v)| v.complete) {
+        let lps = (vol.size_bytes / pp) as u32;
+        let (new_bytes, ags) = match lv_kind(file, vol).as_deref() {
+            Some("jfs") => {
+                let mut r = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+                match fs_unix::jfs1_trim::trim_info(&mut r, 0) {
+                    Ok(t) => (t.min_ags * t.ag_bytes, Some(t.min_ags)),
+                    Err(_) => continue,
+                }
+            }
+            Some("paging") => (AIX_PAGING_KEEP, None),
+            _ => continue,
+        };
+        let new_lps = (new_bytes.div_ceil(pp) as u32).max(1);
+        if new_lps < lps {
+            out.push(LvTrim {
+                lv: *lv,
+                name: vol.name.clone(),
+                lps,
+                new_lps,
+                jfs_ags: ags,
+            });
+        }
+    }
+    out
+}
+
+/// Free space an HP-UX VxFS keeps through a shrink: HP-UX 11.11 cannot grow it while mounted.
+fn hpux_headroom(used: u64) -> u64 {
+    (used / 10).max(16 << 20)
+}
+
+/// The HP-UX LVs a shrink can cut: each VxFS to its smallest plus headroom, with its extents moved.
+pub fn hpux_lv_trims<R: Read + Seek + Send>(table: &PartitionTable, file: &mut R) -> Vec<LvTrim> {
+    let PartitionTable::HpuxLvm(lvm) = table else {
+        return Vec::new();
+    };
+    let pe = lvm.pe_size;
+    let mut out = Vec::new();
+    for (lv, vol) in lvm.volumes.iter().filter(|(_, v)| v.complete) {
+        let mut r = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+        if fs_unix::vxfs::detect(&mut r, 0).is_none() {
+            continue;
+        }
+        let Ok(t) = fs_unix::vxfs_edit::trim::trim_info_ro(r, 0) else {
+            continue;
+        };
+        let used = t.min_blocks * t.bsize;
+        let new_bytes = (used + hpux_headroom(used)).div_ceil(pe) * pe;
+        let (lps, new_lps) = ((vol.size_bytes / pe) as u32, (new_bytes / pe) as u32);
+        if new_lps < lps {
+            out.push(LvTrim {
+                lv: *lv,
+                name: vol.name.clone(),
+                lps,
+                new_lps,
+                jfs_ags: Some(new_bytes / t.bsize),
+            });
+        }
+    }
+    out
+}
+
+/// The smallest and largest disk a volume group's physical volume takes; an AIX group's smallest
+/// counts its JFS LVs trimmed and its paging space cut.
+pub fn volume_group_bounds<R: Read + Seek + Send>(
+    table: &PartitionTable,
+    file: &mut R,
+    disk_size: u64,
+) -> Result<part_tables::lvm::pv_resize::PvBounds> {
+    let b = match table {
+        PartitionTable::AixLvm(_) => {
+            let cut: Vec<(u32, u32)> = aix_lv_trims(table, file)
+                .iter()
+                .map(|t| (t.lv, t.new_lps))
+                .collect();
+            part_tables::lvm::aix::pv_bounds_with(file, disk_size, &cut)?
+        }
+        PartitionTable::HpuxLvm(_) => {
+            let cut: Vec<(u32, u32)> = hpux_lv_trims(table, file)
+                .iter()
+                .map(|t| (t.lv, t.new_lps))
+                .collect();
+            part_tables::lvm::hpux::pv_bounds_with(file, &cut)?
+        }
+        _ => bail!("not a volume group"),
+    };
+    // Whole MiB, so the smallest and largest sizes can be typed back as they read.
+    const MIB: u64 = 1 << 20;
+    Ok(part_tables::lvm::pv_resize::PvBounds {
+        floor: b.floor.div_ceil(MIB) * MIB,
+        ceiling: b.ceiling / MIB * MIB,
+    })
+}
+
+/// Cut one AIX LV: its JFS loses its empty tail groups first, then the LV its tail partitions.
+fn trim_aix_lv(
+    table: &PartitionTable,
+    file: &mut std::fs::File,
+    t: &LvTrim,
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let PartitionTable::AixLvm(lvm) = table else {
+        bail!("not an AIX volume group");
+    };
+    let vol = &lvm
+        .volumes
+        .iter()
+        .find(|(n, _)| *n == t.lv)
+        .ok_or_else(|| anyhow::anyhow!("LV {} is gone", t.name))?
+        .1;
+    if let Some(ags) = t.jfs_ags {
+        let mut w = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+        fs_unix::jfs1_trim::trim(&mut w, 0, ags).with_context(|| format!("trim {}", t.name))?;
+    }
+    part_tables::lvm::aix::shrink_lv(file, t.lv, t.new_lps)?;
+    let mib = |n: u32| (n as u64 * lvm.pp_size) >> 20;
+    log(&format!(
+        "{}: {} MiB -> {} MiB{}",
+        t.name,
+        mib(t.lps),
+        mib(t.new_lps),
+        if t.jfs_ags.is_some() {
+            " (JFS trimmed)"
+        } else {
+            " (paging space)"
+        }
+    ));
+    Ok(())
+}
+
+/// Resize a volume group's physical volume from `old` to `new` bytes, moving what lies past a
+/// new end.
+fn resize_volume_group(
+    table: &PartitionTable,
+    file: &mut std::fs::File,
+    old: u64,
+    new: u64,
+    lv_sizes: &[(u32, u64)],
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    if lvs::any_change(table, lv_sizes) {
+        lvs::shrink_lvs(table, file, old, lv_sizes, log)?;
+        match table {
+            PartitionTable::AixLvm(_) => part_tables::lvm::aix::resize_pv(file, old, new, log)?,
+            _ => part_tables::lvm::hpux::resize_pv(file, new, log)?,
+        }
+        return lvs::grow_lvs(file, new, lv_sizes, log);
+    }
+    match table {
+        PartitionTable::AixLvm(_) => {
+            // The LVs are cut only when the free partitions alone cannot reach the new size.
+            if new < part_tables::lvm::aix::pv_bounds(file, old)?.floor {
+                for t in aix_lv_trims(table, file) {
+                    trim_aix_lv(table, file, &t, log)?;
+                }
+            }
+            part_tables::lvm::aix::resize_pv(file, old, new, log)?
+        }
+        PartitionTable::HpuxLvm(lvm) => {
+            if new < part_tables::lvm::hpux::pv_bounds(file)?.floor {
+                for t in hpux_lv_trims(table, file) {
+                    let vol = &lvm
+                        .volumes
+                        .iter()
+                        .find(|(n, _)| *n == t.lv)
+                        .expect("listed")
+                        .1;
+                    let blocks = t.jfs_ags.expect("a VxFS trim");
+                    let w = part_tables::lvm::ExtentReader::new(&mut *file, vol.runs.clone());
+                    fs_unix::vxfs_edit::trim::shrink(w, 0, blocks, log)
+                        .with_context(|| format!("shrink {}", t.name))?;
+                    part_tables::lvm::hpux::shrink_lv(file, t.lv, t.new_lps)?;
+                    log(&format!(
+                        "{}: {} MiB -> {} MiB (VxFS shrunk)",
+                        t.name,
+                        (t.lps as u64 * lvm.pe_size) >> 20,
+                        (t.new_lps as u64 * lvm.pe_size) >> 20
+                    ));
+                }
+            }
+            part_tables::lvm::hpux::resize_pv(file, new, log)?
+        }
+        _ => bail!("not a volume group"),
+    }
+    Ok(())
 }
 
 /// An ICON disk's sector 0 (drive record and table), when `table` is one.
@@ -50,7 +323,14 @@ fn icon_record<R: Read + Seek>(table: &PartitionTable, file: &mut R) -> Result<O
 fn records_disk_size(table: &PartitionTable) -> bool {
     matches!(
         table,
-        PartitionTable::Gpt { .. } | PartitionTable::Apm(_) | PartitionTable::Next(_)
+        PartitionTable::Gpt { .. }
+            | PartitionTable::Apm(_)
+            | PartitionTable::Next(_)
+            | PartitionTable::Sun(_)
+            | PartitionTable::Bsd(_)
+            | PartitionTable::Rdb(_)
+            | PartitionTable::Ahdi(_)
+            | PartitionTable::X68k { .. }
     )
 }
 
@@ -99,6 +379,13 @@ pub fn check_type(part: &PartitionInfo) -> u8 {
 /// Check the partition at `offset` of `path`, read-only.
 pub fn check_partition(path: &Path, offset: u64, part: &PartitionInfo) -> Verdict {
     let ts = part.partition_type_string.as_deref();
+    if ts == Some(VOLUME_GROUP_ROW) {
+        return check_volume_group(path);
+    }
+    // A boot blob or swap has nothing to check, which must not read as a failed check.
+    if is_raw_partition(path, offset, part) {
+        return Verdict::NoChecker;
+    }
     match crate::model::fsck_runner::run_fsck(path, offset, check_type(part), ts) {
         Ok(None) => Verdict::NoChecker,
         Ok(Some(r)) if r.errors.is_empty() => Verdict::Clean,
@@ -107,6 +394,48 @@ pub fn check_partition(path: &Path, offset: u64, part: &PartitionInfo) -> Verdic
             repairable: r.repairable,
         },
         Err(e) => Verdict::Failed(format!("{e:#}")),
+    }
+}
+
+/// A volume group's map reads back whole: one disk, every LV on it, no extent claimed twice.
+fn check_volume_group(path: &Path) -> Verdict {
+    let mut file = match open_source(path) {
+        Ok(f) => f,
+        Err(e) => return Verdict::Failed(format!("{e:#}")),
+    };
+    let len = file.seek(SeekFrom::End(0)).unwrap_or(0);
+    let table = match PartitionTable::detect(&mut file) {
+        Ok(t) if is_volume_group(&t) => t,
+        Ok(_) => return Verdict::Failed("the volume group is gone".to_string()),
+        Err(e) => return Verdict::Failed(format!("{e:#}")),
+    };
+    let incomplete = match &table {
+        PartitionTable::AixLvm(l) => l.volumes.iter().filter(|(_, v)| !v.complete).count(),
+        PartitionTable::HpuxLvm(l) => l.volumes.iter().filter(|(_, v)| !v.complete).count(),
+        _ => 0,
+    };
+    match volume_group_bounds(&table, &mut file, len) {
+        Err(e) => Verdict::Failed(format!("{e:#}")),
+        Ok(_) if incomplete > 0 => Verdict::Errors {
+            count: incomplete,
+            repairable: false,
+        },
+        Ok(_) => Verdict::Clean,
+    }
+}
+
+/// No filesystem a resize could fall out of step with: nothing detected, or a swap area.
+fn is_raw_partition(path: &Path, offset: u64, part: &PartitionInfo) -> bool {
+    if part.type_name.to_ascii_lowercase().contains("swap") && part.partition_type_byte != 0x82 {
+        return true;
+    }
+    let ts = part.partition_type_string.as_deref();
+    match open_source(path) {
+        Ok(mut f) => matches!(
+            crate::fs::in_place_resize_support(&mut f, offset, ts),
+            crate::fs::InPlaceResize::NoFilesystem
+        ),
+        Err(_) => false,
     }
 }
 
@@ -124,9 +453,15 @@ pub fn is_chd(path: &Path) -> bool {
     crate::model::source_reader::is_chd_path(path)
 }
 
-/// The image's bytes as a disk (a CHD decoded as it is read).
+/// A 2MG's header, read off the raw file: its disk data starts at `data_offset`.
+pub fn twomg_header(path: &Path) -> Option<dsk_apple::twomg::TwoMgHeader> {
+    let mut file = std::fs::File::open(path).ok()?;
+    dsk_apple::twomg::parse_twomg_header(&mut file)
+}
+
+/// The image's bytes as a disk (a CHD decoded as it is read, a 2MG without its header).
 fn open_source(path: &Path) -> Result<Box<dyn crate::rbformats::ReadSeek>> {
-    match is_chd(path) {
+    match is_chd(path) || twomg_header(path).is_some() {
         true => crate::model::source_reader::open_read(path),
         false => Ok(Box::new(
             std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?,
@@ -139,6 +474,9 @@ pub fn disk_size_of(path: &Path) -> Result<(u64, bool)> {
     if is_chd(path) {
         let mut r = open_source(path)?;
         return Ok((r.seek(SeekFrom::End(0))?, false));
+    }
+    if let Some(hdr) = twomg_header(path) {
+        return Ok((hdr.data_length, false));
     }
     let mut file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let len = file.seek(SeekFrom::End(0))?;
@@ -158,6 +496,14 @@ pub struct PartProbe {
     pub minimum: Option<u64>,
     /// A classic HFS volume's allocation block size, which caps how far it grows in place.
     pub hfs_block: Option<u32>,
+    /// A filesystem its own OS grows once the partition is bigger: the command to run.
+    pub os_grows: Option<String>,
+    /// A volume group's logical volumes, each sized on its own.
+    #[serde(default)]
+    pub lvs: Vec<lvs::LvProbe>,
+    /// A volume group's geometry: the extents a disk of a given size holds.
+    #[serde(default)]
+    pub pv: Option<part_tables::lvm::pv_resize::PvGeometry>,
 }
 
 /// Classic HFS (an MDB without an embedded HFS+ volume): its allocation block size.
@@ -186,12 +532,36 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
         ctx.set_phase(format!("Reading partition {}", p.index + 1));
         let ts = p.partition_type_string.as_deref();
         let mut file = open_source(path)?;
+        if ts == Some(VOLUME_GROUP_ROW) {
+            let table = PartitionTable::detect(&mut file)?;
+            let (fixed, minimum) = match volume_group_bounds(&table, &mut file, p.size_bytes) {
+                Ok(b) => (None, Some(b.floor.min(p.size_bytes))),
+                Err(e) => (Some(format!("{e:#}")), None),
+            };
+            out.push(PartProbe {
+                index: p.index,
+                fixed,
+                minimum,
+                hfs_block: None,
+                os_grows: None,
+                lvs: lvs::probe_lvs(&table, &mut file, p.size_bytes),
+                pv: lvs::geometry(&table, &mut file, p.size_bytes).ok(),
+            });
+            continue;
+        }
         let hfs_block = classic_hfs_block(&mut file, p.byte_offset());
+        let os_grows = crate::fs::grown_by_its_os(&mut file, p.byte_offset()).map(String::from);
         let fixed = match crate::fs::in_place_resize_support(&mut file, p.byte_offset(), ts) {
-            InPlaceResize::Unsupported(name) => Some(name.to_string()),
+            InPlaceResize::Unsupported(_) if os_grows.is_some() => None,
+            InPlaceResize::Unsupported(name) => Some(
+                crate::fs::in_place_resize_reason(&mut file, p.byte_offset())
+                    .unwrap_or_else(|| name.to_string()),
+            ),
             _ => None,
         };
         let minimum = match fixed {
+            // It grows in its OS but never shrinks: its size now is its smallest.
+            None if os_grows.is_some() => Some(p.size_bytes),
             Some(_) => None,
             None => match crate::fs::partition_minimum_size(
                 open_source(path)?,
@@ -207,11 +577,21 @@ pub fn probe(path: &Path, partitions: &[PartitionInfo], ctx: &JobCtx) -> Result<
                 _ => None,
             },
         };
+        // A filesystem that moves its own data on a shrink goes below its last used block.
+        let minimum = match fixed {
+            None => crate::fs::shrink_floor_for(&mut file, p.byte_offset())
+                .map(|f| f.min(p.size_bytes))
+                .or(minimum),
+            Some(_) => minimum,
+        };
         out.push(PartProbe {
             index: p.index,
             fixed,
             minimum,
             hfs_block,
+            os_grows,
+            lvs: Vec::new(),
+            pv: None,
         });
     }
     Ok(out)
@@ -232,8 +612,13 @@ pub struct ResizeImageRequest {
     pub sizes: Vec<(usize, u64)>,
     /// Check every resized or moved filesystem once the write is done.
     pub check_after: bool,
+    /// `(index, errors)` the check before found and the user chose to resize anyway: the check
+    /// after passes a volume that has no more than these.
+    pub known_errors: Vec<(usize, usize)>,
     /// Classic HFS partitions rebuilt at a new allocation block size: `(index, block size)`.
     pub rebuild: Vec<(usize, u32)>,
+    /// A volume group's logical volumes that change: `(LV number, new size in bytes)`.
+    pub lv_sizes: Vec<(u32, u64)>,
 }
 
 impl ResizeImageRequest {
@@ -305,6 +690,9 @@ pub struct Layout {
     pub plans: Vec<crate::partition::resize::PartitionResizePlan>,
     /// Where the last partition ends once resized.
     pub data_end: u64,
+    /// A 2MG source: where its disk data starts. The volume and the header resize together.
+    #[serde(default)]
+    pub twomg_offset: Option<u64>,
 }
 
 /// The free space a resize needs where it writes, and how much there is.
@@ -395,16 +783,21 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
     };
     let mut file = open_source(&req.source)?;
     let len = file.seek(SeekFrom::End(0))?;
-    let is_vhd = chd.is_none() && detect_vhd(&mut file, len);
-    let old_disk_size = match is_vhd {
-        true => len - SECTOR,
-        false => len,
+    let twomg = twomg_header(&req.source);
+    let is_vhd = chd.is_none() && twomg.is_none() && detect_vhd(&mut file, len);
+    let old_disk_size = match (&twomg, is_vhd) {
+        (Some(h), _) => h.data_length,
+        (None, true) => len - SECTOR,
+        (None, false) => len,
     };
+    if twomg.is_some() && !is_bare(&req.table) {
+        bail!("a 2MG holds one volume; this one holds a partition table");
+    }
     if req.disk_size % SECTOR != 0 {
         bail!("the disk size must be a whole number of 512-byte sectors");
     }
     let room = old_disk_size.max(req.disk_size);
-    let plans = match (req.sizes.is_empty(), is_bare(&req.table)) {
+    let plans = match (req.sizes.is_empty(), is_whole_disk(&req.table)) {
         (true, _) => Vec::new(),
         // The volume starts at 0 and is the disk: it takes the disk's new size, in place.
         (false, true) => bare_plan(req, old_disk_size)?,
@@ -418,7 +811,8 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
     let data_end = req
         .partitions
         .iter()
-        .filter(|p| !p.is_logical)
+        // A logical counts once it is resized; until then its container covers it.
+        .filter(|p| !p.is_logical || plans.iter().any(|r| r.index == p.index))
         .map(|p| match plans.iter().find(|r| r.index == p.index) {
             Some(r) => r.new_start_lba * SECTOR + r.new_size_bytes,
             None => p.byte_offset() + p.size_bytes,
@@ -433,7 +827,8 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
             format_size(req.disk_size)
         );
     }
-    if plans.is_empty() && req.disk_size == old_disk_size {
+    let lv_change = lvs::any_change(&req.table, &req.lv_sizes);
+    if plans.is_empty() && req.disk_size == old_disk_size && !lv_change {
         bail!("nothing to change: the disk and every partition keep their size");
     }
     if let Some(max) = icon_record(&req.table, &mut file)?.and_then(|s0| icon_hd::max_sectors(&s0))
@@ -461,12 +856,45 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
             );
         }
     }
-    let patched: Vec<_> = plans
-        .iter()
-        .filter(|p| !req.rebuild.iter().any(|(i, _)| *i == p.index))
-        .cloned()
-        .collect();
-    rehearse(&mut file, &patched)?;
+    // FAT keeps its cluster size in place, so its width (and TOS's 32766) caps the grow.
+    let tos = matches!(req.table, PartitionTable::Ahdi(_));
+    for r in plans.iter().filter(|r| r.new_size_bytes > r.old_size_bytes) {
+        let at = r.old_start_lba * SECTOR;
+        let limit = crate::fs::grow_limit_for(&mut file, at, tos)?;
+        if let Some((limit, why)) = limit.filter(|(l, _)| r.new_size_bytes > *l) {
+            bail!(
+                "partition {} grows to {} at most: {}",
+                r.index + 1,
+                format_size(limit),
+                why
+            );
+        }
+    }
+    if is_volume_group(&req.table) && lv_change {
+        lvs::check_sizes(
+            &req.table,
+            &mut file,
+            old_disk_size,
+            req.disk_size,
+            &req.lv_sizes,
+        )?;
+    } else if is_volume_group(&req.table) {
+        let b = volume_group_bounds(&req.table, &mut file, old_disk_size)?;
+        if req.disk_size < b.floor || req.disk_size > b.ceiling {
+            bail!(
+                "the volume group fits a disk of {} to {}",
+                format_size(b.floor),
+                format_size(b.ceiling)
+            );
+        }
+    } else {
+        let patched: Vec<_> = plans
+            .iter()
+            .filter(|p| !req.rebuild.iter().any(|(i, _)| *i == p.index))
+            .cloned()
+            .collect();
+        rehearse(&mut file, &patched)?;
+    }
     let space = space_needed(req, old_disk_size, chd.is_some())?;
     if let Some(free) = space.free.filter(|f| *f < space.needed) {
         bail!(
@@ -483,6 +911,7 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
         space,
         plans,
         data_end,
+        twomg_offset: twomg.map(|h| h.data_offset),
     })
 }
 
@@ -533,17 +962,22 @@ pub fn steps(req: &ResizeImageRequest, layout: &Layout) -> Vec<Step> {
     if !req.rebuild.is_empty() {
         steps.push(Step::Rebuild);
     }
-    if req.disk_size > layout.old_disk_size {
+    let twomg = layout.twomg_offset.is_some();
+    if req.disk_size > layout.old_disk_size && !twomg {
         steps.push(Step::Grow);
     }
-    if !layout.plans.is_empty() {
+    // A 2MG's header and volume take the new size together, in the one step.
+    let lv_change = lvs::any_change(&req.table, &req.lv_sizes);
+    if !layout.plans.is_empty() || (twomg && req.disk_size != layout.old_disk_size) || lv_change {
         steps.push(Step::Partitions);
     }
     if !req.rebuild.is_empty() {
         steps.push(Step::Place);
     }
     // A VHD resize writes a footer at the last partition's end, which Finish clears.
-    if req.disk_size != layout.old_disk_size || (layout.is_vhd && !layout.plans.is_empty()) {
+    if !twomg
+        && (req.disk_size != layout.old_disk_size || (layout.is_vhd && !layout.plans.is_empty()))
+    {
         steps.push(Step::Finish);
     }
     if req.check_after {
@@ -703,10 +1137,38 @@ fn run_step(
             crate::partition::resize::expand_image_file(target, add, &mut log)?;
             Ok(format!("{} added", format_size(add)))
         }
+        Step::Partitions if is_volume_group(&req.table) => {
+            let mut file = open_rw(target)?;
+            ctx.set_can_cancel(false);
+            let old = layout.old_disk_size;
+            resize_volume_group(
+                &req.table,
+                &mut file,
+                old,
+                req.disk_size,
+                &req.lv_sizes,
+                &mut log,
+            )?;
+            ctx.set_can_cancel(true);
+            Ok(format!(
+                "the volume group, to {}",
+                format_size(req.disk_size)
+            ))
+        }
         Step::Partitions if is_bare(&req.table) => {
             // No table to edit: the volume itself takes the new size (the file grew first).
             let mut file = open_rw(target)?;
-            crate::fs::resize_filesystem_for(&mut file, 0, req.disk_size, &mut log)?;
+            match layout.twomg_offset {
+                Some(base) if req.disk_size > layout.old_disk_size => {
+                    dsk_apple::twomg::resize_twomg_container(&mut file, req.disk_size)?;
+                    crate::fs::resize_filesystem_for(&mut file, base, req.disk_size, &mut log)?;
+                }
+                Some(base) => {
+                    crate::fs::resize_filesystem_for(&mut file, base, req.disk_size, &mut log)?;
+                    dsk_apple::twomg::resize_twomg_container(&mut file, req.disk_size)?;
+                }
+                None => crate::fs::resize_filesystem_for(&mut file, 0, req.disk_size, &mut log)?,
+            }
             file.flush()?;
             Ok(format!("the volume, to {}", format_size(req.disk_size)))
         }
@@ -739,11 +1201,27 @@ fn run_step(
         }
         Step::Check => {
             let checks = check_after(target, req, layout);
-            let bad = checks.iter().filter(|(_, v)| !v.passes()).count();
+            let known = |i: usize| {
+                req.known_errors
+                    .iter()
+                    .find(|k| k.0 == i)
+                    .map_or(0, |k| k.1)
+            };
+            let bad = checks
+                .iter()
+                .filter(|(i, v)| match v {
+                    Verdict::Errors { count, .. } => *count > known(*i),
+                    v => !v.passes(),
+                })
+                .count();
+            let carried = checks.iter().filter(|(_, v)| !v.passes()).count() - bad;
             crate::model::worker::lock_status(&**shared).checks = checks;
-            match bad {
-                0 => Ok("all clean".to_string()),
-                n => bail!("{n} volume(s) report problems"),
+            match (bad, carried) {
+                (0, 0) => Ok("all clean".to_string()),
+                (0, n) => Ok(format!(
+                    "no new problems ({n} volume(s) keep the errors they had before)"
+                )),
+                (n, _) => bail!("{n} volume(s) report problems"),
             }
         }
     }
@@ -1030,6 +1508,7 @@ fn check_after(path: &Path, req: &ResizeImageRequest, layout: &Layout) -> Vec<(u
 
 #[cfg(feature = "remote")]
 pub mod daemon;
+pub mod lvs;
 
 /// Where a resize runs: on this machine's file, or by the daemon that serves a remote image.
 #[derive(Clone)]
@@ -1145,6 +1624,8 @@ fn wire_job(req: &ResizeImageRequest) -> crate::remote::protocol::WireResizeJob 
         check_after: req.check_after,
         rebuild: req.rebuild.clone(),
         expect: daemon::expect_of(&req.partitions),
+        known_errors: req.known_errors.clone(),
+        lv_sizes: req.lv_sizes.clone(),
     }
 }
 

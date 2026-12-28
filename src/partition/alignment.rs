@@ -75,6 +75,7 @@ pub fn detect_alignment(table: &PartitionTable) -> PartitionAlignment {
         | PartitionTable::Apollo(_)
         | PartitionTable::Xbox(_)
         | PartitionTable::Pc98(_)
+        | PartitionTable::Idedos(_)
         | PartitionTable::HpuxLvm(_)
         | PartitionTable::AixLvm(_)
         | PartitionTable::SolarisX86 { .. }
@@ -83,6 +84,36 @@ pub fn detect_alignment(table: &PartitionTable) -> PartitionAlignment {
         | PartitionTable::None { .. }
         | PartitionTable::Dsd { .. } => (0, 0),
     };
+
+    // Sun slices start on cylinders; a BSD or Solaris x86 label's starts and sizes share theirs.
+    let cylinder = match table {
+        PartitionTable::Sun(l) => l.sectors_per_cylinder,
+        // RDB PART blocks count whole cylinders.
+        PartitionTable::Rdb(r) => r
+            .partitions
+            .iter()
+            .map(|p| p.surfaces as u64 * p.blk_per_trk as u64 * p.fs_block_size() / 512)
+            .max()
+            .unwrap_or(0),
+        PartitionTable::Bsd(_) | PartitionTable::SolarisX86 { .. } => partitions
+            .iter()
+            .filter(|p| p.index < super::SOLARIS_MBR_INDEX_BASE)
+            .filter(|p| p.start_lba > 0 || p.size_bytes > 0)
+            .flat_map(|p| [p.start_lba, p.size_bytes / 512])
+            .filter(|n| *n > 0)
+            .reduce(gcd)
+            .unwrap_or(0),
+        _ => 0,
+    };
+    if cylinder > 1 {
+        return PartitionAlignment {
+            first_lba,
+            alignment_sectors: cylinder,
+            alignment_type: AlignmentType::Custom(cylinder),
+            heads,
+            sectors_per_track,
+        };
+    }
 
     // Check for DOS traditional alignment: first partition at LBA 63
     if first_lba == 63 {

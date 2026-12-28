@@ -59,7 +59,7 @@ default = []
 # MAME CHD, built from source (LIBCHDMAN_FORCE_SOURCE=1, LIBCHDMAN_CPU=portable for pre-Haswell
 # Macs): libchdman-rs 0.289.6 is the first that builds on 1.73. On by the 10.7 macOS build only.
 chd = ["dep:libchdman-rs"]
-# Optical disc images through opticaldiscs 0.16.3 (1.73-ready). cd-da-reader (drives, CD audio)
+# Optical disc images through opticaldiscs 0.17.0 (1.73-ready). cd-da-reader (drives, CD audio)
 # is edition 2024 and stays out, so `cd-audio` is never on here.
 optical = ["dep:opticaldiscs"]
 # C libzstd, compiled from source by zstd-sys — honors MACOSX_DEPLOYMENT_TARGET,
@@ -75,7 +75,7 @@ ratatui-legacy = []
 # Std-API polyfills for Rust 1.73 (is_multiple_of etc.). Always on for the
 # vintage build — the whole engine (fs drivers) needs it, not just the TUI.
 # Forwarded to the extracted crates under ../crates/.
-rust173-polyfill = ["disk-core/rust173-polyfill", "fs-8bit/rust173-polyfill", "fs-cpm/rust173-polyfill", "fs-apple2/rust173-polyfill", "fs-qnx/rust173-polyfill", "fs-xerox/rust173-polyfill", "dsk-clonezilla/rust173-polyfill", "fs-amiga/rust173-polyfill", "fs-unix/rust173-polyfill", "fs-xfs/rust173-polyfill", "fs-squashfs/rust173-polyfill", "fs-pc/rust173-polyfill", "fs-hpfs/rust173-polyfill", "fs-dec/rust173-polyfill", "fs-apollo/rust173-polyfill", "fs-apfs/rust173-polyfill", "fs-mac-unicode/rust173-polyfill", "fs-mac/rust173-polyfill", "part-tables/rust173-polyfill", "dsk-flux/rust173-polyfill", "dsk-apple/rust173-polyfill", "dsk-dmg/rust173-polyfill", "dsk-floppy/rust173-polyfill", "dsk-vm/rust173-polyfill", "dsk-ghost/rust173-polyfill", "fs-adfs/rust173-polyfill", "fs-tar/rust173-polyfill", "rb-fsexporter/rust173-polyfill", "arc-mac/rust173-polyfill", "dsk-imz/rust173-polyfill", "dsk-tape/rust173-polyfill", "qnx2fs/rust173-polyfill", "sgi-disk/rust173-polyfill", "rb-fsimporter/rust173-polyfill"]
+rust173-polyfill = ["disk-core/rust173-polyfill", "fs-8bit/rust173-polyfill", "fs-cpm/rust173-polyfill", "fs-apple2/rust173-polyfill", "fs-qnx/rust173-polyfill", "fs-xerox/rust173-polyfill", "dsk-clonezilla/rust173-polyfill", "fs-amiga/rust173-polyfill", "fs-unix/rust173-polyfill", "fs-xfs/rust173-polyfill", "fs-squashfs/rust173-polyfill", "fs-pc/rust173-polyfill", "fs-hpfs/rust173-polyfill", "fs-fep/rust173-polyfill", "fs-dec/rust173-polyfill", "fs-apollo/rust173-polyfill", "fs-apfs/rust173-polyfill", "fs-mac-unicode/rust173-polyfill", "fs-mac/rust173-polyfill", "part-tables/rust173-polyfill", "dsk-flux/rust173-polyfill", "dsk-apple/rust173-polyfill", "dsk-dmg/rust173-polyfill", "dsk-floppy/rust173-polyfill", "dsk-vm/rust173-polyfill", "dsk-ghost/rust173-polyfill", "fs-adfs/rust173-polyfill", "fs-tar/rust173-polyfill", "rb-fsexporter/rust173-polyfill", "arc-mac/rust173-polyfill", "dsk-imz/rust173-polyfill", "dsk-tape/rust173-polyfill", "qnx2fs/rust173-polyfill", "sgi-disk/rust173-polyfill", "rb-fsimporter/rust173-polyfill"]
 # `--format yaml`. Enabled by the vintage build commands (see
 # .github/workflows/release.yml) so behaviour matches the desktop; it is a
 # feature only so the PowerPC mrustc build can drop it. See rb-cli-ppc.
@@ -118,6 +118,7 @@ fs-mac = { path = "../crates/fs-mac" }
 fs-mac-unicode = { path = "../crates/fs-mac-unicode" }
 fs-apfs = { path = "../crates/fs-apfs", default-features = false }
 fs-hpfs = { path = "../crates/fs-hpfs" }
+fs-fep = { path = "../crates/fs-fep" }
 fs-dec = { path = "../crates/fs-dec" }
 fs-apollo = { path = "../crates/fs-apollo" }
 fs-pc = { path = "../crates/fs-pc" }
@@ -165,7 +166,7 @@ filetime = "0.2"
 bzip2 = "=0.5.2"
 zip = { version = "=2.4.2", default-features = false, features = ["deflate", "aes-crypto"] }
 libchdman-rs = { version = "0.289.7", optional = true }
-opticaldiscs = { version = "0.16.3", features = ["drives"], optional = true }
+opticaldiscs = { version = "0.17.0", features = ["drives"], optional = true }
 base64 = "0.22"
 serde_yml = { version = "=0.0.12", optional = true }
 csv = "1"

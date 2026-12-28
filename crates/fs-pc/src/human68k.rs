@@ -1616,6 +1616,45 @@ pub fn looks_like_human68k_hdd(sector0: &[u8]) -> bool {
     matches!(bps, 256 | 512 | 1024 | 2048) && sector0[13] != 0
 }
 
+/// The largest size in bytes a big-endian SHARP/KG Human68k volume grows to in place: FAT16's
+/// 65524 clusters, or the one-byte sectors-per-FAT field. `None` if it is not one.
+pub fn human68k_grow_limit(
+    file: &mut (impl Read + Seek),
+    partition_offset: u64,
+) -> anyhow::Result<Option<u64>> {
+    file.seek(SeekFrom::Start(partition_offset))?;
+    let mut buf = [0u8; 512];
+    file.read_exact(&mut buf)?;
+    let bpb = match Human68kBpb::parse(&buf) {
+        Ok(b) if buf[0] == 0x60 && b.fat_big_endian && b.fat_kind == FatKind::Fat16 => b,
+        _ => return Ok(None),
+    };
+    let bps = bpb.bytes_per_sector as u32;
+    let spc = bpb.sectors_per_cluster as u32;
+    let (nf, res) = (bpb.num_fats as u32, bpb.reserved_sectors as u32);
+    let root = (bpb.root_entries as u32 * 32).div_ceil(bps);
+    let old_spf = bpb.fat_sectors as u32;
+    let fits = |total: u32| {
+        let spf = human68k_fat16_sectors(total, res, nf, root, spc, bps).max(old_spf);
+        spf <= u8::MAX as u32 && total.saturating_sub(res + nf * spf + root) / spc <= 65524
+    };
+    let (mut lo, mut hi) = (bpb.total_sectors, u32::MAX);
+    if !fits(lo) {
+        return Ok(Some(lo as u64 * bps as u64));
+    }
+    if fits(hi) {
+        return Ok(Some(hi as u64 * bps as u64));
+    }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        match fits(mid) {
+            true => lo = mid,
+            false => hi = mid,
+        }
+    }
+    Ok(Some(lo as u64 * bps as u64))
+}
+
 /// Resize the Human68k (SHARP / Keisoku Giken big-endian HDD) filesystem at
 /// `partition_offset` so it inhabits `new_size_bytes`.
 ///
@@ -1704,6 +1743,13 @@ pub fn resize_human68k_in_place(
     // would decode wrong on the next mount.
     let new_data_start = reserved + num_fats * new_spf + root_dir_sectors;
     let new_clusters = new_total.saturating_sub(new_data_start) / spc;
+    if growing && new_clusters > 65524 {
+        anyhow::bail!(
+            "Human68k resize: {new_size_bytes} bytes would need {new_clusters} clusters, past \
+             FAT16's 65524 at this cluster size; it grows to {} at most",
+            human68k_grow_limit(file, partition_offset)?.unwrap_or(0)
+        );
+    }
     if new_clusters < 4085 {
         anyhow::bail!(
             "Human68k resize: target size {new_size_bytes} yields {new_clusters} clusters, \
@@ -2887,6 +2933,29 @@ mod tests {
         assert_eq!(fs.bpb.total_sectors, 8_300);
         drop(fs);
         assert_seeded_files_intact(&disk, &command, &readme);
+    }
+
+    #[test]
+    fn a_sharp_kg_volume_grows_to_its_limit_and_no_further() {
+        let (disk, _, _) = build_sharp_kg_fat16_resizable();
+        let limit = human68k_grow_limit(&mut Cursor::new(&disk), 0)
+            .unwrap()
+            .unwrap();
+        let mut at = disk.clone();
+        at.resize(limit as usize, 0);
+        resize_human68k_in_place(&mut Cursor::new(&mut at), 0, limit, &mut |_| {}).unwrap();
+        let fs = Human68kFilesystem::open(Cursor::new(&at), 0).unwrap();
+        let clusters =
+            (fs.bpb.total_sectors - fs.bpb.data_start_sector()) / fs.bpb.sectors_per_cluster as u32;
+        assert!(clusters <= 65524 && clusters > 65000, "{clusters}");
+        let mut past = disk.clone();
+        past.resize(limit as usize + 512, 0);
+        let before = past.clone();
+        assert!(
+            resize_human68k_in_place(&mut Cursor::new(&mut past), 0, limit + 512, &mut |_| {})
+                .is_err()
+        );
+        assert!(past == before, "a refused grow writes nothing");
     }
 
     #[test]

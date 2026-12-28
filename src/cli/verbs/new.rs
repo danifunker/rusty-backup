@@ -346,6 +346,8 @@ pub enum VolumeFs {
     Ntfs,
     /// HPFS (OS/2). A bare volume with an empty root directory.
     Hpfs,
+    /// Symbolics FEP file system (XL1200 / Ivory): a blank disk in SCSI2SD 1536-byte slots, without a FEP kernel.
+    Fep,
     /// ext2 (Linux) - plain rev-1, no journal or checksums.
     #[value(alias = "ext2")]
     Ext,
@@ -405,6 +407,7 @@ impl VolumeFs {
             VolumeFs::Fat => FsKind::Fat,
             VolumeFs::Ntfs => FsKind::Ntfs,
             VolumeFs::Hpfs => FsKind::Hpfs,
+            VolumeFs::Fep => FsKind::Fep,
             VolumeFs::Ext => FsKind::Ext,
             VolumeFs::Ext3 => FsKind::Ext3,
             VolumeFs::Ext4 => FsKind::Ext4,

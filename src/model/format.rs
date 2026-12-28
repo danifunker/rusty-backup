@@ -47,6 +47,7 @@ pub enum FsKind {
     Sfs,
     Ntfs,
     Hpfs,
+    Fep,
     Ext,
     Ext3,
     Ext4,
@@ -131,7 +132,7 @@ impl FsCaps {
 }
 
 impl FsKind {
-    pub const ALL: [FsKind; 40] = [
+    pub const ALL: [FsKind; 41] = [
         FsKind::Hfs,
         FsKind::Hfsplus,
         FsKind::Hfv,
@@ -144,6 +145,7 @@ impl FsKind {
         FsKind::Sfs,
         FsKind::Ntfs,
         FsKind::Hpfs,
+        FsKind::Fep,
         FsKind::Ext,
         FsKind::Ext3,
         FsKind::Ext4,
@@ -189,6 +191,7 @@ impl FsKind {
             FsKind::Sfs => "sfs",
             FsKind::Ntfs => "ntfs",
             FsKind::Hpfs => "hpfs",
+            FsKind::Fep => "fep",
             FsKind::Ext => "ext",
             FsKind::Ext3 => "ext3",
             FsKind::Ext4 => "ext4",
@@ -240,6 +243,7 @@ impl FsKind {
             FsKind::Sfs => "Amiga SFS",
             FsKind::Ntfs => "NTFS",
             FsKind::Hpfs => "HPFS (OS/2)",
+            FsKind::Fep => "Symbolics FEP",
             FsKind::Ext => "ext2",
             FsKind::Ext3 => "ext3",
             FsKind::Ext4 => "ext4",
@@ -337,6 +341,7 @@ impl FsKind {
                 ..c(2 * MIB, 16 * TIB, true, 32)
             },
             FsKind::Hpfs => c(MIB, 64 * GIB, true, 11),
+            FsKind::Fep => c(MIB, 64 * GIB, true, 32),
             FsKind::Ext => c(256 * KIB, 16 * TIB, true, 16),
             FsKind::Ext3 | FsKind::Ext4 => c(8 * MIB, 16 * TIB, true, 16),
             FsKind::Prodos => c(8 * KIB, 32 * MIB, true, 15),
@@ -732,6 +737,10 @@ fn format_volume<W: Write + Seek>(
         FsKind::Hpfs => {
             let len = fs_hpfs::hpfs::write_blank_hpfs_into(w, 0, size, label)?;
             Ok(done(len, format!("HPFS, volume {label:?}")))
+        }
+        FsKind::Fep => {
+            let len = fs_fep::fep::write_blank_fep_into(w, 0, size, label)?;
+            Ok(done(len, format!("Symbolics FEP, pack {label:?}")))
         }
         FsKind::Ext => {
             let len = fs_unix::ext_format::write_blank_ext2(w, 0, size, label)?;

@@ -3,6 +3,17 @@
 All notable changes to this crate are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.10
+
+### Added
+- `fat::fat_grow_limit` gives the largest size `resize_fat_in_place` grows a volume to at its
+  cluster size, with an optional lower cluster cap (TOS reads at most 32,766 clusters).
+- `human68k::human68k_grow_limit` does the same for a big-endian SHARP/KG volume.
+
+### Fixed
+- `resize_human68k_in_place` refuses, before writing, a grow past FAT16's 65,524 clusters; it
+  used to write a FAT that could not index the volume.
+
 ## 0.2.9
 
 ### Added

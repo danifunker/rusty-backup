@@ -13,7 +13,7 @@ expect = { partitions = 1, can_add_partition = true, convert_source = true, alto
 
 [[step]]
 action = "AddPartition"
-expect = { editor_open = true, table_rows = 1, table_modes = "Original,Minimum,Custom", table_can_delete = true }
+expect = { editor_open = true, table_rows = 1, table_modes = "Original,Minimum,Fill,Custom", table_can_delete = true }
 
 [[step]]
 action = "TableDelete"

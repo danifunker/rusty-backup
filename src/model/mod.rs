@@ -61,6 +61,8 @@ pub mod optical_devices;
 pub mod optical_hint;
 #[cfg(feature = "optical")]
 pub mod optical_ops;
+#[cfg(feature = "optical")]
+pub mod optical_tracks;
 pub mod partition_editor;
 pub mod partition_resize;
 pub mod physical_write_runner;

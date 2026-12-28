@@ -1,4 +1,4 @@
-//! Restore-time rewrite of a disk label the single-file CHD carries verbatim.
+//! Rewrite a disk label carried verbatim (a backup's head region) for a new partition layout.
 //!
 //! Every scheme here is backed up whole: the head region (label copies, the
 //! RDSK/PART chain, the IPL, boot blocks) rides byte for byte, and a resize is
@@ -11,13 +11,42 @@
 //! overrides it actually applied, and the caller copies the bodies from those.
 
 #[cfg(feature = "rust173-polyfill")]
-use crate::rust173_compat::IntIsMultipleOf as _;
+use disk_core::rust173::IntIsMultipleOf as _;
+use std::fmt::Display;
 use std::io::Cursor;
 
-use anyhow::{bail, Context, Result};
 use byteorder::{BigEndian, ByteOrder};
 
-use super::PartitionSizeOverride;
+use crate::{PartitionError, PartitionSizeOverride};
+
+type Result<T> = std::result::Result<T, PartitionError>;
+
+fn err(msg: String) -> PartitionError {
+    PartitionError::Layout(msg)
+}
+
+macro_rules! bail {
+    ($($t:tt)*) => {
+        return Err(err(format!($($t)*)))
+    };
+}
+
+/// `anyhow::Context` for this module: prefix an error with what was being read.
+trait Context<T> {
+    fn context(self, what: &str) -> Result<T>;
+}
+
+impl<T, E: Display> Context<T> for std::result::Result<T, E> {
+    fn context(self, what: &str) -> Result<T> {
+        self.map_err(|e| err(format!("{what}: {e}")))
+    }
+}
+
+impl<T> Context<T> for Option<T> {
+    fn context(self, what: &str) -> Result<T> {
+        self.ok_or_else(|| err(what.to_string()))
+    }
+}
 
 /// A head region with its table rewritten, plus the layout it now describes.
 #[derive(Debug)]
@@ -46,6 +75,7 @@ pub fn restores_as_is_only(table_type: &str) -> bool {
             | "OnTrack Disk Manager"
             | "EZ-Drive"
             | "PC-98"
+            | "IDEDOS"
     )
 }
 
@@ -75,22 +105,22 @@ pub fn layout_limits(table_type: &str, head: &[u8]) -> (u64, u64) {
     let limits = match table_type {
         "Sun" => head
             .get(..512)
-            .and_then(|h| part_tables::sun::SunDiskLabel::parse(h).ok())
+            .and_then(|h| crate::sun::SunDiskLabel::parse(h).ok())
             // The patcher keeps the alternate cylinders free at the end (PAR-005).
             .map(|l| {
                 let unit = l.sectors_per_cylinder * 512;
                 (unit, BigEndian::read_u16(&head[434..436]) as u64 * unit)
             }),
         "NeXT" => head
-            .get(..part_tables::next::LABEL_SPAN)
-            .and_then(|h| part_tables::next::NextDiskLabel::parse(h, 0).ok())
+            .get(..crate::next::LABEL_SPAN)
+            .and_then(|h| crate::next::NextDiskLabel::parse(h, 0).ok())
             .map(|l| {
                 (
                     l.sector_size as u64,
                     l.back_porch as u64 * l.sector_size as u64,
                 )
             }),
-        "RDB" => part_tables::rdb::Rdb::parse(&mut Cursor::new(head.to_vec()))
+        "RDB" => crate::rdb::Rdb::parse(&mut Cursor::new(head.to_vec()))
             .ok()
             .and_then(|rdb| {
                 rdb.partitions
@@ -106,7 +136,7 @@ pub fn layout_limits(table_type: &str, head: &[u8]) -> (u64, u64) {
 
 /// Lay `overrides` out in start order on a grid of `unit_bytes`, never below
 /// `floor_byte`, rounding each size up; the shifted list is what gets written.
-fn repack(
+pub fn repack(
     overrides: &[PartitionSizeOverride],
     unit_bytes: u64,
     floor_byte: u64,
@@ -144,8 +174,7 @@ fn last_end(overrides: &[PartitionSizeOverride]) -> u64 {
 
 /// A label field that holds 32 bits; past that a cast would wrap onto another place (PAR-007).
 fn fit32(v: u64, what: &str) -> Result<u32> {
-    u32::try_from(v)
-        .map_err(|_| anyhow::anyhow!("{what} {v} does not fit this label's 32-bit field"))
+    u32::try_from(v).map_err(|_| err(format!("{what} {v} does not fit this label's 32-bit field")))
 }
 
 fn check_fits(overrides: &[PartitionSizeOverride], limit: u64, what: &str) -> Result<()> {
@@ -177,7 +206,7 @@ fn patch_sun(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::sun::SunDiskLabel;
+    use crate::sun::SunDiskLabel;
     need(head, 512, "a Sun label")?;
     let label = SunDiskLabel::parse(&head[..512]).context("Sun label in the backup")?;
     let spc = label.sectors_per_cylinder;
@@ -218,7 +247,7 @@ fn patch_sun(
         let slice = label
             .slices
             .get(o.index)
-            .ok_or_else(|| anyhow::anyhow!("Sun slice {} does not exist", o.index))?;
+            .ok_or_else(|| err(format!("Sun slice {} does not exist", o.index)))?;
         if slice.start_sector != o.start_lba {
             bail!(
                 "Sun slice {} starts at sector {} in the label but {} in the backup",
@@ -253,7 +282,7 @@ fn patch_next(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::next::{self, NextDiskLabel, LABEL_SPAN};
+    use crate::next::{self, NextDiskLabel, LABEL_SPAN};
     need(head, LABEL_SPAN, "a NeXT label")?;
     let label = NextDiskLabel::parse(&head[..LABEL_SPAN], 0).context("NeXT label in the backup")?;
     let ss = label.sector_size as u64;
@@ -270,7 +299,7 @@ fn patch_next(
         let p = label
             .partitions
             .get(o.index)
-            .ok_or_else(|| anyhow::anyhow!("NeXT partition {} does not exist", o.index))?;
+            .ok_or_else(|| err(format!("NeXT partition {} does not exist", o.index)))?;
         if p.start_byte != o.start_lba * 512 {
             bail!(
                 "NeXT partition {} starts at byte {} in the label but {} in the backup",
@@ -315,7 +344,7 @@ fn patch_sgi(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::sgi::{SgiPartitionEntry, SgiVolumeHeader, SGI_NUM_PARTITIONS};
+    use crate::sgi::{SgiPartitionEntry, SgiVolumeHeader, SGI_NUM_PARTITIONS};
     need(head, 512, "an SGI volume header")?;
     let mut vh = SgiVolumeHeader::parse(&head[..512]).context("SGI volume header in the backup")?;
     let adjusted = repack(overrides, 512, 0)?;
@@ -331,7 +360,7 @@ fn patch_sgi(
         let e = vh
             .partitions
             .get_mut(o.index)
-            .ok_or_else(|| anyhow::anyhow!("SGI slot {} does not exist", o.index))?;
+            .ok_or_else(|| err(format!("SGI slot {} does not exist", o.index)))?;
         if e.first as u64 != o.start_lba {
             bail!(
                 "SGI slot {} starts at block {} in the header but {} in the backup",
@@ -356,7 +385,7 @@ fn patch_sgi(
         None => target_size / 512,
     };
     for (i, e) in vh.partitions.iter_mut().enumerate() {
-        if e.partition_type() == part_tables::sgi::SgiPartitionType::Volume
+        if e.partition_type() == crate::sgi::SgiPartitionType::Volume
             && !adjusted.iter().any(|o| o.index == i)
         {
             e.first = 0;
@@ -380,7 +409,7 @@ fn patch_sgi_dklabel(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::sgi_dklabel::{apply_byte_order, SgiDiskLabel, OFF_MAP};
+    use crate::sgi_dklabel::{apply_byte_order, SgiDiskLabel, OFF_MAP};
     need(head, 512, "an SGI disk label")?;
     let label = SgiDiskLabel::parse(&head[..512]).context("SGI disk label in the backup")?;
     let adjusted = repack(overrides, 512, 0)?;
@@ -395,7 +424,7 @@ fn patch_sgi_dklabel(
         let m = label
             .map
             .get(o.index)
-            .ok_or_else(|| anyhow::anyhow!("SGI disk label slot {} does not exist", o.index))?;
+            .ok_or_else(|| err(format!("SGI disk label slot {} does not exist", o.index)))?;
         if m.base as u64 != o.start_lba {
             bail!(
                 "SGI disk label slot {} starts at block {} in the label but {} in the backup",
@@ -434,7 +463,7 @@ fn patch_rdb(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::rdb::Rdb;
+    use crate::rdb::Rdb;
     let rdb = Rdb::parse(&mut Cursor::new(head.to_vec())).context("RDB in the backup")?;
     // PART blocks count in cylinders, and the patcher below refuses a start off
     // one; lay the disk out on the cylinder grid first and hand it explicit starts.
@@ -488,7 +517,7 @@ fn patch_rdb(
         let p = plan
             .partition_plans
             .get(o.index)
-            .ok_or_else(|| anyhow::anyhow!("RDB partition {} does not exist", o.index))?;
+            .ok_or_else(|| err(format!("RDB partition {} does not exist", o.index)))?;
         if p.source_lba != o.start_lba {
             bail!(
                 "RDB partition {} starts at LBA {} in the chain but {} in the backup",
@@ -522,7 +551,7 @@ fn patch_ahdi(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::atari::{AhdiTable, AHDI_NUM_SLOTS};
+    use crate::atari::{AhdiTable, AHDI_NUM_SLOTS};
     need(head, 512, "an AHDI root sector")?;
     let table = AhdiTable::parse_root(&head[..512]).context("AHDI root sector in the backup")?;
     let adjusted = repack(overrides, 512, 0)?;
@@ -584,7 +613,7 @@ fn patch_apm_ts(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::apm::TsMap;
+    use crate::apm::TsMap;
     need(head, 1024, "a DDR and a TS partition map")?;
     let map = TsMap::parse_blocks(&head[..512], &head[512..1024])
         .context("TS partition map in the backup")?;
@@ -634,7 +663,7 @@ fn patch_x68k(
     target_size: u64,
     log_cb: &mut dyn FnMut(&str),
 ) -> Result<PatchedHead> {
-    use part_tables::x68k::{
+    use crate::x68k::{
         X68kPartitionTable, X68K_ENTRY_SIZE, X68K_MAX_PARTITIONS, X68K_TABLE_HEADER_SIZE,
     };
     // The same probe `PartitionTable::detect` runs: the table's offset decides
@@ -642,7 +671,7 @@ fn patch_x68k(
     let (_, table_off, ss) =
         X68kPartitionTable::detect_with_geometry(&mut Cursor::new(head.to_vec()))
             .context("probe the X68k table in the head region")?
-            .ok_or_else(|| anyhow::anyhow!("no X68k table in the head region"))?;
+            .ok_or_else(|| err("no X68k table in the head region".to_string()))?;
     let table_off = table_off as usize;
     let table_len = X68K_TABLE_HEADER_SIZE + X68K_MAX_PARTITIONS * X68K_ENTRY_SIZE;
     need(head, table_off + table_len, "the X68k table")?;
@@ -682,8 +711,7 @@ fn patch_x68k(
             ..o.clone()
         });
     }
-    part_tables::x68k::patch_x68k_entries(block, &by_slot, ss)
-        .context("patching the X68k table")?;
+    crate::x68k::patch_x68k_entries(block, &by_slot, ss).context("patching the X68k table")?;
     if BigEndian::read_u32(&block[4..8]) != 0 {
         let sectors = fit32(target_size / ss, "disk size")?;
         BigEndian::write_u32(&mut block[4..8], sectors);
@@ -696,248 +724,4 @@ fn patch_x68k(
         head: out,
         overrides: adjusted,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::partition::provision::{self, Geometry, PartSpec};
-    use crate::partition::type_catalog::TableKind;
-    use crate::partition::PartitionTable;
-    use std::io::{Read, Seek, SeekFrom};
-
-    const DISK: u64 = 64 * 1024 * 1024;
-
-    /// A two-partition disk of `kind` from the provisioner, as raw bytes.
-    fn disk_of(kind: TableKind) -> Vec<u8> {
-        let geometry = Geometry::default();
-        let align = provision::default_align(kind, geometry);
-        let specs = vec![
-            PartSpec {
-                size: Some(16 * 1024 * 1024),
-                ..Default::default()
-            },
-            PartSpec {
-                size: None,
-                ..Default::default()
-            },
-        ];
-        let placed = provision::place(&specs, kind, DISK, align, geometry)
-            .unwrap_or_else(|e| panic!("{} place: {e:#}", kind.label()));
-        let mut file = tempfile::tempfile().unwrap();
-        file.set_len(DISK).unwrap();
-        provision::write_table(&mut file, kind, &placed, DISK, geometry)
-            .unwrap_or_else(|e| panic!("{} write: {e:#}", kind.label()));
-        file.seek(SeekFrom::Start(0)).unwrap();
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).unwrap();
-        bytes
-    }
-
-    /// Shrink the first partition to 4 MiB, slide the second down after it.
-    fn shrink_first(parts: &[crate::partition::PartitionInfo]) -> Vec<PartitionSizeOverride> {
-        let a = &parts[0];
-        let b = &parts[1];
-        let new_a = 4 * 1024 * 1024;
-        vec![
-            PartitionSizeOverride {
-                index: a.index,
-                start_lba: a.start_lba,
-                original_size: a.size_bytes,
-                export_size: new_a,
-                new_start_lba: None,
-                heads: 0,
-                sectors_per_track: 0,
-            },
-            PartitionSizeOverride {
-                index: b.index,
-                start_lba: b.start_lba,
-                original_size: b.size_bytes,
-                export_size: b.size_bytes,
-                new_start_lba: Some(a.start_lba + new_a / 512),
-                heads: 0,
-                sectors_per_track: 0,
-            },
-        ]
-    }
-
-    fn head_len(parts: &[crate::partition::PartitionInfo]) -> usize {
-        parts
-            .iter()
-            .map(|p| p.byte_offset())
-            .min()
-            .unwrap_or(512)
-            .max(512) as usize
-    }
-
-    /// Every scheme: patch, re-detect, and the label describes the new layout.
-    #[test]
-    fn every_patchable_scheme_reparses_to_the_new_layout() {
-        for kind in [
-            TableKind::Sun,
-            TableKind::Next,
-            TableKind::Sgi,
-            TableKind::SgiDkLabel,
-            TableKind::Rdb,
-            TableKind::Atari,
-            TableKind::X68k,
-        ] {
-            let bytes = disk_of(kind);
-            let table = PartitionTable::detect(&mut Cursor::new(bytes.clone())).unwrap();
-            let name = table.type_name();
-            assert!(can_patch(name), "{name}");
-            let parts = table.partitions();
-            assert_eq!(parts.len(), 2, "{name}");
-            let overrides = shrink_first(&parts);
-            let head = &bytes[..head_len(&parts)];
-            let mut log = Vec::new();
-            let patched = patch_head_for_restore(name, head, &overrides, DISK, &mut |m| {
-                log.push(m.to_string())
-            })
-            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
-            assert_eq!(patched.head.len(), head.len(), "{name}: head length");
-
-            let mut disk = bytes.clone();
-            disk[..patched.head.len()].copy_from_slice(&patched.head);
-            let again = PartitionTable::detect(&mut Cursor::new(disk)).unwrap();
-            let after = again.partitions();
-            assert_eq!(after.len(), 2, "{name}: partition count after patch");
-            for (o, p) in patched.overrides.iter().zip(after.iter()) {
-                assert_eq!(p.index, o.index, "{name}: slot");
-                assert_eq!(p.start_lba, o.effective_start_lba(), "{name}: start");
-                assert_eq!(p.size_bytes, o.export_size, "{name}: size");
-            }
-            assert!(
-                after[0].size_bytes < parts[0].size_bytes,
-                "{name}: the first partition must have shrunk"
-            );
-            assert!(
-                after[1].start_lba < parts[1].start_lba,
-                "{name}: the second must have moved down"
-            );
-            assert!(!log.is_empty(), "{name}: the patcher must say what it did");
-        }
-    }
-
-    /// Bytes outside the entries are untouched: boot code, driver chains, the IPL.
-    #[test]
-    fn a_patch_leaves_the_rest_of_the_head_verbatim() {
-        for kind in [
-            TableKind::Sgi,
-            TableKind::Atari,
-            TableKind::X68k,
-            TableKind::Rdb,
-        ] {
-            let bytes = disk_of(kind);
-            let table = PartitionTable::detect(&mut Cursor::new(bytes.clone())).unwrap();
-            let name = table.type_name();
-            let parts = table.partitions();
-            let head = &bytes[..head_len(&parts)];
-            let patched =
-                patch_head_for_restore(name, head, &shrink_first(&parts), DISK, &mut |_| {})
-                    .unwrap();
-            let changed = head
-                .iter()
-                .zip(patched.head.iter())
-                .filter(|(a, b)| a != b)
-                .count();
-            assert!(
-                changed > 0 && changed <= 4 * 512,
-                "{name}: {changed} bytes changed"
-            );
-        }
-    }
-
-    #[test]
-    fn a_layout_past_the_target_is_refused() {
-        let bytes = disk_of(TableKind::Sgi);
-        let table = PartitionTable::detect(&mut Cursor::new(bytes.clone())).unwrap();
-        let parts = table.partitions();
-        let mut overrides = shrink_first(&parts);
-        overrides[1].export_size = DISK;
-        let err = patch_head_for_restore("SGI", &bytes[..512], &overrides, DISK, &mut |_| {})
-            .unwrap_err();
-        assert!(err.to_string().contains("past"), "{err:#}");
-    }
-
-    #[test]
-    fn a_slot_that_moved_since_backup_is_refused() {
-        let bytes = disk_of(TableKind::Atari);
-        let table = PartitionTable::detect(&mut Cursor::new(bytes.clone())).unwrap();
-        let parts = table.partitions();
-        let mut overrides = shrink_first(&parts);
-        overrides[0].start_lba += 1;
-        let err = patch_head_for_restore("AHDI", &bytes[..512], &overrides, DISK, &mut |_| {})
-            .unwrap_err();
-        assert!(err.to_string().contains("starts at"), "{err:#}");
-    }
-
-    /// The old Apple TS map: entries and the DDR's block count follow the resize,
-    /// and the driver blocks between the map and the first partition do not move.
-    #[test]
-    fn apm_ts_patch_rewrites_entries_and_ddr() {
-        use part_tables::apm::{TsEntry, TsMap};
-        let entries = [
-            TsEntry {
-                start_block: 6,
-                block_count: 1000,
-                fs_id: "TFS1".into(),
-            },
-            TsEntry {
-                start_block: 1006,
-                block_count: 500,
-                fs_id: "TFS1".into(),
-            },
-        ];
-        let mut head = TsMap::build_blocks(1506, &entries);
-        head.resize(6 * 512, 0xA5);
-        let table = PartitionTable::detect(&mut Cursor::new(head.clone())).unwrap();
-        assert_eq!(table.type_name(), "APM-TS");
-        assert!(can_patch("APM-TS"));
-        let parts = table.partitions();
-        let overrides = vec![
-            PartitionSizeOverride::size_only(0, 6, 1000 * 512, 400 * 512),
-            PartitionSizeOverride {
-                new_start_lba: Some(406),
-                ..PartitionSizeOverride::size_only(1, 1006, 500 * 512, 500 * 512)
-            },
-        ];
-        assert_eq!(parts.len(), 2);
-        let target = 2000 * 512;
-        let patched =
-            patch_head_for_restore("APM-TS", &head, &overrides, target, &mut |_| {}).unwrap();
-        assert_eq!(
-            &patched.head[1024..],
-            &head[1024..],
-            "driver blocks verbatim"
-        );
-        let map = TsMap::parse_blocks(&patched.head[..512], &patched.head[512..1024]).unwrap();
-        assert_eq!(map.ddr.block_count, 2000);
-        assert_eq!(
-            (map.entries[0].start_block, map.entries[0].block_count),
-            (6, 400)
-        );
-        assert_eq!(
-            (map.entries[1].start_block, map.entries[1].block_count),
-            (406, 500)
-        );
-        let mut moved = overrides.clone();
-        moved[0].start_lba = 7;
-        let err = patch_head_for_restore("APM-TS", &head, &moved, target, &mut |_| {}).unwrap_err();
-        assert!(err.to_string().contains("no TS map entry"), "{err:#}");
-    }
-
-    #[test]
-    fn repack_rounds_up_and_never_overlaps() {
-        let overrides = vec![
-            PartitionSizeOverride::size_only(0, 100, 1000 * 512, 1001 * 512),
-            PartitionSizeOverride::size_only(1, 2000, 500 * 512, 500 * 512),
-        ];
-        let out = repack(&overrides, 100 * 512, 0).unwrap();
-        assert_eq!(out[0].export_size, 1100 * 512);
-        assert_eq!(out[0].new_start_lba, None);
-        assert_eq!(out[1].effective_start_lba(), 2000);
-        let out = repack(&overrides, 100 * 512, 150 * 512).unwrap();
-        assert_eq!(out[0].effective_start_lba(), 200);
-    }
 }

@@ -3,7 +3,7 @@
 //! 2MG is a wrapper format for Apple II disk images.  The 64-byte header
 //! describes the location and size of the raw disk data within the file.
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom, Write};
 
 /// Magic bytes at offset 0 of a 2MG file.
 pub const TWOMG_MAGIC: &[u8; 4] = b"2IMG";
@@ -99,6 +99,73 @@ pub fn build_twomg_header(data_length: u64) -> [u8; 64] {
     // Data length (offset 0x1C, u32 LE)
     buf[0x1C..0x20].copy_from_slice(&(data_length as u32).to_le_bytes());
     buf
+}
+
+/// The longest comment or creator chunk [`resize_twomg_container`] carries to the new end.
+pub const TWOMG_MAX_CHUNK: u64 = 16 * 1024 * 1024;
+
+/// Give a 2MG's disk data a new length in place: the header's sizes follow, and the comment and
+/// creator chunks move to the new end. Grow this before the volume inside, shrink it after.
+pub fn resize_twomg_container(
+    file: &mut std::fs::File,
+    new_data_length: u64,
+) -> std::io::Result<TwoMgHeader> {
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
+    let mut head = [0u8; 64];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut head)?;
+    let hdr = parse_twomg_header(&mut &head[..]).ok_or_else(|| bad("not a 2MG image"))?;
+    if new_data_length > u32::MAX as u64 || new_data_length % 512 != 0 {
+        return Err(bad(
+            "a 2MG holds whole 512-byte blocks, at most 4 GiB of them",
+        ));
+    }
+    let field =
+        |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]) as u64;
+    // (offset field, length field) of the comment and the creator chunk.
+    let mut chunks = Vec::new();
+    for at in [0x20usize, 0x28] {
+        let (off, len) = (field(at), field(at + 4));
+        if off == 0 || len == 0 {
+            continue;
+        }
+        if len > TWOMG_MAX_CHUNK {
+            return Err(bad("a 2MG comment or creator chunk is too long to move"));
+        }
+        let mut data = vec![0u8; len as usize];
+        file.seek(SeekFrom::Start(off))?;
+        file.read_exact(&mut data)?;
+        chunks.push((at, off, data));
+    }
+    let new_end = hdr.data_offset + new_data_length;
+    file.set_len(new_end)?;
+    // Old chunks that now sit inside the disk data would read as the volume's free space.
+    for (_, off, data) in &chunks {
+        let stop = (*off + data.len() as u64).min(new_end);
+        if *off < stop {
+            file.seek(SeekFrom::Start(*off))?;
+            file.write_all(&vec![0u8; (stop - *off) as usize])?;
+        }
+    }
+    let mut at_end = new_end;
+    for (at, _, data) in &chunks {
+        file.seek(SeekFrom::Start(at_end))?;
+        file.write_all(data)?;
+        head[*at..*at + 4].copy_from_slice(&(at_end as u32).to_le_bytes());
+        at_end += data.len() as u64;
+    }
+    if hdr.image_format == FORMAT_PRODOS || hdr.prodos_blocks != 0 {
+        head[0x14..0x18].copy_from_slice(&((new_data_length / 512) as u32).to_le_bytes());
+    }
+    head[0x1C..0x20].copy_from_slice(&(new_data_length as u32).to_le_bytes());
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&head)?;
+    file.flush()?;
+    Ok(TwoMgHeader {
+        data_length: new_data_length,
+        prodos_blocks: (new_data_length / 512) as u32,
+        ..hdr
+    })
 }
 
 impl TwoMgHeader {
@@ -224,5 +291,55 @@ mod tests {
         hdr[0x08..0x0A].copy_from_slice(&32u16.to_le_bytes());
         let mut cursor = Cursor::new(&hdr[..]);
         assert!(parse_twomg_header(&mut cursor).is_none());
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    fn twomg_with_comment(data_len: u64, comment: &[u8]) -> std::fs::File {
+        let mut f = tempfile::tempfile().unwrap();
+        let mut head = build_twomg_header(data_len);
+        head[0x20..0x24].copy_from_slice(&((64 + data_len) as u32).to_le_bytes());
+        head[0x24..0x28].copy_from_slice(&(comment.len() as u32).to_le_bytes());
+        f.write_all(&head).unwrap();
+        f.write_all(&vec![0xAAu8; data_len as usize]).unwrap();
+        f.write_all(comment).unwrap();
+        f
+    }
+
+    #[test]
+    fn a_grown_2mg_keeps_its_data_and_moves_its_comment_to_the_new_end() {
+        let mut f = twomg_with_comment(4096, b"hello");
+        let hdr = resize_twomg_container(&mut f, 16384).unwrap();
+        assert_eq!((hdr.data_length, hdr.prodos_blocks), (16384, 32));
+        let mut all = Vec::new();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.read_to_end(&mut all).unwrap();
+        assert_eq!(all.len(), 64 + 16384 + 5);
+        assert!(all[64..64 + 4096].iter().all(|b| *b == 0xAA));
+        assert!(all[64 + 4096..64 + 16384].iter().all(|b| *b == 0));
+        assert_eq!(&all[64 + 16384..], b"hello");
+        let again = parse_twomg_header(&mut &all[..]).unwrap();
+        assert_eq!(again.data_length, 16384);
+        assert_eq!(
+            u32::from_le_bytes(all[0x20..0x24].try_into().unwrap()),
+            64 + 16384
+        );
+    }
+
+    #[test]
+    fn a_shrunk_2mg_is_cut_after_its_new_data() {
+        let mut f = twomg_with_comment(16384, b"");
+        resize_twomg_container(&mut f, 4096).unwrap();
+        assert_eq!(f.metadata().unwrap().len(), 64 + 4096);
+    }
+
+    #[test]
+    fn a_size_that_is_not_whole_blocks_is_refused() {
+        let mut f = twomg_with_comment(4096, b"");
+        assert!(resize_twomg_container(&mut f, 5000).is_err());
+        assert_eq!(f.metadata().unwrap().len(), 64 + 4096);
     }
 }

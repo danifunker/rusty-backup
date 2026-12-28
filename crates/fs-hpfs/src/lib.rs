@@ -6,3 +6,4 @@
 #![allow(clippy::incompatible_msrv)]
 
 pub mod hpfs;
+pub mod resize;

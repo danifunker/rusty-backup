@@ -283,7 +283,7 @@ pub fn calculate_restore_layout(
     target_size: u64,
 ) -> Result<Vec<PartitionSizeOverride>> {
     // Nothing can rewrite these labels, so a moved or resized partition would orphan them.
-    if crate::partition::restore_patch::restores_as_is_only(&metadata.partition_table_type) {
+    if part_tables::relabel::restores_as_is_only(&metadata.partition_table_type) {
         let resized = partition_sizes
             .iter()
             .any(|p| !matches!(p.size_choice, RestoreSizeChoice::Original));
@@ -1043,7 +1043,7 @@ fn run_restore_inner(config: RestoreConfig, progress: Arc<Mutex<RestoreProgress>
         )?;
         // A verbatim copy keeps the old starts, so a new alignment needs the rebuild too (RST-007).
         let realigned = !matches!(config.alignment, RestoreAlignment::Original);
-        if crate::partition::restore_patch::restores_as_is_only(&metadata.partition_table_type)
+        if part_tables::relabel::restores_as_is_only(&metadata.partition_table_type)
             && (any_non_original || any_resized || realigned)
         {
             bail!(
@@ -1722,8 +1722,7 @@ fn run_single_file_chd_restore_resize(
 
     // A disk label rides verbatim in the CHD's head region. Rewrite it for the
     // new layout, and copy the bodies to wherever the label now says they go.
-    let patched_head = if crate::partition::restore_patch::can_patch(&metadata.partition_table_type)
-    {
+    let patched_head = if part_tables::relabel::can_patch(&metadata.partition_table_type) {
         for ov in &overrides {
             let Some(pm) = metadata.partitions.iter().find(|p| p.index == ov.index) else {
                 continue;
@@ -1758,7 +1757,7 @@ fn run_single_file_chd_restore_resize(
             .read_exact(&mut head)
             .context("read the head region from the disk image")?;
         let mut local_log = |m: &str| log(&progress, LogLevel::Info, m);
-        let patched = crate::partition::restore_patch::patch_head_for_restore(
+        let patched = part_tables::relabel::patch_head_for_restore(
             &metadata.partition_table_type,
             &head,
             &overrides,

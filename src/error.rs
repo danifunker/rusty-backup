@@ -36,6 +36,9 @@ pub enum RustyBackupError {
 
     #[error("Invalid X68k partition table: {0}")]
     InvalidX68k(String),
+
+    #[error("{0}")]
+    Layout(String),
 }
 
 impl From<part_tables::PartitionError> for RustyBackupError {
@@ -50,6 +53,7 @@ impl From<part_tables::PartitionError> for RustyBackupError {
             P::InvalidRdb(m) => Self::InvalidRdb(m),
             P::InvalidAhdi(m) => Self::InvalidAhdi(m),
             P::InvalidX68k(m) => Self::InvalidX68k(m),
+            P::Layout(m) => Self::Layout(m),
         }
     }
 }

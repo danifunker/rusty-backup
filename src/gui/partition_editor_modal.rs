@@ -392,6 +392,7 @@ mod tests {
             start_lba: 2048,
             size_bytes: 8 << 20,
             minimum_size: 1 << 20,
+            fill_size: 0,
             type_name: "FAT16".into(),
             type_text: "0x06".into(),
             size_text: "8.00".into(),

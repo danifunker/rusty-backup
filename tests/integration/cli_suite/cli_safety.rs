@@ -70,8 +70,8 @@ fn boot_blocks_go_only_onto_hfs() {
 #[test]
 fn resize_refuses_a_filesystem_with_no_resizer() {
     let dir = tempfile::tempdir().unwrap();
-    let img = dir.path().join("ufs.img");
-    run(&["new", "volume", "ufs", s(&img), "--size", "8M"]);
+    let img = dir.path().join("minix.img");
+    run(&["new", "volume", "minix2", s(&img), "--size", "8M"]);
     let len = std::fs::metadata(&img).unwrap().len();
     let (ok, out) = run_raw(&["resize", s(&img), "--size", "4M", "--confirm-shrink"]);
     assert!(!ok && out.contains("no in-place resizer"), "{out}");

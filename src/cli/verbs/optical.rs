@@ -732,6 +732,8 @@ pub enum FilesystemSelect {
     Lif,
     /// The PowerPC PReP boot partition (AIX CHRP, OS/2 for PowerPC), as one file.
     Prep,
+    /// The first BeOS (BFS) volume: track 1, or a later data track of a BeOS install CD.
+    Bfs,
 }
 
 /// Open the filesystem the `--filesystem` selection asks for, returning it along
@@ -767,17 +769,15 @@ fn open_selected_filesystem(
     // An explicit index wins: it is the only way to reach the *second* volume
     // of a kind, and --filesystem selects by type, which always finds the first.
     if let Some(i) = index {
-        let n = info.hybrid_filesystems.len();
+        let n = info.hybrid_filesystems.len() + info.track_filesystems.len();
         if i >= n {
             return Err(crate::cli::exit::usage(format!(
                 "--filesystem-index {i} is out of range: this disc has {n} \
                  selectable filesystem(s). `optical info` lists them."
             )));
         }
-        let ty = info.hybrid_filesystems[i].filesystem;
-        return open_hybrid_filesystem(info, i)
-            .map(|fs| (fs, fs_token(ty)))
-            .map_err(|e| anyhow::anyhow!("opening filesystem #{i}: {e}"));
+        let (fs, ty) = crate::model::optical_tracks::open_secondary_optical(info, i)?;
+        return Ok((fs, fs_token(ty)));
     }
 
     match select {
@@ -816,6 +816,30 @@ fn open_selected_filesystem(
                     fs_token(info.filesystem)
                 )
             }
+        }
+        FilesystemSelect::Bfs => {
+            if info.filesystem == F::Bfs {
+                use crate::model::optical_tracks::{
+                    choice_track, open_bfs_track, track_bytes, OpticalChoice, RbAsOptical,
+                };
+                let track = choice_track(info, OpticalChoice::Primary).ok_or_else(|| {
+                    anyhow::anyhow!("this disc's BFS volume has no track to read")
+                })?;
+                let fs = open_bfs_track(info, track, track_bytes(info, track))?;
+                return Ok((Box::new(RbAsOptical::new(fs)), fs_token(F::Bfs)));
+            }
+            let Some(i) = info
+                .track_filesystems
+                .iter()
+                .position(|t| t.filesystem == F::Bfs)
+            else {
+                bail!("no BFS volume on this disc; `optical info` lists what it carries");
+            };
+            let (fs, ty) = crate::model::optical_tracks::open_secondary_optical(
+                info,
+                info.hybrid_filesystems.len() + i,
+            )?;
+            Ok((fs, fs_token(ty)))
         }
         FilesystemSelect::Iso => {
             if matches!(info.filesystem, F::Iso9660 | F::HighSierra) {
@@ -981,6 +1005,7 @@ fn fs_token(ft: opticaldiscs::FilesystemType) -> String {
         F::Cdi => "cdi",
         F::Opera => "opera",
         F::Xdvdfs => "xdvdfs",
+        F::Bfs => "bfs",
         // opticaldiscs 0.15 reports a disc that carries no data track at all —
         // a pure CD-DA audio disc — rather than refusing to open it (R-012).
         // Distinct from `Unknown`, which means "there is a filesystem here and
@@ -1290,6 +1315,18 @@ struct HybridFsInfo {
     partition_offset: u64,
 }
 
+/// A data track after the first and the filesystem on it (a BeOS CD's BFS volumes).
+#[derive(Debug, Serialize)]
+struct TrackFsInfo {
+    track: u32,
+    filesystem: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_name: Option<String>,
+    size_bytes: u64,
+    /// The `--filesystem-index` that opens it.
+    filesystem_index: usize,
+}
+
 #[derive(Debug, Serialize)]
 struct ElToritoInfo {
     present: bool,
@@ -1330,6 +1367,8 @@ struct InfoPayload {
     /// 9660 primary). Empty for a single-filesystem disc.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     hybrid_filesystems: Vec<HybridFsInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    track_filesystems: Vec<TrackFsInfo>,
     /// Boot areas beside the disc's filesystem (HP LIF, PReP), each selectable by name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     boot_areas: Vec<BootAreaInfo>,
@@ -1368,6 +1407,7 @@ fn run_info_verb(args: InfoArgs) -> Result<()> {
                     cue_size_bytes: None,
                     filesystems: Vec::new(),
                     hybrid_filesystems: Vec::new(),
+                    track_filesystems: Vec::new(),
                     boot_areas: Vec::new(),
                     warnings: vec![format!("unrecognized disc image: {e}")],
                     iso9660: None,
@@ -1500,6 +1540,22 @@ fn run_info_verb(args: InfoArgs) -> Result<()> {
             }
         })
         .collect();
+    let track_filesystems: Vec<TrackFsInfo> = info
+        .track_filesystems
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let token = fs_token(t.filesystem);
+            add_fs(&mut filesystems, &token);
+            TrackFsInfo {
+                track: t.track,
+                filesystem: token,
+                volume_name: t.volume_label.clone(),
+                size_bytes: t.bytes,
+                filesystem_index: info.hybrid_filesystems.len() + i,
+            }
+        })
+        .collect();
     // A non-ISO, non-HFS primary (EFS / UFS / ODS-2 / game formats).
     if info.pvd.is_none() && info.hfs_mdb.is_none() && info.hfsplus_header.is_none() {
         let token = fs_token(info.filesystem);
@@ -1535,6 +1591,7 @@ fn run_info_verb(args: InfoArgs) -> Result<()> {
             cue_size_bytes,
             filesystems,
             hybrid_filesystems,
+            track_filesystems,
             boot_areas,
             warnings,
             iso9660,
@@ -1860,6 +1917,19 @@ fn emit_info(format: OutputFormat, payload: InfoPayload) -> Result<()> {
             );
         }
         println!("  browse with: optical browse --filesystem hfs <image>");
+    }
+    if !payload.track_filesystems.is_empty() {
+        println!("Data tracks:");
+        for t in &payload.track_filesystems {
+            println!(
+                "  track {}  {}  volume {:?}  {} MiB  (--filesystem-index {})",
+                t.track,
+                t.filesystem,
+                t.volume_name.as_deref().unwrap_or("(unnamed)"),
+                t.size_bytes >> 20,
+                t.filesystem_index
+            );
+        }
     }
     for b in &payload.boot_areas {
         println!("{}: {}", b.label, b.files.join(", "));

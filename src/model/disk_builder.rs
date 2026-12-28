@@ -53,7 +53,7 @@ pub struct BuilderRow {
 }
 
 /// A disk whose layout a build starts from: its table and partitions, and for the label
-/// schemes the head region that rides verbatim (resized by `partition::restore_patch`).
+/// schemes the head region that rides verbatim (resized by `part_tables::relabel`).
 #[derive(Debug, Clone)]
 pub struct Donor {
     pub path: PathBuf,
@@ -149,7 +149,7 @@ impl Donor {
 
     /// The table is a label the patchers rewrite in the verbatim head (SGI, Sun, NeXT, RDB, ...).
     pub fn keeps_head(&self) -> bool {
-        crate::partition::restore_patch::can_patch(self.table_type.as_str())
+        part_tables::relabel::can_patch(self.table_type.as_str())
     }
 }
 
@@ -421,8 +421,7 @@ impl DiskBuilder {
         if self.rows.len() != d.parts.len() {
             anyhow::bail!("the donor's layout has {} slots", d.parts.len());
         }
-        let (unit, tail) =
-            crate::partition::restore_patch::layout_limits(d.table_type.as_str(), &d.head);
+        let (unit, tail) = part_tables::relabel::layout_limits(d.table_type.as_str(), &d.head);
         let fixed: u64 = self
             .rows
             .iter()
@@ -446,7 +445,7 @@ impl DiskBuilder {
                 size,
             ));
         }
-        let patched = crate::partition::restore_patch::patch_head_for_restore(
+        let patched = part_tables::relabel::patch_head_for_restore(
             d.table_type.as_str(),
             d.head.as_slice(),
             overrides.as_slice(),

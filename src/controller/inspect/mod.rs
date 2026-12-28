@@ -960,6 +960,12 @@ impl InspectController {
     }
 
     fn compute_disk_size(&self) -> Option<u64> {
+        // A device node's metadata length is 0 on macOS, so take the size the device list read.
+        if let Some(Source::Device { identity, .. }) = &self.source {
+            if identity.size_bytes > 0 {
+                return Some(identity.size_bytes);
+            }
+        }
         if let Some(m) = &self.found.backup {
             if m.source_size_bytes > 0 {
                 return Some(m.source_size_bytes);

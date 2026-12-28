@@ -17,7 +17,7 @@
 //! `N / inodes_per_group`. Inode fields: mode (u32) at 4, link count (u16) at 8,
 //! uid at 12, gid at 16, size (u32) at 20, mtime at 28. The 48-byte area at 80
 //! holds eight direct page addresses, then a virtual and a real indirect address
-//! at 112 and 116. A symlink shorter than 48 bytes is stored inline there.
+//! at 112 and 116. A symlink of up to 48 bytes is stored inline there.
 //!
 //! Files are read in 4096-byte pages. A page address is a fragment number in its
 //! low 28 bits. Up to 8 pages: the direct addresses. Up to 1024 pages: the real
@@ -220,7 +220,8 @@ impl<R: Read + Seek + Send> Jfs1Filesystem<R> {
 
     fn symlink_target(&mut self, inode: &Inode) -> Result<String, FilesystemError> {
         let n = inode.size.min(4096) as usize;
-        let bytes = if n < 48 {
+        // A 48-byte target fills the inline area exactly, with no NUL after it.
+        let bytes = if n <= 48 {
             inode.area[..n].to_vec()
         } else {
             let mut b = vec![0u8; n];
@@ -439,6 +440,31 @@ mod tests {
             firsts,
             (1..=9).collect::<Vec<u8>>(),
             "page 9 comes from the indirect block"
+        );
+    }
+
+    #[test]
+    fn a_48_byte_symlink_reads_from_the_inode() {
+        let mut d = sample();
+        let target = b"/usr/lpp/UMS/dt/app-defaults/C/Dtmaster_settings";
+        assert_eq!(target.len(), 48);
+        let o = 32 * 4096 + 8 * 128;
+        d[o + 4..o + 8].copy_from_slice(&0o120777u32.to_be_bytes());
+        d[o + 20..o + 24].copy_from_slice(&48u32.to_be_bytes());
+        d[o + 80..o + 128].copy_from_slice(target);
+        let dir = 40 * 4096;
+        d[dir + 28..dir + 30].copy_from_slice(&12u16.to_be_bytes());
+        d[dir + 36..dir + 40].copy_from_slice(&8u32.to_be_bytes());
+        d[dir + 40..dir + 42].copy_from_slice(&(512u16 - 36).to_be_bytes());
+        d[dir + 42..dir + 44].copy_from_slice(&4u16.to_be_bytes());
+        d[dir + 44..dir + 48].copy_from_slice(b"link");
+        let mut fs = Jfs1Filesystem::open(Cursor::new(d), 0).expect("open");
+        let root = fs.root().unwrap();
+        let kids = fs.list_directory(&root).unwrap();
+        let link = kids.iter().find(|k| k.name == "link").expect("link listed");
+        assert_eq!(
+            link.symlink_target.as_deref().map(str::as_bytes),
+            Some(&target[..])
         );
     }
 

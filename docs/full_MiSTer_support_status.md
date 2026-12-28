@@ -112,7 +112,8 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
 - **Partition tables:** MBR, GPT, APM, Amiga RDB, Atari AHDI, Sun SMI VTOC,
   SGI volume header, Sharp X68000, BSD disklabel (read; incl. Tru64 / Digital
   UNIX disks, whose AdvFS domains read and edit too, checked by Tru64 5.1B's verify on the AlphaStation core), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
-  and Linux LVM2 (read, single-disk; LVM2 LVs also edit), the NeXT disk label (NeXTSTEP / OPENSTEP on
+  and Linux LVM2 (read, single-disk; LVM2 LVs also edit; the AIX and HP-UX volume groups grow and
+  shrink with their disk in Resize Image, checked on AIX 5.1 on the RS/6000 core and HP-UX 11.11), the NeXT disk label (NeXTSTEP / OPENSTEP on
   both m68k and Intel) and the Solaris x86 VTOC nested inside an MBR partition
   — every one of them can now be **written** from scratch as well as parsed
   (`rb-cli new hd <table>`). The pre-IRIX SGI disk label (IRIS 2000 / 3000) is
@@ -242,6 +243,7 @@ Legend for the **Support** column:
 
 | Core | System | Media | Filesystem(s) | Rusty Backup support |
 |---|---|---|---|---|
+| XL1200 | Symbolics XL1200 Lisp Machine (Genera) | SCSI2SD HDD (`boot0.vhd`) | Symbolics FEP file system | **Yes** -- browse, extract, edit (files, directories, versions), create a blank data disk, fsck, and grow / shrink in place. Disks it writes read back through the core's own `tools/fepfs.py`; not yet checked on a real Genera disk or booted on the core. |
 | Sun-2 / Sun-3 | Sun-2 / Sun-3 workstations (SunOS) | SCSI HDD, QIC tape (`.qic`) | Sun disk label + SunOS UFS; `SUN2TAPE` tapes (boot code, XDR table of contents, a.out kernels, UFS miniroots, V7 tar, `compress(1)` `.Z` tar) | **Partial** -- the SCSI disk images browse (Sun label + UFS), and tapes browse and edit (add / mkdir / rename / delete / chmod / chown inside tar, `.tar.Z` and UFS tape files; the tape is rebuilt and the original kept as `<name>.bak`). Untouched tape files stay byte-identical and host `tar` / `gzip` / `fsck` accept the rebuilt sections, but **no edited tape has been booted on the Sun-2 / Sun-3 cores yet** (test tapes wait in `rb-fixtures/to-verify/sun-tape-edit/`). Tape files themselves cannot be added, removed or renamed. |
 
 These are not counted in the tally above.

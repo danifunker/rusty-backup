@@ -1,4 +1,4 @@
-//! `rb-cli resize-image IMG --size SIZE [--part N=SIZE|fill|min|keep]...` — the GUI's Resize
+//! `rb-cli resize-image IMG --size SIZE [--part N=SIZE|fill|min|keep]... [--lv NAME=SIZE]...` — the GUI's Resize
 //! Image wizard without the questions: a new disk size, each partition's new size with its
 //! filesystem, and the volume checks before and after. It drives the same
 //! `controller::resize_image` the GUIs do, on what a headless Inspect reads from the image.
@@ -20,6 +20,7 @@ use crate::controller::resize_image::{
 use crate::controller::Controller;
 use crate::model::job::NoNotify;
 use crate::model::partition_resize::stamp_mib;
+use disk_core::display::format_size;
 
 #[derive(Debug, Args)]
 pub struct ResizeImageArgs {
@@ -29,10 +30,15 @@ pub struct ResizeImageArgs {
     /// The disk's new size (e.g. `512M`, `2G`).
     #[arg(long)]
     pub size: String,
-    /// A partition's new size, by its `idx` from `rb-cli inspect`: `2=300M`, `2=fill` (the
-    /// space the others leave), `2=min` (its smallest) or `2=keep`. Repeat per partition.
+    /// A partition's new size by its `inspect` idx: `2=300M`, `2=fill`, `2=min` or `2=keep`, per
+    /// partition. A bare volume, or an AIX / HP-UX volume group, is the one row `1=fill`.
     #[arg(long = "part", value_name = "N=SIZE")]
     pub parts: Vec<String>,
+    /// An AIX or HP-UX logical volume's new size, by name or mount point: `hd2=1200M`,
+    /// `/usr=fill`, `lvol4=min` or `lvol4=keep`. Its filesystem (JFS, VxFS, HFS) grows or
+    /// shrinks with it; paging and swap only change size.
+    #[arg(long = "lv", value_name = "NAME=SIZE")]
+    pub lvs: Vec<String>,
     /// Write the resized image here (default: `NAME-resized.EXT` beside the image).
     #[arg(long, conflicts_with = "in_place")]
     pub out: Option<PathBuf>,
@@ -45,6 +51,16 @@ pub struct ResizeImageArgs {
     /// Resize even when the check before finds problems.
     #[arg(long)]
     pub force: bool,
+}
+
+/// `NAME=SIZE` as a logical volume's name and the mode and field it sets.
+fn lv_arg(text: &str) -> Result<(String, PartMode, Option<String>)> {
+    let (name, what) = text.split_once('=').ok_or_else(|| {
+        anyhow!("--lv {text}: expected NAME=SIZE, NAME=fill, NAME=min or NAME=keep")
+    })?;
+    let (_, mode, field) =
+        part_arg(&format!("1={what}")).map_err(|e| anyhow!("--lv {text}: {e}"))?;
+    Ok((name.trim().to_string(), mode, field))
 }
 
 /// `N=SIZE` as a row position and the mode and field it sets.
@@ -107,6 +123,7 @@ pub fn run(args: ResizeImageArgs) -> Result<()> {
         .iter()
         .map(|p| part_arg(p))
         .collect::<Result<_>>()?;
+    let lv_wanted: Vec<_> = args.lvs.iter().map(|p| lv_arg(p)).collect::<Result<_>>()?;
     let mut inspect = InspectController::new(InspectServices {
         jobs: JobRegistry::new(),
         notify: Arc::new(NoNotify),
@@ -144,17 +161,37 @@ pub fn run(args: ResizeImageArgs) -> Result<()> {
     c.apply(A::Next);
 
     for (n, mode, text) in wanted {
-        let index =
-            c.rows().get(n - 1).map(|r| r.index).ok_or_else(|| {
-                anyhow!("--part {n}: the image has {} partition(s)", c.rows().len())
-            })?;
+        let pos = c.row_by_idx(n).map_err(|e| anyhow!("--part {n}: {e}"))?;
+        let index = c.rows()[pos].index;
         match text {
             Some(text) => c.apply(A::SetSizeText { index, text }),
             None => c.apply(A::SetMode { index, mode }),
         };
-        let row = &c.rows()[n - 1];
+        let row = &c.rows()[pos];
         if row.mode != mode {
             bail!("--part {n}: {} ({})", mode.label(), row.note());
+        }
+    }
+    for row in c.rows().iter().filter(|r| r.lv.is_some()) {
+        let title = row.title.trim_start_matches("Logical volume ");
+        println!(
+            "lv      {title}: {} ({})",
+            format_size(row.size),
+            row.note()
+        );
+    }
+    for (name, mode, text) in lv_wanted {
+        let pos = c
+            .row_by_lv(&name)
+            .map_err(|e| anyhow!("--lv {name}: {e}"))?;
+        let index = c.rows()[pos].index;
+        match text {
+            Some(text) => c.apply(A::SetSizeText { index, text }),
+            None => c.apply(A::SetMode { index, mode }),
+        };
+        let row = &c.rows()[pos];
+        if row.mode != mode {
+            bail!("--lv {name}: {} ({})", mode.label(), row.note());
         }
     }
     if let Some(e) = c.live_error() {

@@ -3886,6 +3886,87 @@ fn walk_directory_tree_fat32<R: Read + Seek>(
 // FAT manipulation functions (resize, validate, BPB patching)
 // ---------------------------------------------------------------------------
 
+/// The largest size in bytes [`resize_fat_in_place`] grows the FAT volume at `partition_offset`
+/// to, at its cluster size: `None` if it is not FAT. `max_clusters` lowers the cap (TOS: 32766).
+pub fn fat_grow_limit(
+    file: &mut (impl Read + Seek),
+    partition_offset: u64,
+    max_clusters: Option<u32>,
+) -> std::io::Result<Option<u64>> {
+    file.seek(SeekFrom::Start(partition_offset))?;
+    let mut bpb = [0u8; 512];
+    file.read_exact(&mut bpb)?;
+    if !standard_bpb_usable(&bpb) {
+        return Ok(None);
+    }
+    let bytes_per_sector = u16::from_le_bytes([bpb[11], bpb[12]]);
+    let spc = bpb[13] as u32;
+    let num_fats = bpb[16] as u32;
+    if !matches!(bytes_per_sector, 512 | 1024 | 2048 | 4096)
+        || spc == 0
+        || !spc.is_power_of_two()
+        || num_fats == 0
+        || num_fats > 2
+    {
+        return Ok(None);
+    }
+    let reserved = u16::from_le_bytes([bpb[14], bpb[15]]) as u32;
+    let root_entries = u16::from_le_bytes([bpb[17], bpb[18]]) as u32;
+    let ts16 = u16::from_le_bytes([bpb[19], bpb[20]]) as u32;
+    let spf16 = u16::from_le_bytes([bpb[22], bpb[23]]) as u32;
+    let ts32 = u32::from_le_bytes([bpb[32], bpb[33], bpb[34], bpb[35]]);
+    let spf32 = u32::from_le_bytes([bpb[36], bpb[37], bpb[38], bpb[39]]);
+    let is_fat32 = spf16 == 0 && root_entries == 0;
+    let old_spf = if is_fat32 { spf32 } else { spf16 };
+    let old_total = if ts16 != 0 { ts16 } else { ts32 };
+    let root_dir_sectors = match is_fat32 {
+        true => 0,
+        false => (root_entries * 32).div_ceil(bytes_per_sector as u32),
+    };
+    let old_clusters =
+        old_total.saturating_sub(reserved + num_fats * old_spf + root_dir_sectors) / spc;
+    let fat_bits = match (is_fat32, old_clusters < 4085) {
+        (true, _) => 32,
+        (false, true) => 12,
+        (false, false) => 16,
+    };
+    let width_max: u32 = match fat_bits {
+        12 => 4084,
+        16 => 65524,
+        _ => 268_435_444,
+    };
+    let cap = max_clusters.map_or(width_max, |m| m.min(width_max));
+    // The same layout the grower computes: the FAT only ever gets longer.
+    let clusters = |total: u32| {
+        let spf = compute_fat_sectors(
+            total,
+            reserved,
+            num_fats,
+            root_dir_sectors,
+            spc,
+            fat_bits,
+            bytes_per_sector,
+        )
+        .max(old_spf);
+        total.saturating_sub(reserved + num_fats * spf + root_dir_sectors) / spc
+    };
+    if clusters(old_total) > cap {
+        return Ok(Some(old_total as u64 * bytes_per_sector as u64));
+    }
+    let (mut lo, mut hi) = (old_total, u32::MAX);
+    if clusters(hi) <= cap {
+        return Ok(Some(hi as u64 * bytes_per_sector as u64));
+    }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        match clusters(mid) <= cap {
+            true => lo = mid,
+            false => hi = mid,
+        }
+    }
+    Ok(Some(lo as u64 * bytes_per_sector as u64))
+}
+
 /// Resize a FAT12/16/32 filesystem in-place within an output file.
 ///
 /// The partition data must already be written starting at `partition_offset`.
@@ -4577,6 +4658,10 @@ pub fn patch_bpb_hidden_sectors(
 
     if !has_fat_boot_start(&bpb) {
         return Ok(()); // Not a FAT BPB
+    }
+    // NTFS keeps a backup boot sector, which only its own patcher rewrites.
+    if &bpb[3..11] == b"NTFS    " {
+        return Ok(());
     }
 
     let bytes_per_sector = u16::from_le_bytes([bpb[11], bpb[12]]);
@@ -5428,11 +5513,73 @@ pub fn fat_declared_bytes(file: &mut (impl Read + Seek), offset: u64) -> Result<
 }
 
 #[cfg(test)]
+mod grow_limit_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn grow(disk: &[u8], bytes: u64) -> (Vec<u8>, bool) {
+        let mut d = disk.to_vec();
+        d.resize(bytes as usize, 0);
+        let mut warned = false;
+        resize_fat_in_place(
+            &mut Cursor::new(&mut d),
+            0,
+            (bytes / 512) as u32,
+            &mut |m| warned |= m.contains("Warning"),
+        )
+        .unwrap();
+        (d, warned)
+    }
+
+    fn clusters(d: &[u8]) -> u32 {
+        let u16_at = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]) as u32;
+        let root = (u16_at(17) * 32).div_ceil(512);
+        (u16_at(19).max(u32::from_le_bytes([d[32], d[33], d[34], d[35]]))
+            - u16_at(14)
+            - 2 * u16_at(22)
+            - root)
+            / d[13] as u32
+    }
+
+    #[test]
+    fn a_fat16_grows_to_its_limit_without_a_cap_and_is_capped_past_it() {
+        let disk = create_blank_fat(16 * 1024 * 1024, Some("LIMIT")).unwrap();
+        let limit = fat_grow_limit(&mut Cursor::new(&disk), 0, None)
+            .unwrap()
+            .unwrap();
+        let (at, warned) = grow(&disk, limit);
+        assert!(!warned && clusters(&at) <= 65524 && clusters(&at) > 65000);
+        let spc = disk[13] as u64;
+        assert!(
+            grow(&disk, limit + spc * 512).1,
+            "one cluster more is past FAT16"
+        );
+    }
+
+    #[test]
+    fn a_tos_cap_holds_the_volume_to_32766_clusters() {
+        let disk = create_blank_fat(16 * 1024 * 1024, Some("TOS")).unwrap();
+        let tos = fat_grow_limit(&mut Cursor::new(&disk), 0, Some(32766))
+            .unwrap()
+            .unwrap();
+        let full = fat_grow_limit(&mut Cursor::new(&disk), 0, None)
+            .unwrap()
+            .unwrap();
+        assert!(tos < full);
+        let (at, _) = grow(&disk, tos);
+        assert!(
+            clusters(&at) <= 32766 && clusters(&at) > 32000,
+            "{}",
+            clusters(&at)
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    /// NTFS takes the hidden-sectors patch but has no FAT32 backup sector;
-    /// its boot code at sector 6 must stay untouched.
+    /// NTFS is the NTFS patcher's (it keeps the backup boot sector); its boot code stays too.
     #[test]
     fn hidden_sectors_patch_leaves_ntfs_boot_code_alone() {
         let mut img = vec![0u8; 8 * 512];
@@ -5451,7 +5598,7 @@ mod tests {
         let img = cur.into_inner();
         assert_eq!(
             u32::from_le_bytes([img[0x1C], img[0x1D], img[0x1E], img[0x1F]]),
-            2048
+            63
         );
         assert!(
             img[6 * 512..7 * 512].iter().all(|&b| b == 0xCC),

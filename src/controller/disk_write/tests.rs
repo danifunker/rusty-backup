@@ -51,6 +51,10 @@ fn answer_name(c: &mut DiskWriteController, fx: Vec<Effect>) {
         [Effect::AskText(spec)] => {
             assert!((spec.validator)(spec, "wrong").is_err());
             assert!((spec.validator)(spec, spec.taken[0].as_str()).is_ok());
+            assert!(spec
+                .prompt
+                .contains(&format!("type the device path `{}`", spec.taken[0])));
+            assert!(Path::new(&spec.taken[0]).is_absolute() && !spec.taken[0].contains(' '));
             spec.taken[0].clone()
         }
         other => panic!("expected the device-name prompt, got {other:?}"),

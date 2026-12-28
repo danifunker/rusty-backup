@@ -435,6 +435,9 @@ impl<R: Read + Seek> OdsFilesystem<R> {
 
     /// LBN of virtual block `vbn` (1-based) of a file with these extents.
     fn vbn_to_lbn(extents: &[Extent], vbn: u64) -> Option<u64> {
+        if vbn == 0 {
+            return None;
+        }
         let mut base = 1u64;
         for e in extents {
             if vbn < base + e.count {
@@ -720,8 +723,15 @@ impl<R: Read + Seek + Send> Filesystem for OdsFilesystem<R> {
     fn allocation_unit(&self) -> Option<u64> {
         Some(self.home.cluster as u64 * BLOCK64)
     }
+
+    fn fsck(&mut self) -> Option<Result<disk_core::fsck::FsckResult, FilesystemError>> {
+        Some(self.check())
+    }
 }
 
+mod check;
+pub mod resize;
+pub mod shrink;
 mod write;
 
 #[cfg(test)]

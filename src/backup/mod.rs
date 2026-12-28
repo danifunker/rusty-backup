@@ -1201,6 +1201,17 @@ fn export_table_sidecars(
                 progress,
             )?;
         }
+        PartitionTable::Idedos(table) => {
+            export_label_sidecar(
+                backup_folder,
+                "idedos.json",
+                "IDEDOS partition table",
+                table,
+                true,
+                single_file_chd_planned,
+                progress,
+            )?;
+        }
         PartitionTable::Overlay(overlay) => {
             export_label_sidecar(
                 backup_folder,

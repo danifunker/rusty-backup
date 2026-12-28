@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 pub mod aix;
 pub mod hpux;
 pub mod linux;
+pub mod pv_resize;
 
 /// Type-string prefix for an LV made of several runs; the runs follow as `offset+len,...`.
 pub const LVM_RUNS: &str = "LVM-RUNS:";

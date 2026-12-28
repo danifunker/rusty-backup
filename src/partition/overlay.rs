@@ -20,6 +20,11 @@ impl<'a, R: Read + Seek> Overlay<'a, R> {
         }
     }
 
+    /// The sectors written so far, as `(sector number, bytes)`.
+    pub(crate) fn into_sectors(self) -> Vec<(u64, Vec<u8>)> {
+        self.sectors.into_iter().collect()
+    }
+
     /// Sector `n` as the rehearsal sees it (past the file's end reads as zeros).
     pub(crate) fn sector(&mut self, n: u64) -> std::io::Result<Vec<u8>> {
         if let Some(s) = self.sectors.get(&n) {

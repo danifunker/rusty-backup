@@ -79,6 +79,9 @@ const ATT_DIR: u8 = 0x80;
 const MAX_SEGMENTS_WALK: usize = MAX_SEGMENTS;
 const MAX_DIR_ENTRIES: usize = 4096;
 
+mod resize;
+pub use resize::{os9_grow_limit, probe_os9_volume, resize_os9_in_place};
+
 /// Result of the fsck directory-tree walk: `(owner, files, dirs, broken)`,
 /// where `owner[cluster]` is the id of the structure that claims a cluster
 /// (`usize::MAX` = system), `files`/`dirs` are the counts checked, and
@@ -277,7 +280,7 @@ pub fn looks_like_os9<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> 
 }
 
 /// An OS-9 / NitrOS-9 RBF filesystem over a flat sector image.
-pub struct Os9Filesystem<R: Read + Seek + Send> {
+pub struct Os9Filesystem<R: Read + Seek> {
     reader: R,
     partition_offset: u64,
     sector: u64,
@@ -286,7 +289,7 @@ pub struct Os9Filesystem<R: Read + Seek + Send> {
     bitmap: Vec<u8>,
 }
 
-impl<R: Read + Seek + Send> Os9Filesystem<R> {
+impl<R: Read + Seek> Os9Filesystem<R> {
     pub fn open(mut reader: R, partition_offset: u64) -> Result<Self, FilesystemError> {
         let ident = looks_like_os9(&mut reader, partition_offset)
             .ok_or_else(|| FilesystemError::InvalidData("not an OS-9 RBF volume".into()))?;
@@ -536,7 +539,7 @@ impl<R: Read + Seek + Send> Filesystem for Os9Filesystem<R> {
     }
 }
 
-impl<R: Read + Seek + Send> Os9Filesystem<R> {
+impl<R: Read + Seek> Os9Filesystem<R> {
     fn bit_is_set(&self, cluster: u64) -> bool {
         let byte = (cluster / 8) as usize;
         let mask = 0x80u8 >> (cluster % 8);
@@ -551,7 +554,7 @@ impl<R: Read + Seek + Send> Os9Filesystem<R> {
 // fsck (check + repair) — cluster-bitmap-vs-tree reconciliation
 // ---------------------------------------------------------------------------
 
-impl<R: Read + Seek + Send> Os9Filesystem<R> {
+impl<R: Read + Seek> Os9Filesystem<R> {
     /// Mark every allocation cluster a sector range `(lsn, count)` occupies as
     /// owned by `id` (`usize::MAX` = system). Records structural damage in
     /// `broken` for a past-end range or a cluster already owned by a different
@@ -754,7 +757,7 @@ impl<R: Read + Seek + Send> Os9Filesystem<R> {
 // Write side
 // ---------------------------------------------------------------------------
 
-impl<R: Read + Write + Seek + Send> Os9Filesystem<R> {
+impl<R: Read + Write + Seek> Os9Filesystem<R> {
     fn write_sectors(&mut self, lsn: u64, data: &[u8]) -> Result<(), FilesystemError> {
         self.reader
             .seek(SeekFrom::Start(self.partition_offset + lsn * self.sector))?;
@@ -799,15 +802,15 @@ impl<R: Read + Write + Seek + Send> Os9Filesystem<R> {
         let need_clusters = sectors.div_ceil(spc);
         let total_clusters = self.cluster_count();
 
-        // Clusters up to the root directory's FD hold LSN 0, the bitmap and the root: never
-        // hand them out, whatever the bitmap says (B8-010).
-        let first_free = self.ident.root_dir_lsn / spc + 1;
+        // LSN 0, the bitmap and the root FD are never handed out, whatever the bitmap says (B8-010).
+        let first_free = self.ident.bitmap_bytes.div_ceil(self.sector) / spc + 1;
+        let root = self.ident.root_dir_lsn / spc;
         let mut chosen = Vec::new();
         for c in first_free..total_clusters {
             if chosen.len() as u64 == need_clusters {
                 break;
             }
-            if !self.bit_is_set(c) {
+            if c != root && !self.bit_is_set(c) {
                 chosen.push(c);
             }
         }

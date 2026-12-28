@@ -17,8 +17,9 @@
 //!
 //! Read + browse + whole-disk backup; [`BsdLabelSpec`] writes a fresh label (FreeBSD/Alpha's
 //! little-endian one at byte 64 of sector 0, see `docs/bsd_alpha_disks.md`), with the
-//! Alpha SRM boot-sector checksum and boot-block descriptor. Editing an existing label and
-//! resizing on restore are not implemented yet (see `docs/stubs.md`).
+//! Alpha SRM boot-sector checksum and boot-block descriptor. [`resize_label`] moves and resizes slots in an existing label,
+//! for the disk's new size. Editing anything else in an existing label is not implemented yet
+//! (see `docs/stubs.md`).
 
 #[cfg(feature = "rust173-polyfill")]
 use disk_core::rust173::IntIsMultipleOf as _;
@@ -236,6 +237,136 @@ impl BsdDiskLabel {
             .min()
             .unwrap_or(self.label_offset + HEADER_LEN as u64)
     }
+}
+
+/// One slot's new extent, in the label's own `d_secsize` sectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotExtent {
+    pub slot: usize,
+    pub offset: u64,
+    pub size: u64,
+}
+
+/// Rewrite the BSD label at `label.label_offset` within `head` (disk byte 0 onward) for a disk
+/// of `disk_sectors` (in `d_secsize` units) and the slots in `changes`. `d_secperunit` and
+/// `d_ncylinders` follow the disk, a raw whole-disk slot follows it too, and the checksum is
+/// restamped. A refusal leaves `head` unchanged.
+pub fn resize_label(
+    head: &mut [u8],
+    label: &BsdDiskLabel,
+    disk_sectors: u64,
+    changes: &[SlotExtent],
+) -> Result<(), crate::PartitionError> {
+    let bad = |m: String| crate::PartitionError::InvalidMbr(format!("BSD disklabel: {m}"));
+    let off = label.label_offset as usize;
+    let npart = label.partitions.len();
+    let end = off + HEADER_LEN + npart * PART_LEN;
+    let mut buf = head
+        .get(off..end)
+        .ok_or_else(|| bad("the label runs past the buffer".into()))?
+        .to_vec();
+    let be = label.big_endian;
+    let put = |b: &mut [u8], o: usize, v: u32| {
+        let bytes = match be {
+            true => v.to_be_bytes(),
+            false => v.to_le_bytes(),
+        };
+        b[o..o + 4].copy_from_slice(&bytes);
+    };
+    let get16 = |b: &[u8], o: usize| match be {
+        true => u16::from_be_bytes([b[o], b[o + 1]]),
+        false => u16::from_le_bytes([b[o], b[o + 1]]),
+    };
+    let get32 = |b: &[u8], o: usize| {
+        let x = [b[o], b[o + 1], b[o + 2], b[o + 3]];
+        match be {
+            true => u32::from_be_bytes(x),
+            false => u32::from_le_bytes(x),
+        }
+    };
+    let units = u32::try_from(disk_sectors).map_err(|_| {
+        bad(format!(
+            "{disk_sectors} sectors are past what a label counts"
+        ))
+    })?;
+    let old_units = label.sectors_per_unit;
+    let spc = get32(&buf, 56);
+    let old_cyls = get32(&buf, 52);
+    let new_cyls = match spc {
+        0 => old_cyls,
+        _ => units / spc,
+    };
+    // A raw slot spans the disk, or (NetBSD/sparc) its whole cylinders.
+    let whole_cyls = u64::from(old_cyls) * u64::from(spc);
+    let raw: Vec<(usize, u32)> = (0..npart)
+        .filter_map(|i| {
+            let p = &label.partitions[i];
+            let size = u64::from(p.size);
+            match p.offset == 0 && p.size > 0 {
+                true if size >= u64::from(old_units) => Some((i, units)),
+                true if size == whole_cyls => Some((i, new_cyls * spc)),
+                _ => None,
+            }
+        })
+        .collect();
+    let raw_slots: Vec<usize> = raw.iter().map(|r| r.0).collect();
+    let mut slots: Vec<(usize, u64, u64)> = label
+        .partitions
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !raw_slots.contains(i) && p.size > 0)
+        .map(|(i, p)| (i, u64::from(p.offset), u64::from(p.size)))
+        .collect();
+    for c in changes {
+        if c.slot >= npart || raw_slots.contains(&c.slot) {
+            return Err(bad(format!(
+                "slot {} cannot be resized",
+                (b'a' + c.slot as u8) as char
+            )));
+        }
+        let (o, n) = (u32::try_from(c.offset), u32::try_from(c.size));
+        let (Ok(o), Ok(n)) = (o, n) else {
+            return Err(bad("a slot past 2^32 sectors".into()));
+        };
+        let at = HEADER_LEN + c.slot * PART_LEN;
+        put(&mut buf, at, n);
+        put(&mut buf, at + 4, o);
+        slots.retain(|s| s.0 != c.slot);
+        slots.push((c.slot, c.offset, c.size));
+    }
+    for &(i, o, n) in &slots {
+        let letter = (b'a' + i as u8) as char;
+        if o + n > disk_sectors {
+            return Err(bad(format!("slot {letter} would end past the disk")));
+        }
+        if let Some(x) = slots
+            .iter()
+            .find(|x| x.0 != i && o < x.1 + x.2 && x.1 < o + n)
+        {
+            return Err(bad(format!(
+                "slots {letter} and {} would overlap",
+                (b'a' + x.0 as u8) as char
+            )));
+        }
+    }
+    for &(i, size) in &raw {
+        put(&mut buf, HEADER_LEN + i * PART_LEN, size);
+    }
+    put(&mut buf, 60, units);
+    if spc > 0 && u64::from(old_cyls) == u64::from(old_units) / u64::from(spc) {
+        put(&mut buf, 52, new_cyls);
+    }
+    buf[136..138].fill(0);
+    let sum = (0..buf.len())
+        .step_by(2)
+        .fold(0u16, |x, o| x ^ get16(&buf, o));
+    let bytes = match be {
+        true => sum.to_be_bytes(),
+        false => sum.to_le_bytes(),
+    };
+    buf[136..138].copy_from_slice(&bytes);
+    head[off..end].copy_from_slice(&buf);
+    Ok(())
 }
 
 /// Tru64 / Digital UNIX `p_fstype` of an AdvFS domain volume (OSF/1 `sys/disklabel.h`).
@@ -477,6 +608,59 @@ mod tests {
             (904 * 512, "4.2BSD")
         );
         assert_eq!(label.head_bytes(), 904 * 512);
+    }
+
+    #[test]
+    fn resize_label_grows_a_and_moves_swap_past_it() {
+        let mut d = hp300_disk();
+        d.resize(8192, 0);
+        let label = BsdDiskLabel::detect(&mut Cursor::new(&d)).unwrap();
+        let disk = 2_000_000;
+        let a = SlotExtent {
+            slot: 0,
+            offset: 904,
+            size: 1_800_000,
+        };
+        let b = SlotExtent {
+            slot: 1,
+            offset: 1_800_904,
+            size: 90_400,
+        };
+        resize_label(&mut d, &label, disk, &[a, b]).unwrap();
+        let after = BsdDiskLabel::detect(&mut Cursor::new(&d)).expect("checksum restamped");
+        assert_eq!(after.sectors_per_unit, 2_000_000);
+        assert_eq!(
+            (after.partitions[0].offset, after.partitions[0].size),
+            (904, 1_800_000)
+        );
+        assert_eq!(
+            (after.partitions[1].offset, after.partitions[1].size),
+            (1_800_904, 90_400)
+        );
+        assert_eq!(
+            after.partitions[2].size, 2_000_000,
+            "raw c follows the disk"
+        );
+    }
+
+    #[test]
+    fn resize_label_refuses_overlap_and_writes_nothing() {
+        let mut d = hp300_disk();
+        let before = d.clone();
+        let label = BsdDiskLabel::detect(&mut Cursor::new(&d)).unwrap();
+        let a = SlotExtent {
+            slot: 0,
+            offset: 904,
+            size: 1_300_000,
+        };
+        assert!(resize_label(&mut d, &label, 2_000_000, &[a]).is_err());
+        let c = SlotExtent {
+            slot: 2,
+            offset: 0,
+            size: 5,
+        };
+        assert!(resize_label(&mut d, &label, 2_000_000, &[c]).is_err());
+        assert_eq!(d, before);
     }
 
     #[test]

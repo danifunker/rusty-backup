@@ -93,6 +93,18 @@ pub fn fsck_ufs<R: Read + Seek + Send>(
     let total_frags = fs.total_frags;
     let mut bitmaps: Vec<(Vec<u8>, u64)> = Vec::with_capacity(ncg as usize);
 
+    // Swap written over an old file system (a SunOS install miniroot) keeps the superblock
+    // but not group 0, and with it the root directory: one finding, not one per inode.
+    if fs.read_cg_free_bitmap(0).is_err() {
+        b.err(
+            "Cg0Missing",
+            "cylinder group 0 has no magic, so the root directory and the first inodes are gone \
+             too: this superblock is left over from an older file system (swap written over a \
+             SunOS install miniroot, say), and there is no live UFS here to check"
+                .to_string(),
+        );
+        return Ok(b.finish());
+    }
     for cg in 0..ncg {
         match check_cg(fs, cg, &mut b) {
             Ok((bm, ndblk)) => bitmaps.push((bm, ndblk)),
@@ -106,6 +118,19 @@ pub fn fsck_ufs<R: Read + Seek + Send>(
     // ----- 3. Inode-table walk + 4. Bitmap consistency -----
     let total_inodes = fs.total_inodes();
     let mut allocated: HashSet<u64> = HashSet::new();
+    // A 4.3BSD-family fsck reserves the summary at group 0's data start; a file there is a DUP to it.
+    if let Some((start, len)) = fs.old_summary_reservation()? {
+        if fs.csaddr_frag != start {
+            b.err(
+                "SummaryNotAtGroup0",
+                format!(
+                    "fs_csaddr is {} but this volume's fsck reserves the summary at fragment {start}",
+                    fs.csaddr_frag
+                ),
+            );
+        }
+        allocated.extend(start..start + len);
+    }
     for inum in ROOT_INODE..(total_inodes as u32) {
         let ino = match fs.read_inode(inum) {
             Ok(i) => i,
