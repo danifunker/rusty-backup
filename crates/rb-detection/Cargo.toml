@@ -1,0 +1,61 @@
+[package]
+name = "rb-detection"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.73"
+license = "MIT"
+authors = ["Dani Sarfati <dani@funkervogt.com>"]
+description = "Identify what is on a disk image: its partition table, volumes, logical volumes and the filesystem in each"
+repository = "https://github.com/danifunker/rusty-backup"
+readme = "README.md"
+keywords = ["disk-image", "partition", "filesystem", "detection", "retro"]
+categories = ["filesystem", "parser-implementations"]
+
+[features]
+# The pure-Rust zstd by default, so the crate builds with no C; the app picks its own.
+default = ["pure-zstd"]
+# Exactly one: fs-squashfs and dsk-tape need a zstd backend to build, though detection never decompresses.
+native-zstd = ["fs-squashfs/native-zstd", "dsk-tape/native-zstd"]
+pure-zstd = ["fs-squashfs/pure-zstd", "dsk-tape/pure-zstd"]
+# Only for a Rust 1.73 toolchain; see disk-core.
+rust173-polyfill = [
+    "disk-core/rust173-polyfill",
+    "part-tables/rust173-polyfill",
+    "fs-8bit/rust173-polyfill",
+    "fs-amiga/rust173-polyfill",
+    "fs-apfs/rust173-polyfill",
+    "fs-apple2/rust173-polyfill",
+    "fs-dec/rust173-polyfill",
+    "fs-fep/rust173-polyfill",
+    "fs-mac/rust173-polyfill",
+    "fs-pc/rust173-polyfill",
+    "fs-qnx/rust173-polyfill",
+    "fs-squashfs/rust173-polyfill",
+    "fs-unix/rust173-polyfill",
+    "fs-xerox/rust173-polyfill",
+    "dsk-apple/rust173-polyfill",
+    "dsk-tape/rust173-polyfill",
+    "qnx2fs/rust173-polyfill",
+    "sgi-disk/rust173-polyfill",
+]
+
+[dependencies]
+disk-core = { path = "../disk-core", version = "0.3.7", features = ["fs"] }
+part-tables = { path = "../part-tables", version = "0.4.0" }
+fs-8bit = { path = "../fs-8bit", version = "0.2.5" }
+fs-amiga = { path = "../fs-amiga", version = "0.2.4" }
+fs-apfs = { path = "../fs-apfs", version = "0.3.1", default-features = false }
+fs-apple2 = { path = "../fs-apple2", version = "0.2.3" }
+fs-dec = { path = "../fs-dec", version = "0.1.3" }
+fs-fep = { path = "../fs-fep", version = "0.1.0" }
+fs-mac = { path = "../fs-mac", version = "0.2.10" }
+fs-pc = { path = "../fs-pc", version = "0.2.11" }
+fs-qnx = { path = "../fs-qnx", version = "0.2.0" }
+fs-squashfs = { path = "../fs-squashfs", version = "0.3.1", default-features = false }
+fs-unix = { path = "../fs-unix", version = "0.3.11", features = ["ofs"] }
+fs-xerox = { path = "../fs-xerox", version = "0.3.0" }
+dsk-apple = { path = "../dsk-apple", version = "0.2.5" }
+dsk-tape = { path = "../dsk-tape", version = "0.2.5", default-features = false, features = ["dump", "simh", "sun2tape"] }
+qnx2fs = { path = "../qnx2fs", version = "0.4.4" }
+sgi-disk = { path = "../sgi-disk", version = "0.1.2", default-features = false }
+thiserror = "2"

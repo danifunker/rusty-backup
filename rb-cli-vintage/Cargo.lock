@@ -1946,6 +1946,7 @@ dependencies = [
  "part-tables",
  "qnx2fs",
  "ratatui",
+ "rb-detection",
  "rb-fsexporter",
  "rb-fsimporter",
  "rustyline",
@@ -1968,6 +1969,31 @@ dependencies = [
  "zeroize_derive",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "rb-detection"
+version = "0.1.0"
+dependencies = [
+ "disk-core",
+ "dsk-apple",
+ "dsk-tape",
+ "fs-8bit",
+ "fs-amiga",
+ "fs-apfs",
+ "fs-apple2",
+ "fs-dec",
+ "fs-fep",
+ "fs-mac",
+ "fs-pc",
+ "fs-qnx",
+ "fs-squashfs",
+ "fs-unix",
+ "fs-xerox",
+ "part-tables",
+ "qnx2fs",
+ "sgi-disk",
+ "thiserror 2.0.19",
 ]
 
 [[package]]

@@ -7,7 +7,8 @@
 
 use serde::Serialize;
 
-use super::{mbr::Mbr, PartitionInfo, PartitionTable};
+use super::{PartitionInfo, PartitionTable};
+use part_tables::mbr::Mbr;
 
 /// Detected partition alignment pattern.
 #[derive(Debug, Clone, Serialize, PartialEq)]
