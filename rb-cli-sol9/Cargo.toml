@@ -61,7 +61,7 @@ path = "../src/bin/rb_cli.rs"
 
 [features]
 default = []
-native-zstd = ["dep:zstd", "dsk-clonezilla/native-zstd", "fs-squashfs/native-zstd", "fs-tar/native-zstd", "rb-fsimporter/native-zstd", "rb-detection/native-zstd"]
+native-zstd = ["dep:zstd", "dsk-clonezilla/native-zstd", "fs-squashfs/native-zstd", "fs-tar/native-zstd", "rb-fsimporter/native-zstd"]
 remote = []
 tui = ["dep:ratatui", "ratatui-legacy"]
 ratatui-legacy = []

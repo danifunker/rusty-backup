@@ -12,11 +12,6 @@ keywords = ["disk-image", "partition", "filesystem", "detection", "retro"]
 categories = ["filesystem", "parser-implementations"]
 
 [features]
-# The pure-Rust zstd by default, so the crate builds with no C; the app picks its own.
-default = ["pure-zstd"]
-# Exactly one: fs-squashfs and dsk-tape need a zstd backend to build, though detection never decompresses.
-native-zstd = ["fs-squashfs/native-zstd", "dsk-tape/native-zstd"]
-pure-zstd = ["fs-squashfs/pure-zstd", "dsk-tape/pure-zstd"]
 # Only for a Rust 1.73 toolchain; see disk-core.
 rust173-polyfill = [
     "disk-core/rust173-polyfill",
@@ -51,7 +46,8 @@ fs-fep = { path = "../fs-fep", version = "0.1.0" }
 fs-mac = { path = "../fs-mac", version = "0.2.10" }
 fs-pc = { path = "../fs-pc", version = "0.2.11" }
 fs-qnx = { path = "../fs-qnx", version = "0.2.0" }
-fs-squashfs = { path = "../fs-squashfs", version = "0.3.1", default-features = false }
+# No zstd backend: recognising a volume never decompresses one, so the crate builds with no C.
+fs-squashfs = { path = "../fs-squashfs", version = "0.3.2", default-features = false }
 fs-unix = { path = "../fs-unix", version = "0.3.11", features = ["ofs"] }
 fs-xerox = { path = "../fs-xerox", version = "0.3.0" }
 dsk-apple = { path = "../dsk-apple", version = "0.2.5" }

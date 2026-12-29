@@ -17,5 +17,4 @@ Filesystems are recognised in the same fixed order Rusty Backup uses; each `FsKi
 family crate that reads it (`fs-pc`, `fs-unix`, `fs-mac`, ...). HPFS and ADFS are recognised here
 under MIT, though the crates that read them are GPL-2.0-only.
 
-The default zstd backend is the pure-Rust one, so the crate builds with no C. It builds on Rust
-1.73 with `rust173-polyfill`.
+It needs no zstd backend and no C, and builds on Rust 1.73 with `rust173-polyfill`.

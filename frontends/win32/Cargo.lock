@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "fs-squashfs"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "disk-core",
  "flate2",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "fs-tar"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "bzip2 0.6.1",
