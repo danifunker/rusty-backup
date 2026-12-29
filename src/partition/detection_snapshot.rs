@@ -10,6 +10,7 @@ use super::{partitions_with_volumes, PartitionTable};
 
 const SNAPSHOT: &str = "tests/data/detection_snapshot.tsv";
 const CORPUS_SNAPSHOT: &str = "target/detection_snapshot_corpus.tsv";
+const IDENTIFY_SNAPSHOT: &str = "tests/data/identify_snapshot.tsv";
 /// Extensions that are archives of an image rather than an image.
 const PACKED: &[&str] = &[
     "gz", "zip", "7z", "xz", "bz2", "tgz", "md", "txt", "tsv", "toml", "json",
@@ -72,7 +73,43 @@ fn describe<R: Read + Seek + Send>(name: &str, r: &mut R, size: u64, out: &mut S
     }
 }
 
-fn snapshot_of(root: &Path, paths: &[PathBuf], unpack: bool) -> String {
+/// What `rb_detection::identify` reports for one image, as lines of its snapshot.
+fn describe_identify<R: Read + Seek>(name: &str, r: &mut R, out: &mut String) {
+    match rb_detection::identify(r) {
+        Err(e) => {
+            let _ = writeln!(out, "{name}	ERR	{e}");
+        }
+        Ok(d) => {
+            let _ = writeln!(out, "{name}	{}	{}", d.table.type_name(), d.size);
+            for v in d.volumes {
+                let place = match v.place {
+                    rb_detection::Place::Bytes { offset, len } => format!("{offset}+{len}"),
+                    rb_detection::Place::Runs(runs) => runs
+                        .iter()
+                        .map(|(o, l)| format!("{o}+{l}"))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                };
+                let fs = v.fs.map_or("-".to_string(), |f| match f.version {
+                    Some(ver) => format!("{}:{ver}", f.kind.token()),
+                    None => f.kind.token().to_string(),
+                });
+                let _ = writeln!(
+                    out,
+                    "{name}	vol	{}	{:?}	{}	{}	{}	{}",
+                    v.index,
+                    v.role,
+                    v.name.as_deref().unwrap_or("-"),
+                    v.mount.as_deref().unwrap_or("-"),
+                    place,
+                    fs
+                );
+            }
+        }
+    }
+}
+
+fn snapshot_of(root: &Path, paths: &[PathBuf], unpack: bool, ident: bool) -> String {
     let mut out = String::new();
     for p in paths {
         let name = p.strip_prefix(root).unwrap_or(p).display().to_string();
@@ -98,13 +135,21 @@ fn snapshot_of(root: &Path, paths: &[PathBuf], unpack: bool) -> String {
                 continue;
             }
             let size = tmp.metadata().map(|m| m.len()).unwrap_or(0);
-            describe(&name, &mut tmp, size, &mut out);
+            if ident {
+                describe_identify(&name, &mut tmp, &mut out);
+            } else {
+                describe(&name, &mut tmp, size, &mut out);
+            }
         } else {
             let Ok(mut f) = std::fs::File::open(p) else {
                 continue;
             };
             let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-            describe(&name, &mut f, size, &mut out);
+            if ident {
+                describe_identify(&name, &mut f, &mut out);
+            } else {
+                describe(&name, &mut f, size, &mut out);
+            }
         }
     }
     out
@@ -117,7 +162,7 @@ fn detection_matches_the_snapshot() {
     let fixtures = root.join("tests/fixtures");
     let mut paths = Vec::new();
     files(&fixtures, &mut paths);
-    let got = snapshot_of(&fixtures, &paths, true);
+    let got = snapshot_of(&fixtures, &paths, true, false);
     let path = root.join(SNAPSHOT);
     if std::env::var_os("RB_SNAPSHOT_WRITE").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -151,11 +196,42 @@ fn detection_matches_the_corpus_snapshot() {
     let root = PathBuf::from(dir);
     let mut paths = Vec::new();
     files(&root, &mut paths);
-    let got = snapshot_of(&root, &paths, false);
+    let got = snapshot_of(&root, &paths, false, false);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CORPUS_SNAPSHOT);
     if std::env::var_os("RB_SNAPSHOT_WRITE").is_some() {
         std::fs::write(&path, &got).unwrap();
     }
     let want = std::fs::read_to_string(&path).expect("no corpus snapshot yet");
     assert_eq!(got, want);
+}
+
+/// `rb_detection::identify` over every committed fixture, as recorded.
+#[test]
+fn identify_matches_its_snapshot() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = root.join("tests/fixtures");
+    let mut paths = Vec::new();
+    files(&fixtures, &mut paths);
+    let got = snapshot_of(&fixtures, &paths, true, true);
+    let path = root.join(IDENTIFY_SNAPSHOT);
+    if std::env::var_os("RB_SNAPSHOT_WRITE").is_some() {
+        std::fs::write(&path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).expect("no snapshot: run with RB_SNAPSHOT_WRITE=1");
+    assert_eq!(got, want);
+}
+
+/// The same over a corpus of raw images, when one is given, into an uncommitted file.
+#[test]
+#[ignore]
+fn identify_over_the_corpus() {
+    let Some(dir) = std::env::var_os("RB_SNAPSHOT_CORPUS") else {
+        return;
+    };
+    let root = PathBuf::from(dir);
+    let mut paths = Vec::new();
+    files(&root, &mut paths);
+    let got = snapshot_of(&root, &paths, false, true);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/identify_snapshot_corpus.tsv");
+    std::fs::write(&path, &got).unwrap();
 }

@@ -575,91 +575,7 @@ pub fn in_place_resize_reason<R: Read + Seek>(
 
 /// A human-facing name for a `detect_filesystem_type` token, for messages.
 fn fs_display_name(detected: &str) -> &'static str {
-    match detected {
-        "fat" => "FAT",
-        "ntfs" => "NTFS",
-        "exfat" => "exFAT",
-        "hfs" => "HFS",
-        "hfsplus" => "HFS+",
-        "ext" => "ext2/3/4",
-        "btrfs" => "btrfs",
-        "efs" => "SGI EFS",
-        "efs_v1" => "SGI EFS v1",
-        "qdos" => "QDOS",
-        "affs" => "AFFS",
-        "prodos" => "ProDOS",
-        "human68k" => "Human68k",
-        "xfs" => "XFS",
-        "jfs" => "JFS",
-        "reiserfs" => "ReiserFS",
-        "ufs" => "UFS",
-        "vxfs" => "VxFS",
-        "jfs1" => "AIX JFS",
-        "sun2tape" => "Sun QIC tape",
-        "hpfs" => "HPFS",
-        "fep" => "Symbolics FEP",
-        "ods" => "Files-11 ODS",
-        "sysv" => "System V / Xenix",
-        "advfs" => "AdvFS",
-        "profile" => "Lisa ProFile",
-        "apfs" => "APFS",
-        "squashfs" => "SquashFS",
-        "cramfs" => "cramfs",
-        "SIMH tape" => "SIMH tape",
-        "ISIS-II" => "ISIS-II",
-        "VZ-DOS" => "VZ-DOS",
-        "Sharp MZ" => "Sharp MZ",
-        "BK MicroDOS" => "BK MicroDOS",
-        "Thomson DOS" => "Thomson DOS",
-        "Opus Discovery" => "Opus Discovery",
-        "TR-DOS SCL" => "TR-DOS SCL",
-        "ZX Microdrive" => "ZX Microdrive",
-        "Adam EOS" => "Adam EOS",
-        "ZFS" => "ZFS",
-        "omfs" => "OMFS",
-        "ocfs2" => "OCFS2",
-        "TRSDOS" => "TRSDOS",
-        "SAMDOS" => "SAMDOS",
-        "Sedoric" => "Sedoric",
-        "N88-BASIC" => "N88-BASIC",
-        "SpartaDOS" => "SpartaDOS",
-        "MyDOS" => "MyDOS",
-        "uwbfs" => "UnixWare BFS",
-        "dump" => "dump(8) tape",
-        "f2fs" => "F2FS",
-        "nilfs2" => "NILFS2",
-        "gfs2" => "GFS2",
-        "ubifs" => "UBI / UBIFS",
-        "xiafs" => "Xia (1993 Linux)",
-        "extfs" => "extfs (1992 Linux)",
-        "rt11" => "RT-11",
-        "fatx" => "FATX",
-        "erofs" => "EROFS",
-        "jffs2" => "JFFS2",
-        "romfs" => "romfs",
-        "mfs" => "MFS",
-        "minix" => "Minix",
-        "adfs" => "ADFS",
-        "acorndfs" => "Acorn DFS",
-        "andos" => "ANDOS",
-        "applesdos33" => "Apple DOS 3.3",
-        "ataridos" => "Atari DOS",
-        "bfs" => "BFS (BeOS)",
-        "cbmdos" => "CBM DOS",
-        "dragondos" => "DragonDOS",
-        "ofs" => "BeOS OFS",
-        "oric_jasmin" => "Oric Jasmin",
-        "os9" => "OS-9 RBF",
-        "qdos_mdv" => "QDOS microdrive",
-        "qnx2" => "QNX 2",
-        "qnx4" => "QNX 4",
-        "qnx6" => "QNX 6",
-        "rsdos" => "RS-DOS",
-        "ti99" => "TI-99/4A",
-        "trdos" => "TR-DOS",
-        "ucsd" => "UCSD p-System",
-        _ => "an unsupported filesystem",
-    }
+    rb_detection::kind::FsKind::from_token(detected).display_name()
 }
 
 // Moved to `disk-core` (filesystem crates return it); re-exported so `crate::fs::CompactResult` keeps working.
@@ -3497,27 +3413,8 @@ fn compact_partition_reader_by_string<R: Read + Seek + Send + 'static>(
     }
 }
 
-/// True for AmigaDOS Fast/Original File System DosType tags (`DOS\0`..`DOS\7`).
-/// PFS / SFS share the DosType-string convention but route to different
-/// modules and are intentionally excluded here.
-pub fn is_amiga_dos_type(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    bytes.len() == 5 && &bytes[0..4] == b"DOS\\" && matches!(bytes[4], b'0'..=b'7')
-}
-
-/// True for Professional File System 3 (PFS3) DosType tags. The on-disk
-/// format is identical for all three: `PFS\3` (classic), `PDS\3` (modern
-/// pfs3-aio), and `muFS` (multi-user PFS3, RDB type `muAF` / `muPF`).
-pub fn is_amiga_pfs3_type(s: &str) -> bool {
-    matches!(s, "PFS\\3" | "PDS\\3" | "muFS")
-}
-
-/// True for Smart File System (SFS) DosType tags: `SFS\0` (original) and
-/// `SFS\2` (newer journal format). Both share the same on-disk
-/// structures for read.
-pub fn is_amiga_sfs_type(s: &str) -> bool {
-    matches!(s, "SFS\\0" | "SFS\\2")
-}
+// The Amiga DosType rules are detection's, in rb-detection.
+pub use rb_detection::kind::{is_amiga_dos_type, is_amiga_pfs3_type, is_amiga_sfs_type};
 
 // --- partition-capability gates --------------------------------------------
 // Pure `(type byte / type string / hint name) -> bool` predicates that every
