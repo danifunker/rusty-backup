@@ -1,6 +1,6 @@
 [package]
 name = "fs-hpfs"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.73"
 license = "GPL-2.0-only"
@@ -13,10 +13,12 @@ categories = ["filesystem"]
 
 [features]
 # Only for a Rust 1.73 toolchain; see disk-core.
-rust173-polyfill = ["disk-core/rust173-polyfill"]
+rust173-polyfill = ["disk-core/rust173-polyfill", "fs-pc/rust173-polyfill"]
 
 [dependencies]
 disk-core = { path = "../disk-core", version = "0.3", features = ["fs"] }
+# The HPFS probe and grow live in MIT fs-pc so detection can use them; re-exported here.
+fs-pc = { path = "../fs-pc", version = "0.2.11", default-features = false, features = ["hpfs"] }
 
 [dev-dependencies]
 tempfile = "3"

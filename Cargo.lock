@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "fs-8bit"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -2431,10 +2431,11 @@ dependencies = [
 
 [[package]]
 name = "fs-adfs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "byteorder",
  "disk-core",
+ "fs-8bit",
 ]
 
 [[package]]
@@ -2499,9 +2500,10 @@ dependencies = [
 
 [[package]]
 name = "fs-hpfs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "disk-core",
+ "fs-pc",
  "tempfile",
 ]
 
@@ -2529,7 +2531,7 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "byteorder",

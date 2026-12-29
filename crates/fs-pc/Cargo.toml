@@ -1,22 +1,23 @@
 [package]
 name = "fs-pc"
-version = "0.2.10"
+version = "0.2.11"
 edition = "2021"
 rust-version = "1.73"
 license = "MIT"
 authors = ["Dani Sarfati <dani@funkervogt.com>"]
-description = "Read, edit, create, check and resize PC filesystems: FAT12/16/32, exFAT, NTFS and Sharp X68000 Human68k"
+description = "Read, edit, create, check and resize PC filesystems: FAT12/16/32, exFAT, NTFS and Sharp X68000 Human68k; recognise and grow HPFS"
 repository = "https://github.com/danifunker/rusty-backup"
 readme = "README.md"
 keywords = ["filesystem", "fat32", "ntfs", "exfat", "disk-image"]
 categories = ["filesystem"]
 
 [features]
-default = ["exfat", "fat", "fatx", "human68k", "ntfs"]
+default = ["exfat", "fat", "fatx", "hpfs", "human68k", "ntfs"]
 # One feature per filesystem; the boot-sector patch helpers and the layout-preserving reader are always built.
 exfat = []
 fat = []
 fatx = []
+hpfs = []
 human68k = []
 ntfs = []
 # Only for a Rust 1.73 toolchain; see disk-core.

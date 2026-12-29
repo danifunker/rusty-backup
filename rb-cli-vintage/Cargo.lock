@@ -929,7 +929,7 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "fs-8bit"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -938,10 +938,11 @@ dependencies = [
 
 [[package]]
 name = "fs-adfs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "byteorder",
  "disk-core",
+ "fs-8bit",
 ]
 
 [[package]]
@@ -1003,9 +1004,10 @@ dependencies = [
 
 [[package]]
 name = "fs-hpfs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "disk-core",
+ "fs-pc",
 ]
 
 [[package]]
@@ -1031,7 +1033,7 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "byteorder",
