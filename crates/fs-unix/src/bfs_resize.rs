@@ -23,6 +23,7 @@ use disk_core::filesystem::FilesystemError;
 use crate::bfs::{BfsEndian, BfsFilesystem, BfsSuperBlock, BlockRun, BFS_CLEAN};
 
 /// The smallest journal a resize leaves, in blocks: BeOS R5 hangs at boot below about 1,050.
+/// A volume whose journal is already shorter keeps its own length.
 pub const MIN_LOG_BLOCKS: u64 = 1536;
 
 /// Bytes of the superblock that carry fields.
@@ -71,11 +72,38 @@ fn layout(sb: &BfsSuperBlock) -> Result<Layout, FilesystemError> {
     })
 }
 
+/// The journal a resize leaves: [`MIN_LOG_BLOCKS`], or the volume's own journal if that is shorter.
+fn journal_floor(sb: &BfsSuperBlock) -> u64 {
+    MIN_LOG_BLOCKS.min(sb.log_blocks.len as u64)
+}
+
+/// Why the BFS volume at `offset` cannot be resized in place, or `None` if it can (or is not BFS).
+pub fn bfs_resize_blocker<F: Read + Seek>(f: &mut F, offset: u64) -> Option<String> {
+    let (_, _, sb) = read_superblock(f, offset)?;
+    if let Err(e) = layout(&sb) {
+        return Some(e.to_string());
+    }
+    if sb.flags != BFS_CLEAN || !sb.log_is_empty() {
+        return Some(NOT_CLEAN.to_string());
+    }
+    None
+}
+
+const NOT_CLEAN: &str =
+    "BFS: the volume was not unmounted cleanly; boot BeOS and shut it down first";
+
+/// The size in bytes the BFS volume at `offset` declares, or `None` if it is not BFS.
+pub fn bfs_volume_bytes<F: Read + Seek>(f: &mut F, offset: u64) -> Option<u64> {
+    let (_, _, sb) = read_superblock(f, offset)?;
+    Some(sb.num_blocks as u64 * sb.block_size as u64)
+}
+
 /// The most bytes the BFS volume at `offset` grows to in place, or `None` if it is not BFS.
 pub fn bfs_grow_limit<F: Read + Seek>(f: &mut F, offset: u64) -> Option<u64> {
     let (_, _, sb) = read_superblock(f, offset)?;
     let l = layout(&sb).ok()?;
-    let bitmap = l.log_end.checked_sub(1 + MIN_LOG_BLOCKS)?;
+    // The journal's start is a 16-bit block_run field, so the bitmap ends below block 65535.
+    let bitmap = (l.log_end - 1 - journal_floor(&sb)).min(u16::MAX as u64 - 1);
     let ags = bitmap / sb.blocks_per_ag as u64;
     // The superblock parser caps a volume at 2^40 blocks.
     Some((ags * l.ag_blocks).min(1 << 40) * l.bs)
@@ -114,19 +142,17 @@ pub fn resize_bfs_in_place<F: Read + Write + Seek>(
         return Ok(true);
     }
     if sb.flags != BFS_CLEAN || !sb.log_is_empty() {
-        return Err(FilesystemError::InvalidData(
-            "BFS: the volume was not unmounted cleanly; boot BeOS and shut it down first".into(),
-        ));
+        return Err(FilesystemError::InvalidData(NOT_CLEAN.into()));
     }
     let new_ags = new_blocks.div_ceil(l.ag_blocks);
     let new_bitmap = new_ags * sb.blocks_per_ag as u64;
     let new_log_start = 1 + new_bitmap;
     let limit = bfs_grow_limit(f, offset).unwrap_or(0);
-    let too_big = new_log_start + MIN_LOG_BLOCKS > l.log_end || new_log_start > u16::MAX as u64;
+    let keep = journal_floor(&sb);
+    let too_big = new_log_start + keep > l.log_end || new_log_start > u16::MAX as u64;
     if too_big || new_blocks > 1 << 40 {
         return Err(FilesystemError::InvalidData(format!(
-            "BFS: this volume grows to at most {} bytes ({MIN_LOG_BLOCKS} journal blocks left)",
-            limit
+            "BFS: this volume grows to at most {limit} bytes ({keep} journal blocks left)"
         )));
     }
     let new_log_len = l.log_end - new_log_start;
@@ -190,9 +216,13 @@ fn last_used_block(bitmap: &[u8], e: BfsEndian, blocks: u64) -> u64 {
 
 /// The smallest size the volume at `offset` shrinks to: its last used block, and the
 /// bitmap that still leaves the journal's end where it is.
+/// `None` on a volume not unmounted cleanly, whose bitmap may lag allocations in its journal.
 pub fn bfs_shrink_floor<F: Read + Seek>(f: &mut F, offset: u64) -> Option<u64> {
     let (_, _, sb) = read_superblock(f, offset)?;
     let l = layout(&sb).ok()?;
+    if sb.flags != BFS_CLEAN || !sb.log_is_empty() {
+        return None;
+    }
     let mut map = vec![0u8; (l.bitmap_blocks * l.bs) as usize];
     f.seek(SeekFrom::Start(offset + l.bs)).ok()?;
     f.read_exact(&mut map).ok()?;

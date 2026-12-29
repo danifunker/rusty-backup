@@ -174,3 +174,72 @@ fn something_that_is_not_bfs_is_left_alone() {
     let mut c = std::io::Cursor::new(vec![0u8; 4 * MIB as usize]);
     assert!(!resize_bfs_in_place(&mut c, 0, 8 * MIB, &mut |_| {}).unwrap());
 }
+
+/// Cut the volume's journal to `len` blocks, freeing the rest, as a mkfs with a short log would.
+fn shorten_journal(path: &std::path::Path, len: u16) {
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let (at, mut raw, sb) = read_superblock(&mut f, 0).unwrap();
+    let l = layout(&sb).unwrap();
+    let e = sb.endian;
+    let mut map = vec![0u8; (l.bitmap_blocks * l.bs) as usize];
+    f.seek(SeekFrom::Start(l.bs)).unwrap();
+    f.read_exact(&mut map).unwrap();
+    let start = l.log_end - sb.log_blocks.len as u64;
+    for b in start + len as u64..l.log_end {
+        set_bit(&mut map, e, b, false);
+    }
+    f.seek(SeekFrom::Start(l.bs)).unwrap();
+    f.write_all(&map).unwrap();
+    let run = BlockRun {
+        len,
+        ..sb.log_blocks
+    };
+    run.write(e, &mut raw, 88);
+    let freed = sb.log_blocks.len as i64 - len as i64;
+    e.put_i64(&mut raw, 56, sb.used_blocks - freed);
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.write_all(&raw).unwrap();
+}
+
+#[test]
+fn a_journal_shorter_than_the_floor_keeps_its_length() {
+    for endian in [BfsEndian::Big, BfsEndian::Little] {
+        let (tmp, files) = volume(endian);
+        shorten_journal(tmp.path(), 1024);
+        let before = check(tmp.path(), &files);
+        // A new group's bitmap block would come out of a journal already under the floor.
+        let limit = bfs_grow_limit(&mut File::open(tmp.path()).unwrap(), 0).unwrap();
+        assert_eq!(limit, 72 * MIB);
+        let err = resize(tmp.path(), 80 * MIB).unwrap_err().to_string();
+        assert!(err.contains("1024 journal blocks"), "{err}");
+        // Inside the last group the journal stays as it is, so both ways work.
+        assert!(resize(tmp.path(), 71 * MIB).unwrap());
+        assert_eq!(check(tmp.path(), &files).num_blocks, 71 * 1024);
+        assert!(resize(tmp.path(), 72 * MIB).unwrap());
+        let back = check(tmp.path(), &files);
+        assert_eq!(back.log_blocks, before.log_blocks);
+        assert_eq!(back.num_blocks, before.num_blocks);
+    }
+}
+
+#[test]
+fn a_dirty_volume_has_no_shrink_floor_and_says_why_it_cannot_resize() {
+    let (tmp, _) = volume(BfsEndian::Little);
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tmp.path())
+        .unwrap();
+    assert!(bfs_resize_blocker(&mut f, 0).is_none());
+    f.seek(SeekFrom::Start(512 + 104)).unwrap();
+    f.write_all(&7i64.to_le_bytes()).unwrap();
+    assert!(bfs_shrink_floor(&mut f, 0).is_none());
+    let why = bfs_resize_blocker(&mut f, 0).unwrap();
+    assert!(why.contains("unmounted cleanly"), "{why}");
+    let mut fs = BfsFilesystem::open(f, 0).unwrap();
+    assert_eq!(fs.last_data_byte().unwrap(), 72 * MIB);
+}

@@ -386,7 +386,11 @@ bare big-endian volume with 1 KiB blocks and the stock 2,048-block journal):
 
 The last row separates the two: same size, shorter journal, hangs. So the resize keeps at least
 1,536 journal blocks (`MIN_LOG_BLOCKS`, three quarters of BeOS's stock journal), which puts a stock
-1 KiB-block volume's ceiling at 4,352 MiB. A 2 GiB filesystem inside an 8,448 MiB disk image boots,
+1 KiB-block volume's ceiling at 4,352 MiB. A volume whose journal is already shorter than that keeps
+its own length (it booted with it), so it resizes only within its last allocation group or down.
+A restore to a bigger disk stops the volume at the ceiling and leaves the rest of the partition
+unused; Resize Image and `rb-cli resize` refuse a size past it. A volume that was not unmounted
+cleanly is not resized, and its backup is not trimmed, since its bitmap may lag its journal. A 2 GiB filesystem inside an 8,448 MiB disk image boots,
 so the core's SCSI disk and BeOS's driver handle the bigger device.
 
 The BeOS Deskbar freezes when its Applications submenu opens, on the original 256 MiB disk as

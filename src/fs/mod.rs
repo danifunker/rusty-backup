@@ -300,9 +300,42 @@ pub fn resize_filesystem_for(
         fs_fep::fep::resize_fep_in_place(file, partition_offset, new_size_bytes, log_cb)?;
     }
     if detected == "bfs" {
-        fs_unix::bfs_resize::resize_bfs_in_place(file, partition_offset, new_size_bytes, log_cb)?;
+        if let Some(size) = bfs_resize_target(file, partition_offset, new_size_bytes, log_cb) {
+            fs_unix::bfs_resize::resize_bfs_in_place(file, partition_offset, size, log_cb)?;
+        }
     }
     Ok(())
+}
+
+/// What a BFS resize to `new_size_bytes` does: a grow it cannot make in full stops at its limit,
+/// or leaves the volume as it is, since a volume smaller than its partition is still whole.
+fn bfs_resize_target(
+    file: &mut (impl Read + Seek),
+    partition_offset: u64,
+    new_size_bytes: u64,
+    log_cb: &mut impl FnMut(&str),
+) -> Option<u64> {
+    use fs_unix::bfs_resize::{bfs_grow_limit, bfs_resize_blocker, bfs_volume_bytes};
+    let current = bfs_volume_bytes(file, partition_offset)?;
+    if new_size_bytes <= current {
+        return Some(new_size_bytes);
+    }
+    if let Some(why) = bfs_resize_blocker(file, partition_offset) {
+        log_cb(&format!(
+            "{why}; left at its size inside the larger partition"
+        ));
+        return None;
+    }
+    let limit = bfs_grow_limit(file, partition_offset)?;
+    if new_size_bytes > limit {
+        log_cb(&format!(
+            "BFS: grown to {}, the most it reaches with its journal kept; the rest of the \
+             partition is unused",
+            disk_core::display::format_size(limit)
+        ));
+        return (limit > current).then_some(limit);
+    }
+    Some(new_size_bytes)
 }
 
 /// The CP/M parameters of the +3DOS partition at `offset`, from its IDEDOS entry's XDPB.
@@ -378,7 +411,7 @@ pub fn grow_limit_for(
     if let Some(l) = fs_unix::bfs_resize::bfs_grow_limit(file, partition_offset) {
         return Ok(Some((
             l,
-            "what its bitmap reaches with 1,536 journal blocks left",
+            "what its bitmap reaches with 1,536 journal blocks (or its own, if fewer) left",
         )));
     }
     Ok(None)
@@ -494,6 +527,13 @@ pub fn in_place_resize_support<R: Read + Seek>(
     {
         return InPlaceResize::Unsupported("UFS (this volume cannot grow; see the reason given)");
     }
+    if detected == "bfs"
+        && fs_unix::bfs_resize::bfs_resize_blocker(reader, partition_offset).is_some()
+    {
+        return InPlaceResize::Unsupported(
+            "BFS (this volume cannot be resized; see the reason given)",
+        );
+    }
     if IN_PLACE_RESIZABLE.contains(&detected) {
         // The pretty name if we have one, else the detector's own token.
         return InPlaceResize::Supported(fs_display_name(detected));
@@ -524,6 +564,7 @@ pub fn in_place_resize_reason<R: Read + Seek>(
             .map(|why| format!("UFS: {why}")),
         "ods" => fs_dec::ods::resize::ods_grow_blocker(reader, partition_offset)
             .map(|why| format!("Files-11: {why}")),
+        "bfs" => fs_unix::bfs_resize::bfs_resize_blocker(reader, partition_offset),
         _ => None,
     }
 }
