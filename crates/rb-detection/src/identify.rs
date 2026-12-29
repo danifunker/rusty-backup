@@ -191,3 +191,68 @@ fn vxfs_layout<R: Read + Seek>(r: &mut R, offset: u64) -> Option<u32> {
         u32::from_le_bytes(b)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn fat() -> Vec<u8> {
+        fs_pc::fat::create_blank_fat(8 * MIB, Some("RBTEST")).unwrap()
+    }
+
+    #[test]
+    fn a_bare_fat_volume_is_the_whole_disk() {
+        let d = identify(&mut Cursor::new(fat())).unwrap();
+        assert_eq!(d.volumes.len(), 1);
+        let v = &d.volumes[0];
+        assert_eq!(v.role, Role::WholeDisk);
+        assert_eq!(v.fs.map(|f| f.kind), Some(FsKind::Fat));
+        assert_eq!(
+            v.place,
+            Place::Bytes {
+                offset: 0,
+                len: 8 * MIB
+            }
+        );
+    }
+
+    #[test]
+    fn an_mbr_partition_is_found_where_its_entry_says() {
+        let vol = fat();
+        let mut img = vec![0u8; MIB as usize];
+        let e = 446;
+        img[e + 4] = 0x06;
+        img[e + 8..e + 12].copy_from_slice(&2048u32.to_le_bytes());
+        img[e + 12..e + 16].copy_from_slice(&((vol.len() as u32) / 512).to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        img.extend_from_slice(&vol);
+        let d = identify(&mut Cursor::new(img)).unwrap();
+        assert_eq!(d.table.type_name(), "MBR");
+        let v = &d.volumes[0];
+        assert_eq!(v.role, Role::Partition);
+        assert_eq!(
+            v.place,
+            Place::Bytes {
+                offset: MIB,
+                len: 8 * MIB
+            }
+        );
+        assert_eq!(v.fs.map(|f| f.kind), Some(FsKind::Fat));
+        assert_eq!(
+            v.fs.and_then(|f| f.kind.family()),
+            Some(crate::kind::Family::Pc)
+        );
+    }
+
+    #[test]
+    fn noise_is_an_error_not_a_guess() {
+        let noise: Vec<u8> = (0..4 * MIB)
+            .map(|i| (i * 2_654_435_761 >> 13) as u8)
+            .collect();
+        assert!(identify(&mut Cursor::new(noise)).is_err());
+    }
+}

@@ -1101,4 +1101,4 @@ Support me on ko-fi!
 
 ## License
 
-AGPL-3.0 — see `LICENSE`.
+AGPL-3.0 — see `LICENSE`. The format code lives in MIT-licensed crates under `crates/` (two are GPL-2.0-only: `fs-hpfs` and `fs-adfs`), published on crates.io; [`rb-detection`](crates/rb-detection) tells another program what is on a disk image.
