@@ -1,0 +1,436 @@
+adam/eos.ddp.zst	None	fs0=Adam EOS
+adam/eos.ddp.zst	row	0	Adam EOS	0x00	0	262144	-	-	Adam EOS
+adam/eos.dsk.zst	None	fs0=Adam EOS
+adam/eos.dsk.zst	row	0	Adam EOS	0x00	0	163840	-	-	Adam EOS
+aff/lzma.aff.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (280202 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x8531	fs0=unknown
+aff/plain.aff.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (5244099 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xA00D	fs0=unknown
+aff/zlib.aff.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (803402 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x6FCF	fs0=unknown
+anchor_atom_FROGGER.atm.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (4886 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x4332	fs0=unknown
+anchor_atom_INVADER.atm.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (4886 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xB002	fs0=unknown
+anchor_cpc_ManicMiner.dsk.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (194816 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+anchor_mister_BLANK_disk_X68000.D88.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1281968 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x000F	fs0=unknown
+anchor_mister_GamesCart.mdv.zst	None	fs0=qdos_mdv
+anchor_mister_GamesCart.mdv.zst	row	0	qdos_mdv	0x00	0	174930	-	-	qdos_mdv
+anchor_mister_crazy.mdv.zst	None	fs0=qdos_mdv
+anchor_mister_crazy.mdv.zst	row	0	qdos_mdv	0x00	0	174930	-	-	qdos_mdv
+atari/dos2-dd.atr.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (183952 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+atari/mydos-big.atr.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (736912 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+atari/mydos-dd.atr.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (183952 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+atari/sparta-dd.atr.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (183952 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+bk/mkdos.img.zst	None	fs0=BK MicroDOS
+bk/mkdos.img.zst	row	0	BK MicroDOS	0x00	0	819200	-	-	BK MicroDOS
+cbm_fsck_1541_base.d64.zst	None	fs0=cbmdos
+cbm_fsck_1541_base.d64.zst	row	0	CBM DOS	0x00	0	174848	-	-	cbmdos
+cbm_fsck_1541_freecount.d64.zst	None	fs0=cbmdos
+cbm_fsck_1541_freecount.d64.zst	row	0	CBM DOS	0x00	0	174848	-	-	cbmdos
+cbm_fsck_1541_leak.d64.zst	None	fs0=cbmdos
+cbm_fsck_1541_leak.d64.zst	row	0	CBM DOS	0x00	0	174848	-	-	cbmdos
+cbm_fsck_1541_usedfree.d64.zst	None	fs0=cbmdos
+cbm_fsck_1541_usedfree.d64.zst	row	0	CBM DOS	0x00	0	174848	-	-	cbmdos
+cbm_fsck_1571_base.d71.zst	None	fs0=cbmdos
+cbm_fsck_1571_base.d71.zst	row	0	CBM DOS	0x00	0	349696	-	-	cbmdos
+cbm_fsck_1571_freecount.d71.zst	None	fs0=cbmdos
+cbm_fsck_1571_freecount.d71.zst	row	0	CBM DOS	0x00	0	349696	-	-	cbmdos
+cbm_fsck_1581_base.d81.zst	None	fs0=cbmdos
+cbm_fsck_1581_base.d81.zst	row	0	CBM DOS	0x00	0	819200	-	-	cbmdos
+cbm_fsck_1581_freecount.d81.zst	None	fs0=cbmdos
+cbm_fsck_1581_freecount.d81.zst	row	0	CBM DOS	0x00	0	819200	-	-	cbmdos
+cbm_fsck_8050_base.d80.zst	None	fs0=cbmdos
+cbm_fsck_8050_base.d80.zst	row	0	CBM DOS	0x00	0	533248	-	-	cbmdos
+cbm_fsck_8050_freecount.d80.zst	None	fs0=cbmdos
+cbm_fsck_8050_freecount.d80.zst	row	0	CBM DOS	0x00	0	533248	-	-	cbmdos
+cbm_fsck_8250_base.d82.zst	None	fs0=cbmdos
+cbm_fsck_8250_base.d82.zst	row	0	CBM DOS	0x00	0	1066496	-	-	cbmdos
+cbm_fsck_8250_freecount.d82.zst	None	fs0=cbmdos
+cbm_fsck_8250_freecount.d82.zst	row	0	CBM DOS	0x00	0	1066496	-	-	cbmdos
+cpm/ampro_400k.img.zst	None	fs0=unknown
+cpm/ampro_400k.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/ampro_800k.img.zst	None	fs0=unknown
+cpm/ampro_800k.img.zst	row	0	Unknown	0x00	0	819200	-	-	unknown
+cpm/bondwell_12.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (184320 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/bondwell_14.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (368640 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/cpm86_1440k.img.zst	None	fs0=unknown
+cpm/cpm86_1440k.img.zst	row	0	Unknown	0x00	0	1474560	-	-	unknown
+cpm/cpm86_160k.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (163840 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/cpm86_320k.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (327680 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/cpm86_720k.img.zst	None	fs0=unknown
+cpm/cpm86_720k.img.zst	row	0	Unknown	0x00	0	737280	-	-	unknown
+cpm/dec_rx50.img.zst	None	fs0=unknown
+cpm/dec_rx50.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/dreamdisk_80.img.zst	None	fs0=unknown
+cpm/dreamdisk_80.img.zst	row	0	Unknown	0x00	0	819200	-	-	unknown
+cpm/epson_qx10.img.zst	None	fs0=unknown
+cpm/epson_qx10.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/intel_mds_dd.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (512512 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/kaypro_4.img.zst	None	fs0=unknown
+cpm/kaypro_4.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/kaypro_ii.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (204800 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/memotech_03.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (326144 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/memotech_07.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (652288 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/microbee_40.img.zst	None	fs0=unknown
+cpm/microbee_40.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/mkcpm.sh	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1319 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x2020	fs0=unknown
+cpm/morrow_md3.img.zst	None	fs0=unknown
+cpm/morrow_md3.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/nc200.img.zst	None	fs0=unknown
+cpm/nc200.img.zst	row	0	Unknown	0x00	0	737280	-	-	unknown
+cpm/northstar_dsdd.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (358400 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/northstar_ssdd.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (179200 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/osborne_1.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (204800 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/osborne_1_sd.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (102400 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/osborne_4.img.zst	None	fs0=unknown
+cpm/osborne_4.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/p112.img.zst	None	fs0=unknown
+cpm/p112.img.zst	row	0	Unknown	0x00	0	1474560	-	-	unknown
+cpm/pcw_720k.img.zst	None	fs0=unknown
+cpm/pcw_720k.img.zst	row	0	Unknown	0x00	0	737280	-	-	unknown
+cpm/rml_380z.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (81920 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/robotron_1715.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (204800 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/svi_707.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (174080 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/timex_fdd3000.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (163840 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/visual_1050.img.zst	None	fs0=unknown
+cpm/visual_1050.img.zst	row	0	Unknown	0x00	0	409600	-	-	unknown
+cpm/z100_dsdd.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (327680 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm/z100_ssdd.img.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (163840 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+cpm_ibm3740_cpmug054.img.zst	None	fs0=unknown
+cpm_ibm3740_cpmug054.img.zst	row	0	Unknown	0x00	0	256256	-	-	unknown
+cramfs/be.cramfs.zst	None	fs0=cramfs
+cramfs/be.cramfs.zst	row	0	cramfs	0x00	0	24576	-	-	cramfs
+cramfs/blk8k.cramfs.zst	None	fs0=cramfs
+cramfs/blk8k.cramfs.zst	row	0	cramfs	0x00	0	24576	-	-	cramfs
+cramfs/le.cramfs.zst	None	fs0=cramfs
+cramfs/le.cramfs.zst	row	0	cramfs	0x00	0	24576	-	-	cramfs
+cramfs/padded.cramfs.zst	None	fs0=cramfs
+cramfs/padded.cramfs.zst	row	0	cramfs	0x00	0	24576	-	-	cramfs
+dart/lzh_chunk0.bin	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (3047 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xCB90	fs0=unknown
+ddo/ez-drive.img.zst	EZ-Drive	fs0=unknown
+ddo/ez-drive.img.zst	row	0	FAT16 (>32MB)	0x06	32256	8388608	-	-	fat
+ddo/ez-drive.img.zst	row	1	Extended	0x05	8420864	6323712	-	ext	unknown
+ddo/ez-drive.img.zst	row	4	FAT16 (>32MB)	0x06	8453120	6291456	-	-	fat
+ddo/mkddo.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1451 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x7972	fs0=unknown
+ddo/ontrack.img.zst	OnTrack Disk Manager	fs0=unknown
+ddo/ontrack.img.zst	row	0	FAT16 (>32MB)	0x06	64512	8388608	-	-	fat
+ddo/ontrack.img.zst	row	1	Extended	0x05	8453120	6323712	-	ext	unknown
+ddo/ontrack.img.zst	row	4	FAT16 (>32MB)	0x06	8485376	6291456	-	-	fat
+dump/runs.dump.zst	None	fs0=dump
+dump/runs.dump.zst	row	0	dump	0x00	0	4638720	-	-	dump
+dump/tree-zlib.dump.zst	None	fs0=dump
+dump/tree-zlib.dump.zst	row	0	dump	0x00	0	80896	-	-	dump
+dump/tree.dump.zst	None	fs0=dump
+dump/tree.dump.zst	row	0	dump	0x00	0	1259520	-	-	dump
+early-linux/extfs.img.zst	None	fs0=extfs
+early-linux/extfs.img.zst	row	0	extfs	0x00	0	354304	-	-	extfs
+early-linux/mkearly.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (4900 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x3120	fs0=unknown
+early-linux/xiafs-1k.img.zst	None	fs0=xiafs
+early-linux/xiafs-1k.img.zst	row	0	xiafs	0x00	0	355328	-	-	xiafs
+early-linux/xiafs-4k.img.zst	None	fs0=xiafs
+early-linux/xiafs-4k.img.zst	row	0	xiafs	0x00	0	4685824	-	-	xiafs
+erofs/blocks.erofs.zst	None	fs0=erofs
+erofs/blocks.erofs.zst	row	0	erofs	0x00	0	81920	-	-	erofs
+erofs/mkpacked.sh	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1856 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x6E61	fs0=unknown
+erofs/packed/allfrag.erofs.zst	None	fs0=erofs
+erofs/packed/allfrag.erofs.zst	row	0	erofs	0x00	0	131072	-	-	erofs
+erofs/packed/b1k.erofs.zst	None	fs0=erofs
+erofs/packed/b1k.erofs.zst	row	0	erofs	0x00	0	160768	-	-	erofs
+erofs/packed/chunk.erofs.zst	None	fs0=erofs
+erofs/packed/chunk.erofs.zst	row	0	erofs	0x00	0	380928	-	-	erofs
+erofs/packed/dedupe.erofs.zst	None	fs0=erofs
+erofs/packed/dedupe.erofs.zst	row	0	erofs	0x00	0	122880	-	-	erofs
+erofs/packed/deflate.erofs.zst	None	fs0=erofs
+erofs/packed/deflate.erofs.zst	row	0	erofs	0x00	0	110592	-	-	erofs
+erofs/packed/dirz.erofs.zst	None	fs0=erofs
+erofs/packed/dirz.erofs.zst	row	0	erofs	0x00	0	163840	-	-	erofs
+erofs/packed/frag.erofs.zst	None	fs0=erofs
+erofs/packed/frag.erofs.zst	row	0	erofs	0x00	0	114688	-	-	erofs
+erofs/packed/legacy.erofs.zst	None	fs0=erofs
+erofs/packed/legacy.erofs.zst	row	0	erofs	0x00	0	163840	-	-	erofs
+erofs/packed/lz4.erofs.zst	None	fs0=erofs
+erofs/packed/lz4.erofs.zst	row	0	erofs	0x00	0	159744	-	-	erofs
+erofs/packed/lz4hc.erofs.zst	None	fs0=erofs
+erofs/packed/lz4hc.erofs.zst	row	0	erofs	0x00	0	135168	-	-	erofs
+erofs/packed/lzma.erofs.zst	None	fs0=erofs
+erofs/packed/lzma.erofs.zst	row	0	erofs	0x00	0	86016	-	-	erofs
+erofs/packed/multi.erofs.zst	None	fs0=erofs
+erofs/packed/multi.erofs.zst	row	0	erofs	0x00	0	151552	-	-	erofs
+erofs/packed/tail.erofs.zst	None	fs0=erofs
+erofs/packed/tail.erofs.zst	row	0	erofs	0x00	0	135168	-	-	erofs
+erofs/packed/zstd.erofs.zst	None	fs0=erofs
+erofs/packed/zstd.erofs.zst	row	0	erofs	0x00	0	81920	-	-	erofs
+erofs/packed.crc32	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (684 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x6566	fs0=unknown
+erofs/plain.erofs.zst	None	fs0=erofs
+erofs/plain.erofs.zst	row	0	erofs	0x00	0	69632	-	-	erofs
+ewf/encase5.E01.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (95855 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+ewf/ftk.E01.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (118467 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+ewf/split.E01.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1477249 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+ewf/split.E02.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1476601 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+ewf/split.E03.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1476601 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+ewf/split.E04.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1476601 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+ewf/split.E05.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (396521 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+ext-journal/ext3_1k.img.zst	None	fs0=ext
+ext-journal/ext3_1k.img.zst	row	0	ext	0x00	0	25165824	-	-	ext
+ext-journal/ext4_4k.img.zst	None	fs0=ext
+ext-journal/ext4_4k.img.zst	row	0	ext	0x00	0	25165824	-	-	ext
+ext-journal/ext4_datajournal.img.zst	None	fs0=ext
+ext-journal/ext4_datajournal.img.zst	row	0	ext	0x00	0	25165824	-	-	ext
+ext-journal/ext4_nocsum.img.zst	None	fs0=ext
+ext-journal/ext4_nocsum.img.zst	row	0	ext	0x00	0	25165824	-	-	ext
+ext-journal/ext4_orphanfile.img.zst	None	fs0=ext
+ext-journal/ext4_orphanfile.img.zst	row	0	ext	0x00	0	25165824	-	-	ext
+f2fs/f2fs.img.zst	None	fs0=f2fs
+f2fs/f2fs.img.zst	row	0	f2fs	0x00	0	67108864	-	-	f2fs
+gfs2/gfs2.img.zst	None	fs0=gfs2
+gfs2/gfs2.img.zst	row	0	gfs2	0x00	0	67108864	-	-	gfs2
+isis/dd.img.zst	None	fs0=ISIS-II
+isis/dd.img.zst	row	0	ISIS-II	0x00	0	512512	-	-	ISIS-II
+isis/sd.img.zst	None	fs0=ISIS-II
+isis/sd.img.zst	row	0	ISIS-II	0x00	0	256256	-	-	ISIS-II
+jffs2/be.jffs2.zst	None	fs0=jffs2
+jffs2/be.jffs2.zst	row	0	jffs2	0x00	0	16384	-	-	jffs2
+jffs2/le.jffs2.zst	None	fs0=jffs2
+jffs2/le.jffs2.zst	row	0	jffs2	0x00	0	16384	-	-	jffs2
+jffs2/lzo.jffs2.zst	None	fs0=jffs2
+jffs2/lzo.jffs2.zst	row	0	jffs2	0x00	0	36504	-	-	jffs2
+jffs2/none.jffs2.zst	None	fs0=jffs2
+jffs2/none.jffs2.zst	row	0	jffs2	0x00	0	53756	-	-	jffs2
+jffs2/rtime.jffs2.zst	None	fs0=jffs2
+jffs2/rtime.jffs2.zst	row	0	jffs2	0x00	0	16384	-	-	jffs2
+md/parts.img.zst	MBR	fs0=unknown
+md/parts.img.zst	row	0	Linux RAID	0xfd	1048576	8388608	-	-	unknown
+md/parts.img.zst	row	1	Linux RAID	0xfd	9437184	8388608	-	-	unknown
+md/parts.img.zst	row	2	Linux RAID	0xfd	17825792	8388608	-	-	ext
+md/parts.img.zst	row	3	Linux RAID	0xfd	26214400	8388608	-	-	ext
+md/parts.img.zst	row	1000	Linux md mirror (RAID-1)	0x00	2097152	7340032	MD-RUNS:2097152+7340032	-	ext
+md/parts.img.zst	row	1001	Linux md parity (RAID-5)	0x00	9437184	8388608	LVM-UNAVAILABLE:this is disk 1 of 3 of the Linux RAID-5 array "parity"; all of them are needed to read it	-	unknown
+md/parts.img.zst	row	1002	Linux md ten (RAID-10)	0x00	17825792	7864320	MD-RUNS:17825792+7864320	-	ext
+md/parts.img.zst	row	1003	Linux md md4 (RAID-0)	0x00	26214400	8388608	LVM-UNAVAILABLE:this is disk 1 of 2 of the Linux RAID-0 array "md4"; all of them are needed to read it	-	ext
+md/whole-lvm.img.zst	None	fs0=unknown
+md/whole-lvm.img.zst	row	0	Linux RAID	0x00	0	19922944	-	-	unknown
+md/whole-lvm.img.zst	row	1000	LVM2 fixvg/root	0x00	8388608	6291456	MD-RUNS:8388608+3145728,2097152+3145728	-	ext
+md/whole-lvm.img.zst	row	1001	LVM2 fixvg/swap	0x00	5242880	2097152	MD-RUNS:5242880+2097152	-	unknown
+md/whole-lvm.img.zst	row	1002	LVM2 fixvg/pool	0x00	2097152	2097152	LVM-UNAVAILABLE:pool: thin-pool volumes are not supported	-	unknown
+mk8bit.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (28666 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x2020	fs0=unknown
+n88/basic-2d.d88.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (348848 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+n88/basic-2hd.d88.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1086448 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x000C	fs0=unknown
+nilfs2/nilfs2.img.zst	None	fs0=nilfs2
+nilfs2/nilfs2.img.zst	row	0	nilfs2	0x00	0	140509184	-	-	nilfs2
+ocfs2/ocfs2.img.zst	None	fs0=ocfs2
+ocfs2/ocfs2.img.zst	row	0	ocfs2	0x00	0	67108864	-	-	ocfs2
+omfs/mkomfs.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (3446 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x3030	fs0=unknown
+omfs/omfs.img.zst	None	fs0=omfs
+omfs/omfs.img.zst	row	0	omfs	0x00	0	4194304	-	-	omfs
+optical/hybrid_rsrc.iso.zst	APM	fs0=unknown
+optical/hybrid_rsrc.iso.zst	row	1	Apple_HFS (DiscRecording 9.0.3d5)	0x00	221184	114688	Apple_HFS	-	unknown
+optical/rock_ridge.iso.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (407552 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+oric/sedoric.dsk.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (537856 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+oric/sedoric.img.zst	None	fs0=Sedoric
+oric/sedoric.img.zst	row	0	Sedoric	0x00	0	365568	-	-	Sedoric
+pc98/disk.hdi.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (26882048 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+pc98/disk.nhd.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (26878464 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+pc98/mkpc98.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1534 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x2922	fs0=unknown
+pc98/virtual98.hdd.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (26878172 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+romfs/fs.romfs.zst	None	fs0=romfs
+romfs/fs.romfs.zst	row	0	romfs	0x00	0	22528	-	-	romfs
+rt11/mkrt11.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1155 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x5B67	fs0=unknown
+rt11/rx02-two-files.dsk.zst	None	fs0=rt11
+rt11/rx02-two-files.dsk.zst	row	0	rt11	0x00	0	505856	-	-	rt11
+sam/files.mgt.zst	None	fs0=SAMDOS
+sam/files.mgt.zst	row	0	SAMDOS	0x00	0	819200	-	-	SAMDOS
+sgi/efs_small.img.zst	None	fs0=efs
+sgi/efs_small.img.zst	row	0	EFS	0x00	0	4194304	-	-	efs
+sgi/irix_volhdr.bin	SGI	fs0=unknown
+sgi/irix_volhdr.bin	row	0	SGI XFS	0xa0	136314880	100526981120	-	-	unknown
+sgi/xfs_irix65_dirty_log.img.zst	None	fs0=xfs
+sgi/xfs_irix65_dirty_log.img.zst	row	0	XFS	0x00	0	132120576	-	-	xfs
+sgi/xfs_irix65_recovered.img.zst	None	fs0=xfs
+sgi/xfs_irix65_recovered.img.zst	row	0	XFS	0x00	0	132120576	-	-	xfs
+sgi/xfs_irix65_root_log.img.zst	None	fs0=xfs
+sgi/xfs_irix65_root_log.img.zst	row	0	XFS	0x00	0	4158652416	-	-	xfs
+sgi/xfs_v2_dir2_small.img.zst	None	fs0=xfs
+sgi/xfs_v2_dir2_small.img.zst	row	0	XFS	0x00	0	536870912	-	-	xfs
+sgi/xfs_v4_dirty_log.img.zst	None	fs0=xfs
+sgi/xfs_v4_dirty_log.img.zst	row	0	XFS	0x00	0	314572800	-	-	xfs
+sgi/xfs_v4_dirty_log_quota.img.zst	None	fs0=xfs
+sgi/xfs_v4_dirty_log_quota.img.zst	row	0	XFS	0x00	0	314572800	-	-	xfs
+sgi/xfs_v4_dirty_log_unlinked.img.zst	None	fs0=xfs
+sgi/xfs_v4_dirty_log_unlinked.img.zst	row	0	XFS	0x00	0	314572800	-	-	xfs
+sgi/xfs_v4_mkfs_dirforms.img.zst	None	fs0=xfs
+sgi/xfs_v4_mkfs_dirforms.img.zst	row	0	XFS	0x00	0	335544320	-	-	xfs
+sgi/xfs_v5_dirty_log.img.zst	None	fs0=xfs
+sgi/xfs_v5_dirty_log.img.zst	row	0	XFS	0x00	0	314572800	-	-	xfs
+sgi/xfs_v5_dirty_log_quota.img.zst	None	fs0=xfs
+sgi/xfs_v5_dirty_log_quota.img.zst	row	0	XFS	0x00	0	314572800	-	-	xfs
+sgi/xfs_v5_mkfs_dirforms.img.zst	None	fs0=xfs
+sgi/xfs_v5_mkfs_dirforms.img.zst	row	0	XFS	0x00	0	335544320	-	-	xfs
+sgi/xfs_v5_modern_small.img.zst	None	fs0=xfs
+sgi/xfs_v5_modern_small.img.zst	row	0	XFS	0x00	0	314572800	-	-	xfs
+sharp/mz.img.zst	None	fs0=Sharp MZ
+sharp/mz.img.zst	row	0	Sharp MZ	0x00	0	327680	-	-	Sharp MZ
+spectrum/cart.mdr.zst	None	fs0=ZX Microdrive
+spectrum/cart.mdr.zst	row	0	ZX Microdrive	0x00	0	137923	-	-	ZX Microdrive
+spectrum/files.scl.zst	None	fs0=TR-DOS SCL
+spectrum/files.scl.zst	row	0	TR-DOS SCL	0x00	0	7479	-	-	TR-DOS SCL
+spectrum/opus-ds.opd.zst	None	fs0=Opus Discovery
+spectrum/opus-ds.opd.zst	row	0	Opus Discovery	0x00	0	368640	-	-	Opus Discovery
+spectrum/opus-ss.opd.zst	None	fs0=Opus Discovery
+spectrum/opus-ss.opd.zst	row	0	Opus Discovery	0x00	0	184320	-	-	Opus Discovery
+squashfs/lzo.squashfs.zst	None	fs0=squashfs
+squashfs/lzo.squashfs.zst	row	0	squashfs	0x00	0	36864	-	-	squashfs
+tap/ansi.tap.zst	None	fs0=SIMH tape
+tap/ansi.tap.zst	row	0	SIMH tape	0x00	0	7902	-	-	SIMH tape
+tap/ibm.tap.zst	None	fs0=SIMH tape
+tap/ibm.tap.zst	row	0	SIMH tape	0x00	0	7902	-	-	SIMH tape
+tap/mktap.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (2391 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x7465	fs0=unknown
+tap/unix.tap.zst	None	fs0=SIMH tape
+tap/unix.tap.zst	row	0	SIMH tape	0x00	0	52822	-	-	SIMH tape
+td0-cqm/disk.cqm.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (377153 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x3030	fs0=unknown
+td0-cqm/packed.td0.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (48683 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xB00C	fs0=unknown
+td0-cqm/plain.td0.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (391635 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x3020	fs0=unknown
+test_apfs.img.zst	None	fs0=apfs
+test_apfs.img.zst	row	0	APFS	0x00	0	25124864	-	-	apfs
+test_apfs_deep_catalog.img.zst	None	fs0=apfs
+test_apfs_deep_catalog.img.zst	row	0	APFS	0x00	0	41943040	-	-	apfs
+test_apfs_encrypted.img.zst	None	fs0=apfs
+test_apfs_encrypted.img.zst	row	0	APFS	0x00	0	25124864	-	-	apfs
+test_apfs_multivolume.img.zst	None	fs0=apfs
+test_apfs_multivolume.img.zst	row	0	APFS	0x00	0	1153433600	-	-	apfs
+test_apfs_rsrc.img.zst	None	fs0=apfs
+test_apfs_rsrc.img.zst	row	0	APFS	0x00	0	16777216	-	-	apfs
+test_atari_dos2.atr.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (92176 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+test_atarist_ahdi.img.zst	AHDI	fs0=unknown
+test_atarist_ahdi.img.zst	row	0	AHDI GEM	0x01	1024	8388608	-	-	fat
+test_atarist_ahdi.img.zst	row	1	AHDI BGM	0x06	8389632	16777216	-	-	fat
+test_atarist_floppy.msa.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1411 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+test_atarist_floppy.st.zst	None	fs0=fat
+test_atarist_floppy.st.zst	row	0	FAT	0x00	0	737280	-	-	fat
+test_bbc_dfs.ssd.zst	None	fs0=acorndfs
+test_bbc_dfs.ssd.zst	row	0	Acorn DFS	0x00	0	102400	-	-	acorndfs
+test_bbc_dfs_ds.dsd.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (204800 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+test_btrfs.img.zst	None	fs0=btrfs
+test_btrfs.img.zst	row	0	btrfs	0x00	0	22020096	-	-	btrfs
+test_cbm_1541.d64.zst	None	fs0=cbmdos
+test_cbm_1541.d64.zst	row	0	CBM DOS	0x00	0	174848	-	-	cbmdos
+test_cbm_1571.g71.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (667476 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0007	fs0=unknown
+test_coco_os9_l2tools.dsk.zst	None	fs0=os9
+test_coco_os9_l2tools.dsk.zst	row	0	OS-9	0x00	0	161280	-	-	os9
+test_coco_os9l2.dsk.zst	None	fs0=os9
+test_coco_os9l2.dsk.zst	row	0	OS-9	0x00	0	161280	-	-	os9
+test_coco_rsdos.dsk.zst	None	fs0=rsdos
+test_coco_rsdos.dsk.zst	row	0	RS-DOS	0x00	0	161280	-	-	rsdos
+test_cpm_amstrad_data.dsk.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (184320 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+test_dragon_dragondos.dsk.zst	None	fs0=dragondos
+test_dragon_dragondos.dsk.zst	row	0	DragonDOS	0x00	0	184320	-	-	dragondos
+test_exfat.img.zst	None	fs0=exfat
+test_exfat.img.zst	row	0	exFAT	0x00	0	4194304	-	-	exfat
+test_ext2.img.zst	None	fs0=ext
+test_ext2.img.zst	row	0	ext	0x00	0	4194304	-	-	ext
+test_ext4.img.zst	None	fs0=ext
+test_ext4.img.zst	row	0	ext	0x00	0	16777216	-	-	ext
+test_fat12.img.zst	None	fs0=fat
+test_fat12.img.zst	row	0	FAT	0x00	0	1048576	-	-	fat
+test_fat12_freedos_superfloppy.img.zst	None	fs0=fat
+test_fat12_freedos_superfloppy.img.zst	row	0	FAT	0x00	0	1474560	-	-	fat
+test_fat16.img.zst	None	fs0=fat
+test_fat16.img.zst	row	0	FAT	0x00	0	16777216	-	-	fat
+test_fat32.img.zst	None	fs0=fat
+test_fat32.img.zst	row	0	FAT	0x00	0	16777216	-	-	fat
+test_gho_11_high.gho.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (313387 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+test_gho_11_high_pw.gho.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (313387 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+test_gho_11_sector.gho.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (43547207 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+test_gho_75_none.gho.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (430171 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+test_hfs.img.zst	None	fs0=hfs
+test_hfs.img.zst	row	0	HFS	0x00	0	819200	-	-	hfs
+test_hfsplus.img.zst	None	fs0=hfsplus
+test_hfsplus.img.zst	row	0	HFS+	0x00	0	4194304	-	-	hfsplus
+test_hfsplus_journaled_clean.img.zst	None	fs0=hfsplus
+test_hfsplus_journaled_clean.img.zst	row	0	HFS+	0x00	0	4194304	-	-	hfsplus
+test_hfsplus_journaled_dirty.img.zst	None	fs0=hfsplus
+test_hfsplus_journaled_dirty.img.zst	row	0	HFS+	0x00	0	4194304	-	-	hfsplus
+test_jfs.img.zst	None	fs0=jfs
+test_jfs.img.zst	row	0	JFS	0x00	0	16777216	-	-	jfs
+test_lvm2.img.zst	MBR	fs0=unknown
+test_lvm2.img.zst	row	0	Linux LVM	0x8e	1048576	15728640	-	-	unknown
+test_lvm2.img.zst	row	1000	LVM2 fixvg/root	0x00	8388608	6291456	LVM-RUNS:8388608+3145728,2097152+3145728	-	ext
+test_lvm2.img.zst	row	1001	LVM2 fixvg/swap	0x00	5242880	2097152	-	-	unknown
+test_lvm2.img.zst	row	1002	LVM2 fixvg/pool	0x00	2097152	2097152	LVM-UNAVAILABLE:pool: thin-pool volumes are not supported	-	unknown
+test_ntfs.img.zst	None	fs0=ntfs
+test_ntfs.img.zst	row	0	NTFS	0x00	0	2097152	-	-	ntfs
+test_pcw_format_a.dsk.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (184320 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0xE5E5	fs0=unknown
+test_prodos.hdv.zst	None	fs0=prodos
+test_prodos.hdv.zst	row	0	ProDOS	0x00	0	819200	-	-	prodos
+test_reiserfs_v3_6.img.zst	None	fs0=reiserfs
+test_reiserfs_v3_6.img.zst	row	0	ReiserFS	0x00	0	67108864	-	-	reiserfs
+test_ufs1.img.zst	None	fs0=ufs
+test_ufs1.img.zst	row	0	UFS	0x00	0	16777216	-	-	ufs
+test_ufs2.img.zst	None	fs0=ufs
+test_ufs2.img.zst	row	0	UFS	0x00	0	16777216	-	-	ufs
+test_x68000_human68k_2dd.d88.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (761008 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0008	fs0=unknown
+thomson/dd.fd.zst	None	fs0=Thomson DOS
+thomson/dd.fd.zst	row	0	Thomson DOS	0x00	0	655360	-	-	Thomson DOS
+thomson/imgtool.fd.zst	None	fs0=Thomson DOS
+thomson/imgtool.fd.zst	row	0	Thomson DOS	0x00	0	327680	-	-	Thomson DOS
+thomson/sd.fd.zst	None	fs0=Thomson DOS
+thomson/sd.fd.zst	row	0	Thomson DOS	0x00	0	81920	-	-	Thomson DOS
+trs80/ldos-sd.dmk.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (256016 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+trs80/ldos-sd.jv1.zst	None	fs0=TRSDOS
+trs80/ldos-sd.jv1.zst	row	0	TRSDOS	0x00	0	102400	-	-	TRSDOS
+trs80/ldos-sd.jv3.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (111104 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0011	fs0=unknown
+trs80/lsdos-ds.img.zst	None	fs0=TRSDOS
+trs80/lsdos-ds.img.zst	row	0	TRSDOS	0x00	0	368640	-	-	TRSDOS
+trs80/newdos-dd.dmk.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (256016 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+trs80/newdos-dd.img.zst	None	fs0=TRSDOS
+trs80/newdos-dd.img.zst	row	0	TRSDOS	0x00	0	184320	-	-	TRSDOS
+trs80/newdos-dd.jv3.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (193024 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0809	fs0=unknown
+ubifs/live-nand.ubi.zst	None	fs0=ubifs
+ubifs/live-nand.ubi.zst	row	0	ubifs	0x00	0	16777216	-	-	ubifs
+ubifs/lzo.ubifs.zst	None	fs0=ubifs
+ubifs/lzo.ubifs.zst	row	0	ubifs	0x00	0	269824	-	-	ubifs
+ubifs/none.ubifs.zst	None	fs0=ubifs
+ubifs/none.ubifs.zst	row	0	ubifs	0x00	0	333312	-	-	ubifs
+ubifs/one-volume.ubi.zst	None	fs0=ubifs
+ubifs/one-volume.ubi.zst	row	0	ubifs	0x00	0	311296	-	-	ubifs
+ubifs/two-volumes.ubi.zst	None	fs0=ubifs
+ubifs/two-volumes.ubi.zst	row	0	ubifs	0x00	0	327680	-	-	ubifs
+ubifs/zlib.ubifs.zst	None	fs0=ubifs
+ubifs/zlib.ubifs.zst	row	0	ubifs	0x00	0	253952	-	-	ubifs
+ubifs/zstd.ubifs.zst	None	fs0=ubifs
+ubifs/zstd.ubifs.zst	row	0	ubifs	0x00	0	253952	-	-	ubifs
+uwbfs/uwbfs.img.zst	None	fs0=uwbfs
+uwbfs/uwbfs.img.zst	row	0	uwbfs	0x00	0	2097152	-	-	uwbfs
+vm-disks/dynamic.vhdx.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (50331648 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/fixed.vhdx.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (93323264 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/parallels-64k.hds.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (589824 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/parallels.hds.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (7340032 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/qed-8k.qed.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (147456 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/qed.qed.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1114112 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/small-blocks.vhdx.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (14680064 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/static.vdi.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (42992640 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vm-disks/vdi.vdi.zst	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (6292480 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vmdk_split_sparse/split-s001.vmdk	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (589824 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vmdk_split_sparse/split-s002.vmdk	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (262144 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vmdk_split_sparse/split.vmdk	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (512 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x0000	fs0=unknown
+vtech/floptool.dsk.zst	None	fs0=VZ-DOS
+vtech/floptool.dsk.zst	row	0	VZ-DOS	0x00	0	99200	-	-	VZ-DOS
+vtech/imgtool.dsk.zst	None	fs0=VZ-DOS
+vtech/imgtool.dsk.zst	row	0	VZ-DOS	0x00	0	98560	-	-	VZ-DOS
+vxfs/hpux1111_lab1k.img.zst	None	fs0=vxfs
+vxfs/hpux1111_lab1k.img.zst	row	0	VxFS	0x00	0	67108864	-	-	vxfs
+vxfs/hpux1111_lab3_1k.img.zst	None	fs0=vxfs
+vxfs/hpux1111_lab3_1k.img.zst	row	0	VxFS	0x00	0	67108864	-	-	vxfs
+vxfs/hpux1111_lab8k.img.zst	None	fs0=vxfs
+vxfs/hpux1111_lab8k.img.zst	row	0	VxFS	0x00	0	134217728	-	-	vxfs
+xbox/fatx-xbox.img.zst	None	fs0=fatx
+xbox/fatx-xbox.img.zst	row	0	fatx	0x00	0	1056768	-	-	fatx
+xbox/mkfatx.py	ERR	Unrecognized media: no partition table, and no filesystem signature at offset 0 (1422 bytes). Some formats carry no signature at all (CP/M and several 8-bit floppies) - open those with `--fs-type <fs>`. Probe detail: Invalid MBR: invalid boot signature: expected 0xAA55, got 0x4678	fs0=unknown
+xbox/x360-memory-unit.bin.zst	Xbox	fs0=unknown
+xbox/x360-memory-unit.bin.zst	row	0	Xbox 360 memory unit System cache (unformatted)	0x00	0	8384512	-	-	unknown
+xbox/x360-memory-unit.bin.zst	row	1	Xbox 360 memory unit Data	0x00	8384512	1056768	-	-	fatx
+zfs/copies.img.zst	None	fs0=ZFS
+zfs/copies.img.zst	row	0	ZFS	0x00	0	67108864	-	-	ZFS
+zfs/features.img.zst	None	fs0=ZFS
+zfs/features.img.zst	row	0	ZFS	0x00	0	100663296	-	-	ZFS
+zfs/gang.img.zst	None	fs0=ZFS
+zfs/gang.img.zst	row	0	ZFS	0x00	0	67108864	-	-	ZFS
+zfs/legacy.img.zst	None	fs0=ZFS
+zfs/legacy.img.zst	row	0	ZFS	0x00	0	67108864	-	-	ZFS
+zfs/raidz.img.zst	None	fs0=ZFS
+zfs/raidz.img.zst	row	0	ZFS	0x00	0	1048576	-	-	ZFS

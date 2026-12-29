@@ -1637,6 +1637,8 @@ mod unrecognized_media_tests {
 }
 
 #[cfg(test)]
+mod detection_snapshot;
+#[cfg(test)]
 mod moved_tests;
 #[cfg(test)]
 mod relabel_tests;
