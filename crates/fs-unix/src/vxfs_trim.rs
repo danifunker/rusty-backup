@@ -755,66 +755,6 @@ pub fn shrink<R: Read + Write + Seek + Send>(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `VXFS_GROW=image:offset:blocks` grows that volume in place and prints the result.
-    #[test]
-    fn grow_from_env() {
-        let Ok(spec) = std::env::var("VXFS_GROW") else {
-            return;
-        };
-        let mut it = spec.split(':');
-        let (path, off, blocks) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .unwrap();
-        let off: u64 = off.parse().unwrap();
-        let r = grow(
-            f.try_clone().unwrap(),
-            off,
-            blocks.parse().unwrap(),
-            &mut |m| println!("{m}"),
-        );
-        println!("grow: {r:?}");
-        println!("after: {:?}", trim_info(f, off));
-    }
-
-    /// `VXFS_SHRINK=image:offset:blocks` shrinks that volume in place and prints the result.
-    #[test]
-    fn shrink_from_env() {
-        let Ok(spec) = std::env::var("VXFS_SHRINK") else {
-            return;
-        };
-        let mut it = spec.split(':');
-        let (path, off, blocks) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .unwrap();
-        let off: u64 = off.parse().unwrap();
-        println!("before: {:?}", trim_info(f.try_clone().unwrap(), off));
-        let blocks = match blocks {
-            "min" => {
-                trim_info(f.try_clone().unwrap(), off)
-                    .unwrap()
-                    .min_blocks
-                    .div_ceil(512)
-                    * 512
-            }
-            b => b.parse().unwrap(),
-        };
-        let r = shrink(f.try_clone().unwrap(), off, blocks, &mut |m| {
-            println!("{m}")
-        });
-        println!("shrink: {r:?}");
-        println!("after: {:?}", trim_info(f, off));
-    }
-}
 /// Grow the VxFS volume at `offset` to `new_blocks`: the new allocation units are free, and the
 /// extent map and AU summary grow to cover them.
 pub fn grow<R: Read + Write + Seek + Send>(
@@ -1005,5 +945,66 @@ impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
         self.write_file(&st, ino as u64 * INODE_SIZE, &raw)?;
         self.fs.indirect_cache = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `VXFS_GROW=image:offset:blocks` grows that volume in place and prints the result.
+    #[test]
+    fn grow_from_env() {
+        let Ok(spec) = std::env::var("VXFS_GROW") else {
+            return;
+        };
+        let mut it = spec.split(':');
+        let (path, off, blocks) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let off: u64 = off.parse().unwrap();
+        let r = grow(
+            f.try_clone().unwrap(),
+            off,
+            blocks.parse().unwrap(),
+            &mut |m| println!("{m}"),
+        );
+        println!("grow: {r:?}");
+        println!("after: {:?}", trim_info(f, off));
+    }
+
+    /// `VXFS_SHRINK=image:offset:blocks` shrinks that volume in place and prints the result.
+    #[test]
+    fn shrink_from_env() {
+        let Ok(spec) = std::env::var("VXFS_SHRINK") else {
+            return;
+        };
+        let mut it = spec.split(':');
+        let (path, off, blocks) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let off: u64 = off.parse().unwrap();
+        println!("before: {:?}", trim_info(f.try_clone().unwrap(), off));
+        let blocks = match blocks {
+            "min" => {
+                trim_info(f.try_clone().unwrap(), off)
+                    .unwrap()
+                    .min_blocks
+                    .div_ceil(512)
+                    * 512
+            }
+            b => b.parse().unwrap(),
+        };
+        let r = shrink(f.try_clone().unwrap(), off, blocks, &mut |m| {
+            println!("{m}")
+        });
+        println!("shrink: {r:?}");
+        println!("after: {:?}", trim_info(f, off));
     }
 }
