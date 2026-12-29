@@ -343,10 +343,24 @@ pub struct VxfsEditor<R: Read + Write + Seek + Send> {
 
 impl<R: Read + Write + Seek + Send> VxfsEditor<R> {
     pub fn open(reader: R, offset: u64) -> Result<Self, FilesystemError> {
+        Self::open_layouts(reader, offset, 4, "editing supports disk layout 4 only")
+    }
+
+    /// Open for a resize, which also takes layout 3 (HP-UX 10.20): its structures match layout 4's.
+    pub(crate) fn open_for_resize(reader: R, offset: u64) -> Result<Self, FilesystemError> {
+        Self::open_layouts(reader, offset, 3, "resizing supports disk layouts 3 and 4")
+    }
+
+    fn open_layouts(
+        reader: R,
+        offset: u64,
+        oldest: u32,
+        what: &str,
+    ) -> Result<Self, FilesystemError> {
         let mut fs = VxfsFilesystem::open(reader, offset)?;
-        if fs.version != 4 {
+        if !(oldest..=4).contains(&fs.version) {
             return Err(FilesystemError::Unsupported(format!(
-                "VxFS editing supports disk layout 4 only (this volume is layout {})",
+                "VxFS {what} (this volume is layout {})",
                 fs.version
             )));
         }

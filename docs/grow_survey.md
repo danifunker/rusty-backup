@@ -360,7 +360,7 @@ the physical volume's resize and grows after it, so a grow can use extents the b
   went indirect, `/usr` and `/opt` grown too: `df` shows them, both fill to 96% and `fsck` is
   clean. HP-UX 10.20 (QEMU `fsck`, then the HP 715): `/stand` 48 -> 200 MiB with swap moved and
   grown to 768 MiB, boots; `bdf`, `swapinfo` and `lvlnboot -v` show both, 130 MB fills `/stand`
-  to 97%, and it shuts down clean. Its `/` is VxFS layout 3, which keeps its size here.
+  to 97%, and it shuts down clean. Its `/` is VxFS layout 3, which section 11 now resizes too.
 
 ## 10. BeOS BFS (2026-12-28)
 
@@ -396,3 +396,26 @@ so the core's SCSI disk and BeOS's driver handle the bigger device.
 The BeOS Deskbar freezes when its Applications submenu opens, on the original 256 MiB disk as
 well as the grown ones; that is the core or BeOS, not the resize. `shutdown` from Terminal (with
 Kill Application for the Deskbar) still unmounts cleanly.
+
+## 11. HP-UX 10.20's VxFS layout 3 (2026-12-29)
+
+HP-UX 10.20 roots are VxFS disk layout 3. Its superblock, structural inodes (fileset headers,
+IAU, inode lists, CUT, OLT, device record, log, typed-extent map, the `IFEAU` free-AU map,
+label and AU summary, with their replicas) and primary fileset sit where layout 4's do, so the
+layout-4 grow and shrink (`fs_unix::vxfs_edit::trim`) take it unchanged:
+`VxfsEditor::open_for_resize` accepts layouts 3 and 4. File edits stay layout 4 only, since no
+layout-3 edit has been checked against HP-UX.
+
+**Every saved copy of the 10.20 disk had a dirty `/`** (`fs_clean` 0x3c, not 0x5a): they were
+imaged from systems that were never shut down, and HP-UX 11.11's `fsck -F vxfs` finds no log it
+can replay on them, so a full check reports orphans and stale directory entries. One clean
+`shutdown -h` on the HP 715 core marks it clean, and the same full check then passes. Shut a disk
+down before resizing it.
+
+Checked: a 64 MiB layout-3 volume HP-UX 11.11's `mkfs -o version=3` made
+(`tests/fixtures/vxfs/hpux1111_lab3_1k.img.zst`) grown to 160 MiB and shrunk to its 34 MiB
+minimum passes `fsck -F vxfs -o full -n`, mounts, and reads back the same files. The 10.20 disk,
+4 GB with `/` 3.4 GiB (1.4 GB used), shrunk to 2.1 GiB with `/` at 1,600 MiB (7,531 runs moved,
+swap and `/stand` kept), passes the same check under QEMU, then boots on the HP 715 core: `bdf`
+and `lvdisplay` show the new `/`, 150 MB written fills it to 97% and reads back, and it shuts down
+clean.

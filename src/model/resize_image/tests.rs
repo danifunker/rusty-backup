@@ -342,7 +342,7 @@ fn not_enough_free_space_is_refused_before_a_write() {
     assert!(format!("{err:#}").contains("this needs about"), "{err:#}");
 }
 
-/// A VxFS layout-4 volume HP-UX 11.11's mkfs made, unpacked.
+/// A VxFS volume HP-UX 11.11's mkfs made (layout 4, or 3 for `lab3`), unpacked.
 fn hpux_vxfs(name: &str) -> Vec<u8> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let packed = std::fs::read(root.join("tests/fixtures/vxfs").join(name)).unwrap();
@@ -372,7 +372,11 @@ fn vxfs_files(img: &[u8]) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn a_vxfs_volume_shrinks_with_its_extents_and_counts_in_step() {
     use fs_unix::vxfs_edit::trim::{shrink, trim_info};
-    for name in ["hpux1111_lab1k.img.zst", "hpux1111_lab8k.img.zst"] {
+    for name in [
+        "hpux1111_lab1k.img.zst",
+        "hpux1111_lab8k.img.zst",
+        "hpux1111_lab3_1k.img.zst",
+    ] {
         let mut img = hpux_vxfs(name);
         let before = vxfs_files(&img);
         let t = trim_info(std::io::Cursor::new(&mut img), 0).unwrap();
@@ -390,7 +394,12 @@ fn a_vxfs_volume_shrinks_with_its_extents_and_counts_in_step() {
 #[test]
 fn a_vxfs_volume_grows_and_its_files_and_counts_hold() {
     use fs_unix::vxfs_edit::trim::{grow, trim_info};
-    for (name, add) in [("hpux1111_lab1k.img.zst", 4), ("hpux1111_lab8k.img.zst", 3)] {
+    let fixtures = [
+        ("hpux1111_lab1k.img.zst", 4),
+        ("hpux1111_lab8k.img.zst", 3),
+        ("hpux1111_lab3_1k.img.zst", 3),
+    ];
+    for (name, add) in fixtures {
         let mut img = hpux_vxfs(name);
         let before = vxfs_files(&img);
         let t = trim_info(std::io::Cursor::new(&mut img), 0).unwrap();
@@ -458,4 +467,15 @@ fn a_beos_intel_bfs_partition_grows_and_shrinks_inside_its_mbr() {
     r.unwrap();
     all_clean(&shared);
     assert_eq!(open().unwrap().superblock().num_blocks, 72 * 1024);
+}
+
+#[test]
+fn a_layout_3_vxfs_volume_resizes_but_is_not_edited() {
+    let img = hpux_vxfs("hpux1111_lab3_1k.img.zst");
+    let err = fs_unix::vxfs_edit::VxfsEditor::open(std::io::Cursor::new(img.clone()), 0)
+        .err()
+        .expect("layout 3 editing is refused");
+    assert!(err.to_string().contains("layout 3"), "{err}");
+    let t = fs_unix::vxfs_edit::trim::trim_info(std::io::Cursor::new(img), 0).unwrap();
+    assert!(t.min_blocks < t.blocks, "{t:?}");
 }
