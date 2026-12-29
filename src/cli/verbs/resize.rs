@@ -81,6 +81,18 @@ pub fn run(args: ResizeArgs) -> Result<()> {
             ))
         }
     }
+    // Resize Image refuses a grow past what the filesystem reaches in place; so does this verb.
+    if new_size > probe.size {
+        if let Some((limit, why)) = crate::fs::grow_limit_for(&mut ro_file, probe.offset, false)?
+            .filter(|(l, _)| new_size > *l)
+        {
+            return Err(crate::cli::exit::usage(format!(
+                "{} grows to {} at most: {why}; nothing was changed",
+                probe.type_name,
+                format_size(limit)
+            )));
+        }
+    }
     let shrinking = new_size < probe.size;
     if shrinking {
         refuse_unsafe_shrink(ro_file, &probe, new_size, args.confirm_shrink)?;

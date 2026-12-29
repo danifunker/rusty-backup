@@ -21,7 +21,7 @@ Unix-family filesystems, one Cargo feature each:
 | `romfs` | Linux romfs (`-rom1fs-`) | read |
 | `uwbfs` | UnixWare / SCO boot filesystem (BFS) | read |
 | `sysv` | System V (68000 and x86) and 68000 Xenix (the V7 family: UniPlus and Xenix on the Lisa) | read, edit |
-| `bfs` | BeOS / Haiku BFS | read, edit, create, check |
+| `bfs` | BeOS / Haiku BFS | read, edit, create, check; grow and shrink in place (`bfs_resize`) |
 | `ofs` | the old BeOS fs (BeBox prototypes, DR8 and earlier) | read, edit, check |
 
 `ofs` is off by default. Early BeOS used Mac-style type / creator codes, so it depends on `fs-mac` (with no features, so no HFS code). Every feature is MIT.

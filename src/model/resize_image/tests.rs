@@ -412,3 +412,50 @@ fn a_vxfs_volume_grows_and_its_files_and_counts_hold() {
         assert_eq!(r.new_blocks, t.blocks, "{name}: shrinks back");
     }
 }
+
+#[test]
+fn a_bare_beos_bfs_volume_grows_with_its_disk_and_shrinks_back() {
+    use fs_unix::bfs::BfsEndian;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bebox.img");
+    let img = fs_unix::bfs_write::create_blank_bfs(72 * MIB, 1024, "BeOS", BfsEndian::Big).unwrap();
+    std::fs::write(&path, img).unwrap();
+    let idx = table(&path).partitions()[0].index;
+    let (r, shared) = run_job(request(&path, 1024, &[(idx, 1024)]));
+    r.unwrap();
+    all_clean(&shared);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1024 * MIB);
+    let fs = fs_unix::bfs::BfsFilesystem::open(std::fs::File::open(&path).unwrap(), 0).unwrap();
+    assert_eq!(fs.superblock().num_blocks, 1024 * 1024);
+    let (r, shared) = run_job(request(&path, 72, &[(idx, 72)]));
+    r.unwrap();
+    all_clean(&shared);
+}
+
+#[test]
+fn a_beos_intel_bfs_partition_grows_and_shrinks_inside_its_mbr() {
+    use fs_unix::bfs::BfsEndian;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("beos.img");
+    let img =
+        fs_unix::bfs_write::create_blank_bfs(72 * MIB, 1024, "BeOS", BfsEndian::Little).unwrap();
+    let mut disk = vec![0u8; (80 * MIB) as usize];
+    disk[MIB as usize..(MIB + 72 * MIB) as usize].copy_from_slice(&img);
+    disk[446 + 4] = 0xEB;
+    disk[446 + 8..446 + 12].copy_from_slice(&2048u32.to_le_bytes());
+    disk[446 + 12..446 + 16].copy_from_slice(&((72 * MIB / 512) as u32).to_le_bytes());
+    disk[510] = 0x55;
+    disk[511] = 0xAA;
+    std::fs::write(&path, disk).unwrap();
+    let idx = table(&path).partitions()[0].index;
+    let (r, shared) = run_job(request(&path, 256, &[(idx, 200)]));
+    r.unwrap();
+    all_clean(&shared);
+    assert_eq!(sizes_of(&path), [200 * MIB]);
+    let open = || fs_unix::bfs::BfsFilesystem::open(std::fs::File::open(&path).unwrap(), MIB);
+    assert_eq!(open().unwrap().superblock().num_blocks, 200 * 1024);
+    let (r, shared) = run_job(request(&path, 80, &[(idx, 72)]));
+    r.unwrap();
+    all_clean(&shared);
+    assert_eq!(open().unwrap().superblock().num_blocks, 72 * 1024);
+}

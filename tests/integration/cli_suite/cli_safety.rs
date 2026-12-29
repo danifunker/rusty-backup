@@ -83,6 +83,21 @@ fn resize_refuses_a_filesystem_with_no_resizer() {
 }
 
 #[test]
+fn resize_refuses_a_bfs_grow_past_its_journal_limit_before_growing_the_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("beos.img");
+    run(&["new", "volume", "bfs", s(&img), "--size", "72M"]);
+    let len = std::fs::metadata(&img).unwrap().len();
+    let (ok, out) = run_raw(&["resize", s(&img), "--size", "8G"]);
+    assert!(!ok && out.contains("at most"), "{out}");
+    assert_eq!(
+        std::fs::metadata(&img).unwrap().len(),
+        len,
+        "the image is not grown"
+    );
+}
+
+#[test]
 fn an_mbr_type_change_needs_a_type_byte() {
     let dir = tempfile::tempdir().unwrap();
     let img = dir.path().join("mbr.img");

@@ -175,7 +175,6 @@ Could grow, roughly in order of value for effort:
 | QNX 4 | Extend `/.bitmap` and the root's size fields | small |
 | RT-11 | Grow the volume size; directory segments are fixed, so only up to its 65,535-block limit | small |
 | Minix | Free up to what its existing zone-bitmap blocks cover; past that the inode table would have to move | small / hard |
-| BeOS BFS | Its block bitmap follows the superblock, so it can only grow into room the bitmap already has | medium |
 | HP-UX HFS | The 4.3BSD static-group grower with HP's superblock; only useful outside LVM | medium |
 | XFS | `growfs`: new allocation groups with their headers and B+trees, v4 and v5 (CRCs) | hard. Meanwhile Resize Image grows the partition and says to run `xfs_growfs` in IRIX / Linux (`fs::grown_by_its_os`) |
 | JFS2 | `extendfs`: the block map grows and the inline log moves | hard |
@@ -362,3 +361,38 @@ the physical volume's resize and grows after it, so a grow can use extents the b
   clean. HP-UX 10.20 (QEMU `fsck`, then the HP 715): `/stand` 48 -> 200 MiB with swap moved and
   grown to 768 MiB, boots; `bdf`, `swapinfo` and `lvlnboot -v` show both, 130 MB fills `/stand`
   to 97%, and it shuts down clean. Its `/` is VxFS layout 3, which keeps its size here.
+
+## 10. BeOS BFS (2026-12-28)
+
+BFS keeps its block bitmap at blocks 1 onward with the journal straight after it, and every inode
+has to sit past the journal's end (Haiku's `Volume::IsValidInodeBlock`; the journal must also stay
+in allocation group 0). `fs_unix::bfs_resize` therefore leaves the journal's end where it is: a
+grow hands the head of the journal to the bitmap, a shrink gives the bitmap's tail back to the
+journal. No file, inode or directory moves. The volume must be cleanly unmounted (`CLEN` and an
+empty journal), since the journal's old contents are overwritten. A shrink stops at the last used
+block. Haiku's own resizer (`ResizeVisitor.cpp`) moves files out of the way to keep a full
+journal; that is the route past this limit, and it was not needed for the BeBox.
+
+**The limit is the journal BeOS needs, not BFS.** On the MiSTer BeBox core (BeOS 5.0.3 PPC, a
+bare big-endian volume with 1 KiB blocks and the stock 2,048-block journal):
+
+| Volume | Bitmap / journal blocks | Boots |
+|---|---|---|
+| 2,048 MiB | 256 / 1,824 | yes, and takes 300 MB of new files (Tracker duplicate of the whole disk); fsck clean after, BeOS kept the journal where we put it |
+| 4,096 / 4,352 / 6,144 MiB | 512 / 1,568, 544 / 1,536, 768 / 1,312 | yes (4,352: a 90 MB duplicate too) |
+| 8,160 / 8,200 MiB | 1,020 / 1,060, 1,025 / 1,055 | yes |
+| 8,320 / 8,424 / 8,448 MiB | 1,040 / 1,040, 1,053 / 1,027, 1,056 / 1,024 | no: boot logo, then a blank desktop, nothing written |
+| 8,200 MiB, journal cut to 1,030 | 1,025 / 1,030 | no |
+
+The last row separates the two: same size, shorter journal, hangs. So the resize keeps at least
+1,536 journal blocks (`MIN_LOG_BLOCKS`, three quarters of BeOS's stock journal), which puts a stock
+1 KiB-block volume's ceiling at 4,352 MiB. A volume whose journal is already shorter than that keeps
+its own length (it booted with it), so it resizes only within its last allocation group or down.
+A restore to a bigger disk stops the volume at the ceiling and leaves the rest of the partition
+unused; Resize Image and `rb-cli resize` refuse a size past it. A volume that was not unmounted
+cleanly is not resized, and its backup is not trimmed, since its bitmap may lag its journal. A 2 GiB filesystem inside an 8,448 MiB disk image boots,
+so the core's SCSI disk and BeOS's driver handle the bigger device.
+
+The BeOS Deskbar freezes when its Applications submenu opens, on the original 256 MiB disk as
+well as the grown ones; that is the core or BeOS, not the resize. `shutdown` from Terminal (with
+Kill Application for the Deskbar) still unmounts cleanly.

@@ -657,3 +657,65 @@ fn compacting_a_wrapped_hfsplus_partition_keeps_its_wrapper() {
         "free space is zeroed"
     );
 }
+
+mod bfs_resize {
+    use fs_unix::bfs::{BfsEndian, BfsFilesystem};
+    use std::io::{Seek, SeekFrom, Write};
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn bare(endian: BfsEndian) -> tempfile::NamedTempFile {
+        let img = fs_unix::bfs_write::create_blank_bfs(72 * MIB, 1024, "BeOS", endian).unwrap();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), img).unwrap();
+        tmp
+    }
+
+    fn rw(tmp: &tempfile::NamedTempFile) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(tmp.path())
+            .unwrap()
+    }
+
+    fn blocks(tmp: &tempfile::NamedTempFile) -> i64 {
+        let fs = BfsFilesystem::open(std::fs::File::open(tmp.path()).unwrap(), 0).unwrap();
+        fs.superblock().num_blocks
+    }
+
+    /// A restore to a bigger disk grows BFS as far as its journal allows, and still succeeds.
+    #[test]
+    fn a_grow_past_the_limit_stops_at_it() {
+        let tmp = bare(BfsEndian::Little);
+        let mut f = rw(&tmp);
+        let limit = fs_unix::bfs_resize::bfs_grow_limit(&mut f, 0).unwrap();
+        f.set_len(limit + 64 * MIB).unwrap();
+        let mut log = Vec::new();
+        crate::fs::resize_filesystem_for(&mut f, 0, limit + 64 * MIB, &mut |m: &str| {
+            log.push(m.to_string())
+        })
+        .unwrap();
+        assert_eq!(blocks(&tmp) as u64, limit / 1024);
+        assert!(log.iter().any(|m| m.contains("the rest of the")), "{log:?}");
+    }
+
+    /// A dirty volume is left at its size on a grow, refused on a shrink, and says why.
+    #[test]
+    fn a_dirty_volume_is_left_alone_on_a_grow_and_refused_on_a_shrink() {
+        let tmp = bare(BfsEndian::Big);
+        let mut f = rw(&tmp);
+        f.seek(SeekFrom::Start(512 + 104)).unwrap();
+        f.write_all(&7i64.to_be_bytes()).unwrap();
+        match crate::fs::in_place_resize_support(&mut f, 0, None) {
+            crate::fs::InPlaceResize::Unsupported(_) => {}
+            _ => panic!("a dirty BFS volume is not resizable"),
+        }
+        let why = crate::fs::in_place_resize_reason(&mut f, 0).unwrap();
+        assert!(why.contains("unmounted cleanly"), "{why}");
+        f.set_len(128 * MIB).unwrap();
+        crate::fs::resize_filesystem_for(&mut f, 0, 128 * MIB, &mut |_| {}).unwrap();
+        assert_eq!(blocks(&tmp), 72 * 1024);
+        assert!(crate::fs::resize_filesystem_for(&mut f, 0, 64 * MIB, &mut |_| {}).is_err());
+    }
+}
