@@ -97,3 +97,8 @@ size that works (346 MiB for the 339 MiB OS/2 Warp volume). The rule costs NT 4 
 PowerPC, which use the SCSI disk, at most 1.6% more disk. Past 16,383 cylinders (about 7.9 GiB)
 IDENTIFY's cylinder field is full, the core's IDE size no longer follows the image, and the rule
 stops applying.
+
+The rule stays after the core is fixed to count `blocks / 1008` cylinders. An image cannot tell
+which core build will boot it, and the old limit is never above the new one, so a disk kept
+inside the old limit boots on both. Even the fixed core rounds down to whole cylinders, so a
+partition that ends at the image's last sector would still run past it.
