@@ -1393,7 +1393,7 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "byteorder",
  "crc32fast",
