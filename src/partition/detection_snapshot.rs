@@ -112,7 +112,13 @@ fn describe_identify<R: Read + Seek>(name: &str, r: &mut R, out: &mut String) {
 fn snapshot_of(root: &Path, paths: &[PathBuf], unpack: bool, ident: bool) -> String {
     let mut out = String::new();
     for p in paths {
-        let name = p.strip_prefix(root).unwrap_or(p).display().to_string();
+        // `/` on every host, so the Windows run matches the committed snapshot.
+        let name = p
+            .strip_prefix(root)
+            .unwrap_or(p)
+            .display()
+            .to_string()
+            .replace('\\', "/");
         let e = ext(p);
         if PACKED.contains(&e.as_str()) {
             continue;
