@@ -1,4 +1,4 @@
-//! Shrinking a VxFS layout-4 volume: extents past the new end move into free space below it.
+//! Shrinking a VxFS layout-3 or -4 volume: extents past the new end move into free space below it.
 //!
 //! Every inode record, structural and primary, is walked for the runs it owns and where each
 //! run's start is written (`refs_of`). Runs reaching past the cut are copied into free runs below
@@ -523,7 +523,7 @@ pub fn trim_info<R: Read + Write + Seek + Send>(
     reader: R,
     offset: u64,
 ) -> Result<VxfsTrim, FilesystemError> {
-    let mut ed = VxfsEditor::open(reader, offset)?;
+    let mut ed = VxfsEditor::open_for_resize(reader, offset)?;
     let total = ed.fs.total_blocks;
     let free = ed.fs.u32_at(&ed.sb, SB_FREE) as u64;
     let eau = ed.read_eau()?;
@@ -599,7 +599,7 @@ pub fn shrink<R: Read + Write + Seek + Send>(
     new_blocks: u64,
     log: &mut dyn FnMut(&str),
 ) -> Result<VxfsShrink, FilesystemError> {
-    let mut ed = VxfsEditor::open(reader, offset)?;
+    let mut ed = VxfsEditor::open_for_resize(reader, offset)?;
     let total = ed.fs.total_blocks;
     let bs = ed.fs.bsize;
     if new_blocks >= total || new_blocks == 0 {
@@ -763,7 +763,7 @@ pub fn grow<R: Read + Write + Seek + Send>(
     new_blocks: u64,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), FilesystemError> {
-    let mut ed = VxfsEditor::open(reader, offset)?;
+    let mut ed = VxfsEditor::open_for_resize(reader, offset)?;
     let total = ed.fs.total_blocks;
     let (bs, aulen) = (ed.fs.bsize, ed.aulen);
     if new_blocks <= total || new_blocks > u32::MAX as u64 {

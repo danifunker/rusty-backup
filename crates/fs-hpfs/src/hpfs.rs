@@ -91,30 +91,7 @@ struct Extent {
     disk_secno: u32,
 }
 
-/// Structural detector: valid HPFS super block (sector 16) + spare block
-/// (sector 17) magics. Type-0x07 partitions share NTFS/exFAT, so this is what
-/// distinguishes HPFS from them.
-pub fn looks_like_hpfs<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> bool {
-    let mut buf = [0u8; SECTOR as usize];
-    if reader
-        .seek(SeekFrom::Start(partition_offset + 16 * SECTOR))
-        .is_err()
-        || reader.read_exact(&mut buf).is_err()
-    {
-        return false;
-    }
-    if u32le(&buf, 0) != SB_MAGIC {
-        return false;
-    }
-    if reader
-        .seek(SeekFrom::Start(partition_offset + 17 * SECTOR))
-        .is_err()
-        || reader.read_exact(&mut buf).is_err()
-    {
-        return false;
-    }
-    u32le(&buf, 0) == SP_MAGIC
-}
+pub use fs_pc::hpfs_probe::looks_like_hpfs;
 
 pub struct HpfsFilesystem<R> {
     reader: R,

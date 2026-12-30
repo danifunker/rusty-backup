@@ -57,6 +57,12 @@ All names were checked against crates.io on 2026-10-30 and are free. `fs-core` w
 |---|---|
 | `sgi-disk` | SGI / IRIX disks: build a volume header + EFS, XFS (feature `xfs`) or label-only root, data-only or root-plus-swap, 16 x 63 geometry by default; open an SGI partition as a `disk-core` filesystem over any reader. Moved from `src/partition/sgi_hdd_builder.rs` 2026-11-21 (the first HDD builder to leave the app: part-tables cannot depend on fs-unix, and IRIS needs it MIT) |
 
+### Detection (1)
+
+| Crate | Contents |
+|---|---|
+| `rb-detection` | what is on a disk image: `PartitionTable` detection and rows, tableless disks, filesystem detection in the app's probe order, typed `FsKind` / `Family`, what each AIX / HP-UX LV holds, and `identify()` over all of it. Moved from `src/partition` and `src/fs/mod.rs` 2026-12-29 (see "What stays in the app") |
+
 ### Partition tables (1)
 
 | Crate | Features |
@@ -88,7 +94,7 @@ All names were checked against crates.io on 2026-10-30 and are free. `fs-core` w
 
 - backup, restore, the backup output formats and reconstruction (`rbformats` export/compress/gzip/zstd/lz4 writers)
 - CHD backup layout and `chd_edit`, over libchdman-rs
-- format detection and dispatch (`fs/mod.rs` routing, `PartitionTable` detection, `model::source_reader`)
+- format dispatch (`fs/mod.rs` routing, `model::source_reader`). **Detection left the app on 2026-12-29** for the MIT `rb-detection` crate, reversing this plan's first call, so another program (DiskFetch) can tell what a disk holds; the app re-exports it, so there is still one implementation. Resize follows as `rb-detection`'s `resize` feature.
 - partition resize, restore-patching, provisioning, the HDD and CD builders, make-bootable
 - copy/replace/patch, export selection, fork export, Mac-archive import into images, carving, tree text
 - `archive_fs`, `optical_fs` and the optical device, remote and GUI side

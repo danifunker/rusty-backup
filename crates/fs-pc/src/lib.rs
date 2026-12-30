@@ -7,6 +7,7 @@
 //! | `exfat` | [`exfat`], [`exfat_fsck`], [`exfat_clone`] | exFAT: read, edit, create, check, resize, defragmenting clone |
 //! | `ntfs` | [`ntfs`], [`ntfs_fsck`], [`ntfs_format`], [`ntfs_clone`] | NTFS: read, edit, create, check, resize, defragmenting clone |
 //! | `human68k` | [`human68k`], [`human68k_clone`] | Sharp X68000 Human68k: read, edit, check, resize, clone |
+//! | `hpfs` | [`hpfs_probe`], [`hpfs_resize`] | OS/2 HPFS: recognise and grow (reading and editing are the GPL `fs-hpfs` crate) |
 //!
 //! [`patch`] (boot-sector field patching) and [`layout_preserving`] (a reader that
 //! zero-fills free clusters) are always built. HPFS lives in the GPL `fs-hpfs` crate.
@@ -28,6 +29,10 @@ pub mod fat_fsck;
 pub mod fat_nobpb;
 #[cfg(feature = "fatx")]
 pub mod fatx;
+#[cfg(feature = "hpfs")]
+pub mod hpfs_probe;
+#[cfg(feature = "hpfs")]
+pub mod hpfs_resize;
 #[cfg(feature = "human68k")]
 pub mod human68k;
 #[cfg(feature = "human68k")]

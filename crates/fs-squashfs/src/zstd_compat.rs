@@ -2,8 +2,21 @@
 
 use std::io;
 
+// Built with neither backend (as rb-detection builds it): zstd data is an error, not a build failure.
 #[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
-compile_error!("enable one zstd backend: `native-zstd` (C libzstd) or `pure-zstd` (pure Rust)");
+fn no_backend() -> io::Error {
+    disk_core::io_other("built without a zstd backend: enable `native-zstd` or `pure-zstd`")
+}
+
+#[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
+pub(crate) fn decode_capped(_data: &[u8], _max: usize) -> io::Result<Vec<u8>> {
+    Err(no_backend())
+}
+
+#[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
+pub(crate) fn encode_all(_data: &[u8], _level: i32) -> io::Result<Vec<u8>> {
+    Err(no_backend())
+}
 
 /// Decompress at most `max` bytes; more is an error (a bomb, or a misframed block).
 #[cfg(feature = "native-zstd")]

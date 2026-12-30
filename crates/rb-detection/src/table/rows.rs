@@ -85,7 +85,7 @@ pub const LVM2_ROW: &str = "LVM2 ";
 /// Type-name prefix of a row for a Linux RAID member's data, also a view of a partition.
 pub const MD_ROW: &str = "Linux md ";
 
-pub(crate) fn is_lvm_type(ts: &str) -> bool {
+pub fn is_lvm_type(ts: &str) -> bool {
     ts.starts_with(LVM_UNAVAILABLE) || ts.starts_with(lvm::LVM_RUNS) || ts.starts_with(lvm::MD_RUNS)
 }
 

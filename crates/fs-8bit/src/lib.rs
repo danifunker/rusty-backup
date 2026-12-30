@@ -5,7 +5,7 @@
 //!
 //! | Feature | Module | Filesystem |
 //! |---|---|---|
-//! | `acorn` | [`dfs`] | Acorn DFS (BBC Micro) |
+//! | `acorn` | [`dfs`], [`adfs_oldmap`] | Acorn DFS (BBC Micro); the ADFS old map (S/M/L/D) |
 //! | `adam` | [`adam`] | Coleco Adam EOS: read-only |
 //! | `andos` | [`andos`] | ANDOS (Elektronika BK) |
 //! | `atari-dos` | [`atari_dos`], [`sparta`] | Atari DOS 2.0S / 2.5; SpartaDOS, MyDOS and double-density DOS 2 (read-only) |
@@ -32,6 +32,8 @@
 
 #[cfg(feature = "adam")]
 pub mod adam;
+#[cfg(feature = "acorn")]
+pub mod adfs_oldmap;
 #[cfg(feature = "andos")]
 pub mod andos;
 #[cfg(feature = "atari-dos")]

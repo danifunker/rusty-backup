@@ -1,6 +1,6 @@
 [package]
 name = "fs-adfs"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.73"
 license = "GPL-2.0-only"
@@ -13,8 +13,10 @@ categories = ["filesystem", "emulators"]
 
 [features]
 # Only for a Rust 1.73 toolchain; see disk-core.
-rust173-polyfill = ["disk-core/rust173-polyfill"]
+rust173-polyfill = ["disk-core/rust173-polyfill", "fs-8bit/rust173-polyfill"]
 
 [dependencies]
 disk-core = { path = "../disk-core", version = "0.3", features = ["fs"] }
+# The old map lives in MIT fs-8bit so detection can use it; re-exported here.
+fs-8bit = { path = "../fs-8bit", version = "0.2.5", default-features = false, features = ["acorn"] }
 byteorder = "1"

@@ -172,6 +172,7 @@ src/cli/verbs/serve.rs	case:flow.network test:remote_filesystem
 
 # ---- crates: which cases and emulator scenarios exercise each ----------------
 crates/part-tables/*	wide
+crates/rb-detection/*	wide
 crates/fs-unix/src/ufs*	case:ufs emu:ufs
 crates/fs-unix/src/ext*	case:ext
 crates/fs-unix/src/bfs*	case:bfs

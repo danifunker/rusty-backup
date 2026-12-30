@@ -12,6 +12,7 @@ use std::io::{Read, Seek};
 use anyhow::{bail, Context, Result};
 use part_tables::lvm::pv_resize::PvGeometry;
 use part_tables::lvm::{ExtentReader, LogicalVolume};
+use rb_detection::lv::LvContent;
 
 use crate::partition::PartitionTable;
 use disk_core::display::format_size;
@@ -66,12 +67,6 @@ fn round_up(v: u64, unit: u64) -> u64 {
     v.div_ceil(unit) * unit
 }
 
-fn cstr(b: &[u8]) -> String {
-    String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[]))
-        .trim()
-        .to_string()
-}
-
 /// Every LV the table lists, `(LV number, name, size)`, for rows the wizard shows before it probes.
 pub fn listed(table: &PartitionTable) -> Vec<(u32, String, u64)> {
     volumes(table).map_or_else(Vec::new, |(v, _)| {
@@ -115,7 +110,7 @@ pub fn probe_lvs<R: Read + Seek + Send>(
         }
         _ => Vec::new(),
     };
-    let swaps = hpux_swap_starts(table, file);
+    let swaps = rb_detection::lv::hpux_swap_starts(table, file);
     let mut out = Vec::new();
     for (lv, vol) in vols {
         let mut p = LvProbe {
@@ -152,17 +147,16 @@ fn aix_probe<R: Read + Seek>(
     pinned: bool,
     p: &mut LvProbe,
 ) {
-    let kind = part_tables::lvm::aix::lv_kind(file, vol);
-    match kind.as_deref() {
-        _ if pinned => p.fixed = Some(format!("{}: the boot image keeps its size", vol.name)),
-        Some("jfs") => {
+    if pinned {
+        p.fixed = Some(format!("{}: the boot image keeps its size", vol.name));
+        return;
+    }
+    match rb_detection::lv::aix_content(file, vol) {
+        LvContent::Jfs { mount } => {
             let mut r = ExtentReader::new(&mut *file, vol.runs.clone());
-            let name = part_tables::lvm::pv_resize::read_at(&mut r, 4096 + 24, 6)
-                .map(|b| cstr(&b))
-                .unwrap_or_default();
-            p.label = match name.is_empty() {
-                true => format!("{} (JFS)", vol.name),
-                false => format!("{} ({name}, JFS)", vol.name),
+            p.label = match mount {
+                None => format!("{} (JFS)", vol.name),
+                Some(m) => format!("{} ({m}, JFS)", vol.name),
             };
             p.kind = Some(LvKind::Jfs);
             if let Ok(t) = fs_unix::jfs1_trim::trim_info(&mut r, 0) {
@@ -173,53 +167,19 @@ fn aix_probe<R: Read + Seek>(
                 Err(e) => p.fixed = Some(format!("{}: {e}", vol.name)),
             }
         }
-        Some("paging") => {
+        LvContent::Paging => {
             p.label = format!("{} (paging)", vol.name);
             p.kind = Some(LvKind::Swap);
             p.minimum = Some(round_up(SWAP_KEEP, pp).min(vol.size_bytes));
         }
-        Some(k) => p.fixed = Some(format!("{} ({k}) keeps its size", vol.name)),
-        None => {
+        LvContent::Other(k) => p.fixed = Some(format!("{} ({k}) keeps its size", vol.name)),
+        _ => {
             p.fixed = Some(format!(
                 "{} has no LV control block and keeps its size",
                 vol.name
             ))
         }
     }
-}
-
-/// Where HP-UX's LIF `LABEL` puts swap and dump, so an LV starting there is swap.
-fn hpux_swap_starts<R: Read + Seek>(table: &PartitionTable, file: &mut R) -> Vec<u64> {
-    let PartitionTable::HpuxLvm(l) = table else {
-        return Vec::new();
-    };
-    if !l.has_lif {
-        return Vec::new();
-    }
-    let read = |f: &mut R, at: u64, n: usize| part_tables::lvm::pv_resize::read_at(f, at, n).ok();
-    let be = |b: &[u8], o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as u64;
-    let Some(head) = read(file, 0, 256) else {
-        return Vec::new();
-    };
-    let Some(dir) = read(file, be(&head, 8) * 256, 2048) else {
-        return Vec::new();
-    };
-    let Some(label) = dir
-        .chunks_exact(32)
-        .find(|e| &e[0..10] == b"LABEL     ")
-        .map(|e| be(e, 12) * 256)
-    else {
-        return Vec::new();
-    };
-    let Some(lab) = read(file, label, 256) else {
-        return Vec::new();
-    };
-    // Swap and dump are the third and fourth `(start KiB, size KiB)` entries.
-    [52usize, 68]
-        .iter()
-        .map(|&o| be(&lab, o) * 1024)
-        .filter(|&s| s != 0)
-        .collect()
 }
 
 fn hpux_probe<R: Read + Seek + Send>(
@@ -229,48 +189,45 @@ fn hpux_probe<R: Read + Seek + Send>(
     swaps: &[u64],
     p: &mut LvProbe,
 ) {
+    let content = rb_detection::lv::hpux_content(file, vol, swaps);
     let mut r = ExtentReader::new(&mut *file, vol.runs.clone());
-    if fs_unix::vxfs::detect(&mut r, 0).is_some() {
-        p.label = format!("{} (VxFS)", vol.name);
-        p.kind = Some(LvKind::Vxfs);
-        match fs_unix::vxfs_edit::trim::trim_info_ro(r, 0) {
-            Ok(t) => {
-                let used = t.min_blocks * t.bsize;
-                p.minimum =
-                    Some(round_up(used + super::hpux_headroom(used), pe).min(vol.size_bytes));
-                p.maximum = Some((t.max_blocks * t.bsize).max(vol.size_bytes) / pe * pe);
+    match content {
+        LvContent::Vxfs { .. } => {
+            p.label = format!("{} (VxFS)", vol.name);
+            p.kind = Some(LvKind::Vxfs);
+            match fs_unix::vxfs_edit::trim::trim_info_ro(r, 0) {
+                Ok(t) => {
+                    let used = t.min_blocks * t.bsize;
+                    p.minimum =
+                        Some(round_up(used + super::hpux_headroom(used), pe).min(vol.size_bytes));
+                    p.maximum = Some((t.max_blocks * t.bsize).max(vol.size_bytes) / pe * pe);
+                }
+                Err(e) => p.fixed = Some(format!("{}: {e}", vol.name)),
             }
-            Err(e) => p.fixed = Some(format!("{}: {e}", vol.name)),
         }
-        return;
-    }
-    let sb = part_tables::lvm::pv_resize::read_at(&mut r, 8192, 1376).unwrap_or_default();
-    let magic = sb
-        .get(1372..1376)
-        .map(|m| u32::from_be_bytes([m[0], m[1], m[2], m[3]]));
-    if matches!(magic, Some(0x0009_5014 | 0x0019_5612 | 0x0001_1954)) {
-        let mnt = cstr(&sb[212..212 + 64]);
-        p.label = match mnt.is_empty() {
-            true => format!("{} (HFS)", vol.name),
-            false => format!("{} ({mnt}, HFS)", vol.name),
-        };
-        p.kind = Some(LvKind::Hfs);
-        p.minimum = Some(vol.size_bytes);
-        if let Some(why) = fs_unix::ufs_resize::ufs_grow_blocker(&mut r, 0) {
-            p.fixed = Some(format!("{}: {why}", vol.name));
+        LvContent::Hfs { mount } => {
+            p.label = match mount {
+                None => format!("{} (HFS)", vol.name),
+                Some(m) => format!("{} ({m}, HFS)", vol.name),
+            };
+            p.kind = Some(LvKind::Hfs);
+            p.minimum = Some(vol.size_bytes);
+            if let Some(why) = fs_unix::ufs_resize::ufs_grow_blocker(&mut r, 0) {
+                p.fixed = Some(format!("{}: {why}", vol.name));
+            }
         }
-        return;
+        LvContent::Swap => {
+            p.label = format!("{} (swap)", vol.name);
+            p.kind = Some(LvKind::Swap);
+            p.minimum = Some(round_up(SWAP_KEEP, pe).min(vol.size_bytes));
+        }
+        _ => {
+            p.fixed = Some(format!(
+                "{} holds nothing this can resize and keeps its size",
+                vol.name
+            ))
+        }
     }
-    if vol.runs.first().is_some_and(|r| swaps.contains(&r.0)) {
-        p.label = format!("{} (swap)", vol.name);
-        p.kind = Some(LvKind::Swap);
-        p.minimum = Some(round_up(SWAP_KEEP, pe).min(vol.size_bytes));
-        return;
-    }
-    p.fixed = Some(format!(
-        "{} holds nothing this can resize and keeps its size",
-        vol.name
-    ));
 }
 
 /// Check `sizes` (`(LV, new bytes)`) against what each LV allows and what a disk of `disk` holds.

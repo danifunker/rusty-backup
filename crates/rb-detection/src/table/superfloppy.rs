@@ -112,17 +112,11 @@ pub(super) fn probe_apm_without_ddr(reader: &mut (impl Read + Seek)) -> Option<A
 
 /// QNX 2 starts are often 1-based: an ICON disk's 07-09 entries follow its roots' convention,
 /// other type-07 entries move back when the root sits a sector early. See `docs/PLAN-qnx.md`.
-pub(super) fn qnx2_one_based_starts(
-    reader: &mut (impl Read + Seek),
-    mbr: &mut Mbr,
-    sector0: &[u8],
-) {
-    let icon = crate::rbformats::icon_hd::is_icon_header(sector0);
+pub fn qnx2_one_based_starts(reader: &mut (impl Read + Seek), mbr: &mut Mbr, sector0: &[u8]) {
+    let icon = crate::icon::is_icon_header(sector0);
     mbr.icon_qnx2 = icon;
     // One convention per disk, read from its formatted partitions; 1-based unless they say 0.
-    let zero_based = icon
-        && crate::rbformats::icon_hd::start_base(reader)
-            == Some(crate::rbformats::icon_hd::StartBase::Zero);
+    let zero_based = icon && crate::icon::start_base(reader) == Some(crate::icon::StartBase::Zero);
     for (i, e) in mbr.entries.iter_mut().enumerate() {
         if icon && matches!(e.partition_type, 0x07..=0x09) && e.start_lba >= 1 {
             if !zero_based {
@@ -132,7 +126,7 @@ pub(super) fn qnx2_one_based_starts(
             let blank = reader
                 .seek(SeekFrom::Start(u64::from(e.start_lba) * 512))
                 .and_then(|_| reader.read_exact(&mut head))
-                .is_ok_and(|_| crate::rbformats::icon_hd::looks_unformatted(&head));
+                .is_ok_and(|_| crate::icon::looks_unformatted(&head));
             if blank {
                 mbr.icon_blank |= 1 << i;
             }
@@ -143,11 +137,11 @@ pub(super) fn qnx2_one_based_starts(
         }
         let at = u64::from(e.start_lba) * 512;
         if crate::fs::detect_0x07_type(reader, at) != "unknown"
-            || crate::fs::qnx2::looks_like_qnx2(reader, at)
+            || qnx2fs::looks_like_qnx2(reader, at)
         {
             continue;
         }
-        if crate::fs::qnx2::looks_like_qnx2(reader, at - 512) {
+        if qnx2fs::looks_like_qnx2(reader, at - 512) {
             e.start_lba -= 1;
         }
     }
@@ -156,7 +150,7 @@ pub(super) fn qnx2_one_based_starts(
 
 /// Whether a disk image is a superfloppy (no table, a filesystem at sector 0): `Some(fs_hint)`
 /// naming what is there (`"FAT"`, `"HFS"`, `"HFS+"` and the rest), else `None`.
-pub(super) fn detect_superfloppy(
+pub fn detect_superfloppy(
     first_sector: &[u8; 512],
     reader: &mut (impl Read + Seek),
 ) -> Option<String> {
@@ -403,7 +397,7 @@ pub(super) fn detect_superfloppy(
     // nothing at all and exited 0 (R-022). `looks_like_hpfs` wants both the
     // superblock magic at sector 16 and the spareblock magic at sector 17, so a
     // chance match needs 64 bits to line up.
-    if fs_hpfs::hpfs::looks_like_hpfs(reader, 0) {
+    if fs_pc::hpfs_probe::looks_like_hpfs(reader, 0) {
         let _ = reader.seek(SeekFrom::Start(0));
         return Some("HPFS".to_string());
     }
@@ -629,7 +623,7 @@ pub(super) fn detect_superfloppy(
         }
     }
     // QNX 2: structural root entry at byte 68 of block 1 (FAT and friends were ruled out above).
-    if crate::fs::qnx2::looks_like_qnx2(reader, 0) {
+    if qnx2fs::looks_like_qnx2(reader, 0) {
         let _ = reader.seek(SeekFrom::Start(0));
         return Some("QNX2".to_string());
     }
@@ -769,7 +763,7 @@ pub(super) fn detect_superfloppy(
 
     // Old-map ADFS (D-format / S/M/L): no Disc Record, detected via the
     // checksum-valid old free-space map + Hugo root directory at byte 1024.
-    if fs_adfs::adfs::detect_old_map_dformat(reader, 0) {
+    if fs_8bit::adfs_oldmap::detect_old_map_dformat(reader, 0) {
         return Some("ADFS".to_string());
     }
 

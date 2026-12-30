@@ -62,6 +62,8 @@ jobs:
         run: scripts/check-platform-matrix.py
       - name: Capabilities table matches the tier 8 flows
         run: scripts/check-capabilities.py
+      - name: Crate dependency versions match the crates
+        run: scripts/check-crate-versions.py
 
   generate-version:
     name: Generate Version

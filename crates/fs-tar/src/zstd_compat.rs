@@ -3,12 +3,44 @@
 
 use std::io::{self, Read, Write};
 
+// Built with neither backend: a `.tar.zst` is an error, not a build failure.
 #[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
-compile_error!(
-    "exactly one zstd backend must be enabled: `native-zstd` (C libzstd) or \
-     `pure-zstd` (libzstd-bitexact-rs). The default feature set enables \
-     `native-zstd`; slim builds use `--no-default-features --features pure-zstd`."
-);
+fn no_backend() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "built without a zstd backend: enable `native-zstd` or `pure-zstd`",
+    )
+}
+
+#[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
+pub(crate) fn decoder<R: Read + Send + 'static>(_r: R) -> io::Result<Box<dyn Read + Send>> {
+    Err(no_backend())
+}
+
+/// Never built: `new` refuses, so the other methods are never reached.
+#[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
+pub(crate) struct ZstdEncoder<W: Write>(std::marker::PhantomData<W>);
+
+#[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
+impl<W: Write> ZstdEncoder<W> {
+    pub(crate) fn new(_sink: W, _level: i32) -> io::Result<Self> {
+        Err(no_backend())
+    }
+
+    pub(crate) fn finish(self) -> io::Result<W> {
+        Err(no_backend())
+    }
+}
+
+#[cfg(not(any(feature = "native-zstd", feature = "pure-zstd")))]
+impl<W: Write> Write for ZstdEncoder<W> {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(no_backend())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 // ---------------------------------------------------------------------------
 // native-zstd: the C `zstd` crate.
