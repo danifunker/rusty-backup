@@ -600,6 +600,10 @@ impl<R: Read + Seek + Send> Filesystem for DomainFilesystem<R> {
 }
 
 mod write;
+pub use write::{
+    check_domain_disk, domain_disk_bounds, resize_domain_disk, DomainDiskBounds,
+    DOMAIN_MAX_DISK_BYTES,
+};
 
 #[cfg(test)]
 mod tests;

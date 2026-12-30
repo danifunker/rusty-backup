@@ -149,7 +149,7 @@ change) and checks clean; booting it is the remaining check.
 | Atari AHDI, X68000 | Yes (new) | The same, through `part_tables::relabel`'s `patch_ahdi` / `patch_x68k`. Checked: an AHDI disk's BGM partition grown from 16 to 56 MiB, FAT clean after. |
 | IDEDOS | Yes (new) | `part_tables::idedos::plan_resize`: +3DOS partitions grow and shrink in whole tracks, the XDPB's DSM following (capped where the directory's pointers change width), a free-space entry giving way |
 | HP-UX LVM, AIX LVM | Whole PV (new) | Resize Image grows or shrinks the disk as one volume group, moving extents below a new end first; see section 9 |
-| Old Apple TS map, Apollo, PC-98, overlays (OnTrack, EZ-Drive), Xbox, MD | No | Xbox partitions are fixed by the console. |
+| Old Apple TS map, PC-98, overlays (OnTrack, EZ-Drive), Xbox, MD | No | Xbox partitions are fixed by the console. |
 
 ### File systems
 
@@ -432,3 +432,11 @@ slot follow a new disk size too (`part_tables::sgi::fit_to_disk`).
 NTFS shrinks in place the same way (`docs/ntfs_shrink.md`): `resize_ntfs_in_place` moves the
 clusters past the new end below it, and `$BadClus:$Bad` now follows the volume's size on both
 a grow and a shrink. `ntfs_shrink_floor` is its smallest size.
+
+## 13. Domain/OS disks (2026-12-30)
+
+An Apollo Domain/OS disk with one logical volume now grows and shrinks as a whole, in Resize
+Image's volume-group row: the PV label, the volume and the reserved tail (diagnostic area and
+badspot list) move together, in whole cylinders, up to 2 GiB. A shrink moves the volume's
+files and its mid-volume structures (VTOC buckets, VTOCE blocks, the BAT) below the new end;
+the zones are rebuilt for the new size. See `docs/domain_os_editing.md` § Resizing.

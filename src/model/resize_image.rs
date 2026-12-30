@@ -69,11 +69,11 @@ pub fn is_bare(table: &PartitionTable) -> bool {
     matches!(table, PartitionTable::None { .. })
 }
 
-/// An AIX or HP-UX volume group: the physical volume is the whole disk, resized as one.
+/// An AIX or HP-UX volume group, or a Domain/OS disk: the whole disk resizes as one.
 pub fn is_volume_group(table: &PartitionTable) -> bool {
     matches!(
         table,
-        PartitionTable::AixLvm(_) | PartitionTable::HpuxLvm(_)
+        PartitionTable::AixLvm(_) | PartitionTable::HpuxLvm(_) | PartitionTable::Apollo(_)
     )
 }
 
@@ -93,11 +93,16 @@ pub fn volume_group_row(
     let (count, kind) = match table {
         PartitionTable::AixLvm(l) => (l.volumes.len(), "AIX LVM"),
         PartitionTable::HpuxLvm(l) => (l.volumes.len(), "HP-UX LVM"),
+        PartitionTable::Apollo(l) => (l.volumes.len(), "Domain/OS"),
         _ => return None,
     };
+    let domain = matches!(table, PartitionTable::Apollo(_));
     let row = PartitionInfo {
         index: 0,
-        type_name: format!("{kind} volume group"),
+        type_name: match domain {
+            true => "Domain/OS disk".to_string(),
+            false => format!("{kind} volume group"),
+        },
         partition_type_byte: 0,
         start_lba: 0,
         start_byte: None,
@@ -110,7 +115,11 @@ pub fn volume_group_row(
         rdb_part_block: None,
         drv_name: None,
     };
-    Some((row, format!("volume group, {count} logical volumes"), kind))
+    let label = match domain {
+        true => "logical volume and reserved area".to_string(),
+        false => format!("volume group, {count} logical volumes"),
+    };
+    Some((row, label, kind))
 }
 
 /// What a volume group's LVs need afterwards, said once in the wizard.
@@ -121,6 +130,9 @@ pub fn volume_group_hint(table: &PartitionTable) -> Option<&'static str> {
         ),
         PartitionTable::HpuxLvm(_) => Some(
             "The disk is one HP-UX volume group: size its logical volumes below, or keep them and the new extents stay free for lvextend in HP-UX",
+        ),
+        PartitionTable::Apollo(_) => Some(
+            "The disk is one Domain/OS logical volume: it takes the disk's size, in whole cylinders, and a shrink moves its files below the new end",
         ),
         _ => None,
     }
@@ -233,6 +245,13 @@ pub fn volume_group_bounds<R: Read + Seek + Send>(
                 .collect();
             part_tables::lvm::hpux::pv_bounds_with(file, &cut)?
         }
+        PartitionTable::Apollo(_) => {
+            let b = fs_apollo::domain::domain_disk_bounds(file)?;
+            part_tables::lvm::pv_resize::PvBounds {
+                floor: b.floor,
+                ceiling: b.ceiling,
+            }
+        }
         _ => bail!("not a volume group"),
     };
     // Whole MiB, so the smallest and largest sizes can be typed back as they read.
@@ -330,6 +349,12 @@ fn resize_volume_group(
                 }
             }
             part_tables::lvm::hpux::resize_pv(file, new, log)?
+        }
+        PartitionTable::Apollo(_) => {
+            let made = fs_apollo::domain::resize_domain_disk(file, new, log)?;
+            if made != new {
+                bail!("the Domain/OS disk came out at {made} bytes, not {new}");
+            }
         }
         _ => bail!("not a volume group"),
     }
@@ -441,6 +466,10 @@ fn check_volume_group(path: &Path) -> Verdict {
     let incomplete = match &table {
         PartitionTable::AixLvm(l) => l.volumes.iter().filter(|(_, v)| !v.complete).count(),
         PartitionTable::HpuxLvm(l) => l.volumes.iter().filter(|(_, v)| !v.complete).count(),
+        PartitionTable::Apollo(_) => match fs_apollo::domain::check_domain_disk(&mut file) {
+            Ok(p) => p.len(),
+            Err(e) => return Verdict::Failed(format!("{e:#}")),
+        },
         _ => 0,
     };
     match volume_group_bounds(&table, &mut file, len) {
@@ -909,6 +938,15 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
         )?;
     } else if is_volume_group(&req.table) {
         let b = volume_group_bounds(&req.table, &mut file, old_disk_size)?;
+        if matches!(req.table, PartitionTable::Apollo(_)) {
+            let cyl = fs_apollo::domain::domain_disk_bounds(&mut file)?.cylinder;
+            if req.disk_size % cyl != 0 {
+                bail!(
+                    "a Domain/OS disk is a whole number of cylinders: {} each",
+                    format_size(cyl)
+                );
+            }
+        }
         if req.disk_size < b.floor || req.disk_size > b.ceiling {
             bail!(
                 "the volume group fits a disk of {} to {}",
@@ -1179,10 +1217,11 @@ fn run_step(
                 &mut log,
             )?;
             ctx.set_can_cancel(true);
-            Ok(format!(
-                "the volume group, to {}",
-                format_size(req.disk_size)
-            ))
+            let what = match req.table {
+                PartitionTable::Apollo(_) => "the Domain/OS disk",
+                _ => "the volume group",
+            };
+            Ok(format!("{what}, to {}", format_size(req.disk_size)))
         }
         Step::Partitions if is_bare(&req.table) => {
             // No table to edit: the volume itself takes the new size (the file grew first).
