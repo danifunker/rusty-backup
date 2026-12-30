@@ -526,3 +526,33 @@ fn an_sgi_disk_s_swap_and_volume_slot_follow_it_when_it_shrinks() {
         .iter()
         .all(|&b| b == 0));
 }
+
+#[test]
+fn a_prep_disk_keeps_its_partitions_inside_the_rs6k_cores_ide_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = disk(dir.path(), TableKind::Mbr, 64, &[4, 40]);
+    let mut img = std::fs::read(&path).unwrap();
+    let plain = table(&path);
+    img[446 + 4] = 0x41;
+    std::fs::write(&path, img).unwrap();
+    let t = table(&path);
+    let parts = t.partitions();
+    let end = parts
+        .iter()
+        .map(|p| p.byte_offset() + p.size_bytes)
+        .max()
+        .unwrap();
+    // The core reports (sectors >> 10) x 1008 sectors: 64 MiB is 128 cylinders, 129,024 sectors.
+    assert_eq!(usable_end(&t, &parts, 64 * MIB), 128 * 1008 * 512);
+    assert_eq!(usable_end(&plain, &plain.partitions(), 64 * MIB), 64 * MIB);
+    let needed = disk_needed(&t, &parts, end);
+    assert!(needed > end && usable_end(&t, &parts, needed) >= end);
+    assert_eq!(disk_needed(&plain, &plain.partitions(), end), end);
+    // A disk that ends with the last partition is refused with the size that works.
+    let mut req = request(&path, 64, &[]);
+    req.disk_size = end;
+    let err = plan(&req).unwrap_err().to_string();
+    assert!(err.contains(&format_size(needed)), "{err}");
+    req.disk_size = needed;
+    plan(&req).unwrap();
+}

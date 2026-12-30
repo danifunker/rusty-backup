@@ -80,3 +80,20 @@ The controller is new, `controller::resize_image`, and it owns the steps, the pl
    which caps the volume (65,535 blocks). When a typed size passes that cap, the wizard offers
    the rebuild instead: the HFS partition is cloned at a larger block size (the Expand HFS
    engine, `model::hfs_expand_runner`) into the new disk. The separate dialog then goes.
+
+## 6. PReP disks and the RS/6000 7248 core's IDE size
+
+The MiSTer RS/6000 7248 core gives its Power Series 850 personality an IDE disk whose size it
+reports as `(image sectors >> 10) x 1008` sectors: 16 heads x 63 sectors a cylinder, the
+cylinders counted by a shift instead of a divide (`rtl/machine/IBMRS6K7248_idehd.sv`). That is
+1.6% short of the image. OS/2 Warp (PowerPC Edition) installs inside the reported size, and
+refuses a volume that runs past it: its pager stops with `FS_Open( os2/swapper ) failed` and the
+kernel halts. A shrink that ends the last partition at the image's last sector does exactly that.
+
+So on an MBR disk with a PReP boot partition (type 0x41), `model::resize_image::usable_end`
+caps where partitions may end at that reported size, and `disk_needed` gives the smallest disk
+that covers a layout. A Fill row stops there, and a disk too small for it is refused with the
+size that works (346 MiB for the 339 MiB OS/2 Warp volume). The rule costs NT 4 and Solaris for
+PowerPC, which use the SCSI disk, at most 1.6% more disk. Past 16,383 cylinders (about 7.9 GiB)
+IDENTIFY's cylinder field is full, the core's IDE size no longer follows the image, and the rule
+stops applying.
