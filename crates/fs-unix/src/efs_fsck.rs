@@ -328,6 +328,16 @@ fn check_geometry(sb: &EfsSuperblock, b: &mut FsckBuilder) {
     }
     if sb.bmsize == 0 {
         b.err("ZeroBmsize", "bmsize is zero".into());
+    } else if sb.bmsize != sb.fs_size.div_ceil(8) {
+        // IRIX's fsck reports "bitmap size X should be Y" for any other size.
+        b.warn(
+            "BmsizeNotExact",
+            format!(
+                "bmsize {} bytes, but IRIX expects howmany(fs_size, 8) = {}",
+                sb.bmsize,
+                sb.fs_size.div_ceil(8)
+            ),
+        );
     }
     // bmblock = 0 is accepted (IRIX mkfs_efs convention; see Slice 2).
     if sb.replsb == 0 {

@@ -2993,8 +2993,7 @@ pub fn write_blank_efs<W: Write + Seek>(
 
     // Bitmap spans the whole volume; 1 bit per block, packed. Sized first
     // because the bitmap region (blocks 2..firstcg) precedes the first CG.
-    let bmsize: u32 = total_blocks.div_ceil(8);
-    let bm_sectors = bmsize.div_ceil(EFS_BLOCKSIZE as u32);
+    let bm_sectors = total_blocks.div_ceil(8).div_ceil(EFS_BLOCKSIZE as u32);
     let firstcg: u32 = 2 + bm_sectors;
 
     // Data area = everything after the bitmap, less one trailing block reserved
@@ -3021,6 +3020,8 @@ pub fn write_blank_efs<W: Write + Seek>(
         ));
     }
     let fs_size: u32 = firstcg + ncg * cgfsize; // data-area end (<= total_blocks - 1)
+                                                // IRIX's fsck wants exactly `howmany(fs_size, 8)`, which the region above has room for.
+    let bmsize: u32 = fs_size.div_ceil(8);
     let replsb: u32 = total_blocks - 1;
     // Root dirblock: first data block of CG 0 (right after its inode table).
     let root_dirblock: u32 = firstcg + cgisize as u32;
@@ -3099,7 +3100,8 @@ pub fn write_blank_efs<W: Write + Seek>(
             }
         }
         mark_in_use(root_dirblock);
-        for b in fs_size..total_blocks {
+        // The bitmap ends at `fs_size`'s byte: only the bits above it in that byte are left.
+        for b in fs_size..(bmsize * 8).min(total_blocks) {
             mark_in_use(b);
         }
     }
