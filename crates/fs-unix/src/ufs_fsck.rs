@@ -523,6 +523,10 @@ fn check_connectivity<R: Read + Seek + Send>(
         }
     }
 
+    // NetBSD's WAPBL journal is an inode the superblock names and no directory does.
+    if let Some(journal) = fs.wapbl_journal_inode() {
+        reached.insert(journal);
+    }
     let total_inodes = fs.total_inodes();
     for inum in ROOT_INODE..(total_inodes as u32) {
         let ino = match fs.read_inode(inum) {

@@ -31,6 +31,16 @@ or past the new end then has to find a home in the groups that stay.
   `fs_size`, `fs_dsize`, `fs_ncg`, `fs_ncyl`, `fs_cssize`, totals summed from the kept groups,
   and an `fs_cgrotor` inside the volume, in every kept copy and the primary.
 
+## NetBSD's WAPBL journal
+
+A NetBSD volume mounted with `-o log` keeps a WAPBL journal, which its superblock records at
+`fs_journal_version` (byte 864): at the end of the partition, or inside the volume as an inode
+no directory names (`fs_journallocs[3]`). The journal must be contiguous and is found by its
+block address, so moving it piecemeal would break it. On a clean volume it holds nothing, so a
+shrink drops it instead: the journal inode and its blocks are freed and the superblock record
+is cleared, and NetBSD makes a new journal at the next mount with `-o log` (checked on NetBSD 11
+for SPARC). `fsck` counts that inode as reached from the superblock, not as an orphan.
+
 ## Order and memory
 
 Nothing is written until the whole shrink is planned: the copies, the rewritten indirect and

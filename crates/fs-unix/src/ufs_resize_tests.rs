@@ -384,3 +384,23 @@ fn a_shrink_to_the_floor_fits_and_below_what_the_data_needs_is_refused() {
         assert_tables(&mut Cursor::new(&img), &what);
     }
 }
+
+#[test]
+fn a_wapbl_journal_is_recognised_only_where_netbsd_keeps_one() {
+    use crate::ufs::{wapbl_journal, WAPBL_OFF};
+    let mut sb = vec![0u8; 2048];
+    // netbsd11's: version 1, in the file system, 3520 blocks of 512 at sector 1841568, inode 7919.
+    sb[WAPBL_OFF] = 1;
+    sb[WAPBL_OFF + 1] = 2;
+    for (i, v) in [1_841_568u64, 3520, 512, 7919].iter().enumerate() {
+        sb[WAPBL_OFF + 8 + i * 8..WAPBL_OFF + 16 + i * 8].copy_from_slice(&v.to_be_bytes());
+    }
+    let j = wapbl_journal(&sb, UfsEndian::Big, true, 226_560).unwrap();
+    assert_eq!(j.inode, 7919);
+    // A pre-4.4BSD superblock keeps rotational tables there, whatever the bytes look like.
+    assert!(wapbl_journal(&sb, UfsEndian::Big, false, 226_560).is_none());
+    // An inode past the volume, or a block size no journal has, is not one.
+    assert!(wapbl_journal(&sb, UfsEndian::Big, true, 5000).is_none());
+    sb[WAPBL_OFF + 8 + 16 + 6] = 0x03;
+    assert!(wapbl_journal(&sb, UfsEndian::Big, true, 226_560).is_none());
+}

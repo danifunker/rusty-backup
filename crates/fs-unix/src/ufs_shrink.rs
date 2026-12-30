@@ -233,6 +233,51 @@ impl<'a, F: Read + Write + Seek> Planner<'a, F> {
             .clamp(1, self.v.frag)
     }
 
+    /// Give back the blocks `d` (a dinode) owns that lie in the kept space.
+    fn free_blocks(&mut self, d: &[u8]) -> Result<(), FilesystemError> {
+        let e = self.v.endian;
+        let Some(size) = block_bearing(d, e) else {
+            return Ok(());
+        };
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for slot in 0..NDADDR {
+            let a = read_i32(d, DI_DB + slot * 4, e);
+            if a > 0 {
+                runs.push((a as u64, self.run_len(size, slot)));
+            }
+        }
+        let mut todo: Vec<(u64, u32)> = (0..3usize)
+            .filter_map(|l| {
+                let a = read_i32(d, DI_IB + l * 4, e);
+                (a > 0).then_some((a as u64, l as u32 + 1))
+            })
+            .collect();
+        while let Some((addr, level)) = todo.pop() {
+            runs.push((addr, self.v.frag));
+            let blk = self.read_frags(addr, self.v.frag)?;
+            for i in 0..(self.bsize() / 4) as usize {
+                let p = read_i32(&blk, i * 4, e);
+                if p <= 0 {
+                    continue;
+                }
+                match level > 1 {
+                    true => todo.push((p as u64, level - 1)),
+                    false => runs.push((p as u64, self.v.frag)),
+                }
+            }
+        }
+        for (addr, len) in runs {
+            for f in addr..addr + len {
+                let c = (f / self.v.fpg) as usize;
+                if f < self.target && c < self.cgs.len() {
+                    self.cgs[c].set_free(f - self.v.cgbase(c as u64), true);
+                    self.dirty_cgs[c] = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A free inode slot in a kept group, marked used; `(group, index)`.
     fn alloc_inode(&mut self, dir: bool) -> Result<(usize, u64), FilesystemError> {
         let e = self.v.endian;
@@ -471,12 +516,31 @@ pub(super) fn shrink_ufs<F: Read + Write + Seek>(
         p.cgs[last].set_free(f, false);
     }
 
+    // NetBSD remakes a dropped WAPBL journal at its next `-o log` mount; moving one would scatter it.
+    let journal = crate::ufs::wapbl_journal(&v.sb, e, v.modern(), v.ncg * v.ipg);
+    let journal_inode = journal.map(|j| j.inode).filter(|i| *i > 0);
+
     // 2. Every inode's blocks past the end move into the kept groups.
     for c in 0..kept {
         let mut table = std::mem::take(&mut p.tables[c]);
         for i in 0..v.ipg as usize {
             let d = &mut table[i * DINODE1 as usize..(i + 1) * DINODE1 as usize];
-            if read_u16(d, 0, e) != 0 && p.relocate_inode(d)? {
+            if read_u16(d, 0, e) == 0 {
+                continue;
+            }
+            if journal_inode == Some(c as u64 * v.ipg + i as u64) {
+                p.free_blocks(d)?;
+                d.fill(0);
+                let hdr = &mut p.cgs[c];
+                let byte = &mut hdr.hdr[hdr.iused + i / 8];
+                *byte &= !(1 << (i % 8));
+                let nifree = read_i32(&hdr.hdr, CG_CS + 8, e);
+                write_i32(&mut hdr.hdr, CG_CS + 8, nifree + 1, e);
+                p.dirty_tables[c] = true;
+                p.dirty_cgs[c] = true;
+                continue;
+            }
+            if p.relocate_inode(d)? {
                 p.dirty_tables[c] = true;
             }
         }
@@ -493,6 +557,10 @@ pub(super) fn shrink_ufs<F: Read + Write + Seek>(
             let d = &mut table[i * DINODE1 as usize..(i + 1) * DINODE1 as usize];
             let mode = read_u16(d, 0, e);
             if mode == 0 {
+                continue;
+            }
+            if journal_inode == Some(c * v.ipg + i as u64) {
+                p.free_blocks(d)?;
                 continue;
             }
             if matches!(mode & IFMT, IFSHAD | IFATTRDIR) {
@@ -568,6 +636,9 @@ pub(super) fn shrink_ufs<F: Read + Write + Seek>(
     write_i32(&mut sb, FS_NCYL, ncyl as i32, e);
     write_i32(&mut sb, FS_NCG, ncg as i32, e);
     write_i32(&mut sb, FS_CSSIZE, new_cssize as i32, e);
+    if journal.is_some() {
+        sb[crate::ufs::WAPBL_OFF..crate::ufs::WAPBL_OFF + crate::ufs::WAPBL_LEN].fill(0);
+    }
     let rotor = read_i32(&sb, FS_CGROTOR, e);
     if rotor < 0 || rotor as u64 >= ncg {
         write_i32(&mut sb, FS_CGROTOR, 0, e);
@@ -609,6 +680,9 @@ pub(super) fn shrink_ufs<F: Read + Write + Seek>(
             n => format!(" ({n} fragments from the cut end of group {last})"),
         }
     ));
+    if journal.is_some() {
+        log_cb("UFS: the WAPBL journal was dropped; NetBSD makes a new one at the next mount with -o log");
+    }
     for m in std::mem::take(&mut p.moves) {
         let data = read_at(p.f, part + m.from * v.fsize, (m.len * v.fsize) as usize)?;
         write_at(p.f, part + m.to * v.fsize, &data)?;

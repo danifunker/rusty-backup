@@ -1175,6 +1175,16 @@ impl<R: Read + Seek + Send> UfsFilesystem<R> {
         self.old_dirent_fmt
     }
 
+    /// The inode of NetBSD's WAPBL journal, when its superblock keeps one inside the volume.
+    pub(crate) fn wapbl_journal_inode(&mut self) -> Option<u32> {
+        let mut sb = vec![0u8; WAPBL_OFF + WAPBL_LEN];
+        let at = self.partition_offset + self.sb_offset;
+        self.reader.seek(SeekFrom::Start(at)).ok()?;
+        self.reader.read_exact(&mut sb).ok()?;
+        let total = self.ncg as u64 * self.ipg as u64;
+        wapbl_journal(&sb, self.endian, !self.old_dirent_fmt, total).map(|j| j.inode as u32)
+    }
+
     // ---- U.3: dinode + directory + file walk ----
 
     /// On-disk byte offset (relative to the partition start) of inode
@@ -3880,6 +3890,41 @@ pub(crate) fn read_u32(buf: &[u8], off: usize, endian: UfsEndian) -> u32 {
 
 pub(crate) fn read_i32(buf: &[u8], off: usize, endian: UfsEndian) -> i32 {
     read_u32(buf, off, endian) as i32
+}
+
+/// NetBSD's `fs_journal_version` and the fields after it, the same place in UFS1 and UFS2.
+pub(crate) const WAPBL_OFF: usize = 864;
+pub(crate) const WAPBL_LEN: usize = 40;
+/// `UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM`: the journal is an inode no directory names.
+pub(crate) const WAPBL_IN_FILESYSTEM: u8 = 2;
+
+/// A NetBSD WAPBL journal as a superblock records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wapbl {
+    pub(crate) location: u8,
+    pub(crate) inode: u64,
+}
+
+/// The journal `sb` records, if it is a 4.4BSD-format superblock that plausibly keeps one.
+pub(crate) fn wapbl_journal(sb: &[u8], e: UfsEndian, modern: bool, inodes: u64) -> Option<Wapbl> {
+    let f = sb.get(WAPBL_OFF..WAPBL_OFF + WAPBL_LEN)?;
+    let (version, location) = (f[0], f[1]);
+    let loc = |i: usize| read_u64(f, 8 + i * 8, e);
+    let blksz = loc(2);
+    // Older superblocks keep other things here: only a sane journal record counts.
+    let sane = modern
+        && version == 1
+        && matches!(location, 1 | WAPBL_IN_FILESYSTEM)
+        && blksz.is_power_of_two()
+        && (512..=65536).contains(&blksz);
+    if !sane {
+        return None;
+    }
+    let inode = match location {
+        WAPBL_IN_FILESYSTEM => Some(loc(3)).filter(|i| (3..inodes).contains(i))?,
+        _ => 0,
+    };
+    Some(Wapbl { location, inode })
 }
 
 pub(crate) fn read_u64(buf: &[u8], off: usize, endian: UfsEndian) -> u64 {
