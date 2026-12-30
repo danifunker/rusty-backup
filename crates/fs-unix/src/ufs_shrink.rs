@@ -412,6 +412,15 @@ fn shrink_target(v: &Vol, new_size_bytes: u64) -> Result<(u64, u64), FilesystemE
     if !v.modern() && v.spc % v.nspf == 0 && v.size % cyl_frags == 0 {
         target -= target % cyl_frags;
     }
+    // A last group of exactly `fs_cpg` cylinders reads as 0 to a `ncyl % cpg` fsck and as `cpg` to
+    // Solaris's: a cylinder less makes both agree.
+    if !v.modern() && !v.last_ncyl_mod && v.spc % v.nspf == 0 {
+        if let Some(cyl) = Some(v.spc / v.nspf).filter(|c| *c > 0) {
+            if v.ncyl_for(target) % v.cpg == 0 && target > cyl {
+                target -= cyl;
+            }
+        }
+    }
     let mut ncg = v.ncg_for(target).max(1);
     // A last group too short for its own metadata and one block goes too, as growfs drops one.
     let last = ncg - 1;

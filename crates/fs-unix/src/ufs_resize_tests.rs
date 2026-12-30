@@ -404,3 +404,23 @@ fn a_wapbl_journal_is_recognised_only_where_netbsd_keeps_one() {
     sb[WAPBL_OFF + 8 + 16 + 6] = 0x03;
     assert!(wapbl_journal(&sb, UfsEndian::Big, true, 226_560).is_none());
 }
+
+#[test]
+fn a_solaris_shrink_never_ends_on_a_full_last_group() {
+    // Solaris's fsck reads a last group of exactly fs_cpg cylinders as zero: avoid the shape.
+    for e in [UfsEndian::Big, UfsEndian::Little] {
+        let mut img = create_blank_ufs1(&params(CgLayout::Modern, true, e, 48 * MIB)).unwrap();
+        populate_late(Cursor::new(&mut img), 30 * MIB);
+        let v = open_vol(&mut Cursor::new(&img), 0).unwrap().unwrap();
+        assert_eq!(v.flavour, UfsFlavour::Tahoe);
+        let whole = v.cgbase(3) * v.fsize;
+        let plan = resize_ufs_in_place(&mut Cursor::new(&mut img), 0, whole, &mut |_| {})
+            .unwrap()
+            .unwrap();
+        img.truncate((plan.new_frags * plan.fsize) as usize);
+        let v = open_vol(&mut Cursor::new(&img), 0).unwrap().unwrap();
+        assert_ne!(v.ncyl % v.cpg, 0, "{e:?}: {plan:?}");
+        assert_clean(Cursor::new(&img), &format!("{e:?}"));
+        assert_tables(&mut Cursor::new(&img), &format!("{e:?}"));
+    }
+}
