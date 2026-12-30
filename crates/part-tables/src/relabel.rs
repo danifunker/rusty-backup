@@ -372,25 +372,11 @@ fn patch_sgi(
         e.first = fit32(o.effective_start_lba(), "start LBA")?;
         e.blocks = fit32(o.export_size / 512, "partition size")?;
     }
-    // The VOLUME slot and the cylinder count describe the target disk, in whole cylinders.
-    let dp = &mut vh.device_parameters;
-    let cyl = dp.trks0 as u64 * dp.secs as u64;
-    let blocks = match (target_size / 512).checked_div(cyl) {
-        Some(c) => {
-            let cylinders = c as u32;
-            dp.cyls = (cylinders & 0xFFFF) as u16;
-            dp.cylshi = (cylinders >> 16) as u8;
-            cylinders as u64 * cyl
-        }
-        None => target_size / 512,
-    };
-    for (i, e) in vh.partitions.iter_mut().enumerate() {
-        if e.partition_type() == crate::sgi::SgiPartitionType::Volume
-            && !adjusted.iter().any(|o| o.index == i)
-        {
-            e.first = 0;
-            e.blocks = fit32(blocks, "partition size")?;
-        }
+    for m in crate::sgi::fit_to_disk(&mut vh, target_size / 512)? {
+        log_cb(&format!(
+            "  table: SGI swap slot {} now at block {} for {} blocks",
+            m.index, m.first, m.blocks
+        ));
     }
     let mut out = head.to_vec();
     out[..512].copy_from_slice(&vh.to_bytes());

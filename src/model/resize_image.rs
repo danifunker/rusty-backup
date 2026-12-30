@@ -1473,6 +1473,9 @@ fn finish(
         let table = PartitionTable::detect(&mut file).context("read the resized table")?;
         crate::partition::editor::apply_edits(&mut file, &table, &[], new, log)?;
     }
+    if matches!(req.table, PartitionTable::Sgi(_)) {
+        fit_sgi_header(&mut file, new, log)?;
+    }
     // An ICON disk's drive record holds the disk's size and geometry: its driver reads both.
     if let Some(mut s0) = icon_record(&req.table, &mut file)? {
         icon_hd::resize_record(&mut s0, new / SECTOR).map_err(|e| anyhow::anyhow!(e))?;
@@ -1489,6 +1492,34 @@ fn finish(
     }
     file.flush()?;
     log(&format!("Disk size set to {}", format_size(new)));
+    Ok(())
+}
+
+/// Rewrite an SGI volume header for a disk of `new` bytes, and clear any swap slot it moved.
+fn fit_sgi_header(file: &mut std::fs::File, new: u64, log: &mut impl FnMut(&str)) -> Result<()> {
+    let mut s0 = [0u8; 512];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut s0)?;
+    let mut vh = part_tables::sgi::SgiVolumeHeader::parse(&s0)?;
+    let moved = part_tables::sgi::fit_to_disk(&mut vh, new / SECTOR)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&vh.to_bytes())?;
+    for m in moved {
+        // Swap keeps nothing across a move, and its new blocks held the old volume's data.
+        file.seek(SeekFrom::Start(m.first * SECTOR))?;
+        let zero = vec![0u8; COPY_CHUNK];
+        let mut left = m.blocks * SECTOR;
+        while left > 0 {
+            let n = left.min(COPY_CHUNK as u64) as usize;
+            file.write_all(&zero[..n])?;
+            left -= n as u64;
+        }
+        log(&format!(
+            "SGI swap slot {} now at block {} for {} blocks, cleared",
+            m.index, m.first, m.blocks
+        ));
+    }
+    log("SGI volume header written for the new disk size");
     Ok(())
 }
 

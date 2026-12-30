@@ -479,3 +479,50 @@ fn a_layout_3_vxfs_volume_resizes_but_is_not_edited() {
     let t = fs_unix::vxfs_edit::trim::trim_info(std::io::Cursor::new(img), 0).unwrap();
     assert!(t.min_blocks < t.blocks, "{t:?}");
 }
+
+#[test]
+fn an_sgi_disk_s_swap_and_volume_slot_follow_it_when_it_shrinks() {
+    use crate::partition::sgi_hdd_builder::{write_sgi_efs_hdd, SgiHddOptions};
+    use part_tables::sgi::{SgiPartitionEntry, SgiPartitionType, SgiVolumeHeader};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("indy.img");
+    write_sgi_efs_hdd(
+        &mut std::fs::File::create(&path).unwrap(),
+        &SgiHddOptions::new(64 * MIB, "indy"),
+    )
+    .unwrap();
+    let root = table(&path).partitions()[0].index;
+    run_job(request(&path, 64, &[(root, 48)])).0.unwrap();
+    // The IRIX 5.3 Indy layout: swap after the root, at the end of the disk, holding old pages.
+    let header = |p: &Path| SgiVolumeHeader::parse(&std::fs::read(p).unwrap()[..512]).unwrap();
+    let mut vh = header(&path);
+    let (old_at, old_len) = (56 * MIB, 8 * MIB);
+    vh.partitions[1] = SgiPartitionEntry {
+        first: (old_at / 512) as u32,
+        blocks: (old_len / 512) as u32,
+        partition_type_raw: SgiPartitionType::Raw.as_u32(),
+    };
+    let mut f = open_rw(&path).unwrap();
+    f.write_all(&vh.to_bytes()).unwrap();
+    f.seek(SeekFrom::Start(old_at)).unwrap();
+    f.write_all(&vec![0xA5u8; old_len as usize]).unwrap();
+    drop(f);
+
+    let (result, shared) = run_job(request(&path, 40, &[(root, 24)]));
+    result.unwrap();
+    all_clean(&shared);
+
+    let vh = header(&path);
+    let swap = &vh.partitions[1];
+    let (at, len) = (swap.first as u64 * 512, swap.blocks as u64 * 512);
+    assert_eq!(swap.partition_type(), SgiPartitionType::Raw);
+    assert_eq!(len, old_len);
+    let volume = vh.partitions[10].blocks as u64 * 512;
+    let cyl = vh.device_parameters.trks0 as u64 * vh.device_parameters.secs as u64 * 512;
+    assert_eq!(volume, (40 * MIB / cyl) * cyl);
+    assert_eq!(at + len, volume, "swap ends the volume");
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes[at as usize..(at + len) as usize]
+        .iter()
+        .all(|&b| b == 0));
+}
