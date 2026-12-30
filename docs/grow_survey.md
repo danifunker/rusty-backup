@@ -419,3 +419,12 @@ minimum passes `fsck -F vxfs -o full -n`, mounts, and reads back the same files.
 swap and `/stand` kept), passes the same check under QEMU, then boots on the HP 715 core: `bdf`
 and `lvdisplay` show the new `/`, 150 MB written fills it to 97% and reads back, and it shuts down
 clean.
+
+## 12. UFS shrinks, and a Solaris x86 partition that follows the disk down (2026-12-30)
+
+`resize_ufs_in_place` now shrinks UFS1 too, moving blocks and inodes out of the groups that go
+(`docs/ufs_shrink.md`); `ufs_shrink_floor` is its smallest size. `part_tables::edit` fits the
+Solaris MBR partition and its VTOC geometry to the disk's end in both directions now, so a shrunk
+Solaris x86 or PowerPC disk no longer keeps a partition that runs past it, and Resize Image
+rewrites that label once the disk has its new size. An SGI volume header's swap slot and VOLUME
+slot follow a new disk size too (`part_tables::sgi::fit_to_disk`).

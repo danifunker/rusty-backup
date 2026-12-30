@@ -202,12 +202,12 @@ fn the_summary_moves_when_its_next_fragments_are_taken() {
 }
 
 #[test]
-fn a_shrink_and_a_damaged_group_are_refused_before_a_write() {
+fn a_shrink_below_its_metadata_and_a_damaged_group_are_refused_before_a_write() {
     let mut img =
         create_blank_ufs1(&params(CgLayout::Modern, true, UfsEndian::Big, 12 * MIB)).unwrap();
     let before = img.clone();
-    let e = resize_ufs_in_place(&mut Cursor::new(&mut img), 0, 8 * MIB, &mut |_| {}).unwrap_err();
-    assert!(e.to_string().contains("shrink"), "{e}");
+    let e = resize_ufs_in_place(&mut Cursor::new(&mut img), 0, 64 * 1024, &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("metadata"), "{e}");
     assert!(img == before);
     // Break group 0's free count: the grower must not trust tables it cannot reproduce.
     let v = open_vol(&mut Cursor::new(&img), 0).unwrap().unwrap();
@@ -297,4 +297,90 @@ fn grow_from_env() {
         &mut |m| println!("{m}"),
     );
     println!("grow: {r:?}");
+}
+
+/// Files and directories pushed into the last groups: a big file fills the front, the rest
+/// goes in after it, and the big file goes, so a shrink has blocks and inodes to move.
+fn populate_late<F: Read + Write + Seek + Send>(f: F, fill: u64) {
+    let mut fs = UfsFilesystem::open(f, 0).unwrap();
+    let root = fs.root().unwrap();
+    let big = vec![0x11u8; fill as usize];
+    let filler = fs
+        .create_file(&root, "filler", &mut &big[..], fill, &Default::default())
+        .unwrap();
+    for d in 0..6 {
+        let dir = fs
+            .create_directory(&root, &format!("d{d}"), &CreateDirectoryOptions::default())
+            .unwrap();
+        for (i, len) in [0usize, 700, 9000, 150_000].iter().enumerate() {
+            let data: Vec<u8> = (0..*len).map(|b| (b * 13 + i + d) as u8).collect();
+            fs.create_file(
+                &dir,
+                &format!("f{i}"),
+                &mut &data[..],
+                *len as u64,
+                &Default::default(),
+            )
+            .unwrap();
+        }
+        let sub = fs
+            .create_directory(&dir, "sub", &CreateDirectoryOptions::default())
+            .unwrap();
+        let data = vec![d as u8; 3000];
+        fs.create_file(&sub, "leaf", &mut &data[..], 3000, &Default::default())
+            .unwrap();
+        fs.create_symlink(&dir, "up", "../d0/f2", &Default::default())
+            .unwrap();
+    }
+    fs.delete_entry(&root, &filler).unwrap();
+    fs.sync_metadata().unwrap();
+}
+
+#[test]
+fn every_flavour_shrinks_moving_blocks_and_inodes_and_stays_clean() {
+    for (name, layout, sun, e) in flavours() {
+        let what = format!("{name} {e:?}");
+        let mut img = create_blank_ufs1(&params(layout, sun, e, 48 * MIB)).unwrap();
+        populate_late(Cursor::new(&mut img), 36 * MIB);
+        let before = tree(Cursor::new(&img));
+        let old = open_vol(&mut Cursor::new(&img), 0).unwrap().unwrap();
+        let floor = ufs_shrink_floor(&mut Cursor::new(&img), 0).unwrap();
+        assert!(floor < 20 * MIB, "{what}: floor {floor}");
+        let plan = resize_ufs_in_place(&mut Cursor::new(&mut img), 0, 16 * MIB, &mut |_| {})
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .unwrap();
+        assert!(plan.new_groups < old.ncg, "{what}: {plan:?}");
+        assert!(plan.files_moved > 0, "{what}: nothing moved: {plan:?}");
+        assert!(plan.new_frags * plan.fsize <= 16 * MIB, "{what}: {plan:?}");
+        img.truncate((plan.new_frags * plan.fsize) as usize);
+        assert_eq!(tree(Cursor::new(&img)), before, "{what}");
+        assert_clean(Cursor::new(&img), &what);
+        assert_tables(&mut Cursor::new(&img), &what);
+        // The shrunk volume still takes data, and grows back.
+        img.resize((40 * MIB) as usize, 0);
+        resize_ufs_in_place(&mut Cursor::new(&mut img), 0, 40 * MIB, &mut |_| {}).unwrap();
+        assert_eq!(tree(Cursor::new(&img)), before, "{what}, regrown");
+        assert_clean(Cursor::new(&img), &format!("{what}, regrown"));
+    }
+}
+
+#[test]
+fn a_shrink_to_the_floor_fits_and_below_what_the_data_needs_is_refused() {
+    for (name, layout, sun, e) in flavours() {
+        let what = format!("{name} {e:?}");
+        let mut img = create_blank_ufs1(&params(layout, sun, e, 48 * MIB)).unwrap();
+        populate_late(Cursor::new(&mut img), 36 * MIB);
+        let before = tree(Cursor::new(&img));
+        let pristine = img.clone();
+        let e = resize_ufs_in_place(&mut Cursor::new(&mut img), 0, MIB, &mut |_| {}).unwrap_err();
+        assert!(img == pristine, "{what}: refused shrink wrote: {e}");
+        let floor = ufs_shrink_floor(&mut Cursor::new(&img), 0).unwrap();
+        let plan = resize_ufs_in_place(&mut Cursor::new(&mut img), 0, floor, &mut |_| {})
+            .unwrap_or_else(|e| panic!("{what}: to the floor {floor}: {e}"))
+            .unwrap();
+        img.truncate((plan.new_frags * plan.fsize) as usize);
+        assert_eq!(tree(Cursor::new(&img)), before, "{what}");
+        assert_clean(Cursor::new(&img), &what);
+        assert_tables(&mut Cursor::new(&img), &what);
+    }
 }

@@ -379,6 +379,7 @@ fn idedos_plus3_dpb<R: Read + Seek>(
 /// The smallest size a filesystem that moves its own data on a shrink reaches, when it is one.
 pub fn shrink_floor_for(file: &mut (impl Read + Seek), partition_offset: u64) -> Option<u64> {
     fs_dec::ods::shrink::ods_shrink_floor(file, partition_offset)
+        .or_else(|| fs_unix::ufs_resize::ufs_shrink_floor(file, partition_offset))
 }
 
 pub fn grow_limit_for(

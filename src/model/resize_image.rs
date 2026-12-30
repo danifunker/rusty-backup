@@ -331,6 +331,7 @@ fn records_disk_size(table: &PartitionTable) -> bool {
             | PartitionTable::Rdb(_)
             | PartitionTable::Ahdi(_)
             | PartitionTable::X68k { .. }
+            | PartitionTable::SolarisX86 { .. }
     )
 }
 

@@ -1126,6 +1126,10 @@ pub fn resize_ufs_in_place<F: Read + Write + Seek>(
     let Some(v) = open_vol(file, partition_offset)? else {
         return Ok(None);
     };
+    if new_size_bytes / v.fsize < v.size {
+        check_groups(file, partition_offset, &v)?;
+        return shrink::shrink_ufs(file, partition_offset, &v, new_size_bytes, log_cb);
+    }
     let (target, ncg) = target_size(&v, new_size_bytes)?;
     if target == v.size {
         log_cb("UFS: already this size");
@@ -1432,3 +1436,7 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> Result<usize, FilesystemErro
 #[cfg(test)]
 #[path = "ufs_resize_tests.rs"]
 mod tests;
+
+#[path = "ufs_shrink.rs"]
+mod shrink;
+pub use shrink::ufs_shrink_floor;
