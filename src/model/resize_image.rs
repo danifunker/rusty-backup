@@ -36,23 +36,20 @@ pub fn table_tail(table: &PartitionTable) -> u64 {
     }
 }
 
-/// The RS/6000 7248 core's IDE disk: cylinders of 16 x 63 sectors, counted as `sectors >> 10`.
-const PREP_IDE_CYLINDER: u64 = 16 * 63;
-/// IDENTIFY's cylinder field tops out here; past it the core's IDE disk is a fixed size.
-const PREP_IDE_MAX_CYLINDERS: u64 = 16383;
-
 /// An MBR disk with a PReP boot partition: one the MiSTer RS/6000 7248 core boots.
 fn is_prep_disk(table: &PartitionTable, partitions: &[PartitionInfo]) -> bool {
     matches!(table, PartitionTable::Mbr(_))
-        && partitions.iter().any(|p| p.partition_type_byte == 0x41)
+        && partitions
+            .iter()
+            .any(|p| p.partition_type_byte == part_tables::mbr::PREP_BOOT_TYPE)
 }
 
 /// The last byte partitions may reach on a disk of `disk` bytes. See docs/resize_image_wizard_plan.md § 6.
 pub fn usable_end(table: &PartitionTable, partitions: &[PartitionInfo], disk: u64) -> u64 {
     let end = disk.saturating_sub(table_tail(table));
-    let cylinders = (disk / SECTOR) >> 10;
-    match is_prep_disk(table, partitions) && cylinders <= PREP_IDE_MAX_CYLINDERS {
-        true => end.min(cylinders * PREP_IDE_CYLINDER * SECTOR),
+    match is_prep_disk(table, partitions) {
+        true => part_tables::mbr::prep_ide_reported_sectors(disk / SECTOR)
+            .map_or(end, |s| end.min(s * SECTOR)),
         false => end,
     }
 }
@@ -60,9 +57,9 @@ pub fn usable_end(table: &PartitionTable, partitions: &[PartitionInfo], disk: u6
 /// The smallest disk whose [`usable_end`] reaches `end`.
 pub fn disk_needed(table: &PartitionTable, partitions: &[PartitionInfo], end: u64) -> u64 {
     let plain = end + table_tail(table);
-    let cylinders = (end / SECTOR).div_ceil(PREP_IDE_CYLINDER);
-    match is_prep_disk(table, partitions) && cylinders <= PREP_IDE_MAX_CYLINDERS {
-        true => plain.max((cylinders << 10) * SECTOR),
+    match is_prep_disk(table, partitions) {
+        true => part_tables::mbr::prep_ide_disk_sectors(end.div_ceil(SECTOR))
+            .map_or(plain, |s| plain.max(s * SECTOR)),
         false => plain,
     }
 }

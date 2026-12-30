@@ -92,7 +92,8 @@ kernel halts. A shrink that ends the last partition at the image's last sector d
 
 So on an MBR disk with a PReP boot partition (type 0x41), `model::resize_image::usable_end`
 caps where partitions may end at that reported size, and `disk_needed` gives the smallest disk
-that covers a layout. A Fill row stops there, and a disk too small for it is refused with the
+that covers a layout. The rule itself lives in the `part-tables` crate
+(`mbr::prep_ide_reported_sectors`, `mbr::prep_ide_disk_sectors`, since 0.4.2). A Fill row stops there, and a disk too small for it is refused with the
 size that works (346 MiB for the 339 MiB OS/2 Warp volume). The rule costs NT 4 and Solaris for
 PowerPC, which use the SCSI disk, at most 1.6% more disk. Past 16,383 cylinders (about 7.9 GiB)
 IDENTIFY's cylinder field is full, the core's IDE size no longer follows the image, and the rule
@@ -102,3 +103,5 @@ The rule stays after the core is fixed to count `blocks / 1008` cylinders. An im
 which core build will boot it, and the old limit is never above the new one, so a disk kept
 inside the old limit boots on both. Even the fixed core rounds down to whole cylinders, so a
 partition that ends at the image's last sector would still run past it.
+Revisit it around 2027-06: once fixed cores are what people run, the padding can go, but the
+round-down to whole cylinders has to stay.
