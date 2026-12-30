@@ -59,7 +59,7 @@ const VOLUME_DIRTY_FLAG: u16 = 0x0001;
 const EXAMPLES: usize = 4;
 
 /// Enough of `$LogFile` for both restart pages at any page size NT used (Alpha: 8 KiB).
-const LOGFILE_PREFIX: u64 = 64 * 1024;
+pub(crate) const LOGFILE_PREFIX: u64 = 64 * 1024;
 
 /// A concrete repair action.
 enum Fix {

@@ -2531,14 +2531,14 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "anyhow",
  "byteorder",
  "disk-core",
  "encoding_rs",
  "tempfile",
- "zstd 0.14.5",
+ "zstd 0.13.6",
 ]
 
 [[package]]

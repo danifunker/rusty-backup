@@ -428,3 +428,7 @@ Solaris MBR partition and its VTOC geometry to the disk's end in both directions
 Solaris x86 or PowerPC disk no longer keeps a partition that runs past it, and Resize Image
 rewrites that label once the disk has its new size. An SGI volume header's swap slot and VOLUME
 slot follow a new disk size too (`part_tables::sgi::fit_to_disk`).
+
+NTFS shrinks in place the same way (`docs/ntfs_shrink.md`): `resize_ntfs_in_place` moves the
+clusters past the new end below it, and `$BadClus:$Bad` now follows the volume's size on both
+a grow and a shrink. `ntfs_shrink_floor` is its smallest size.
