@@ -248,6 +248,34 @@ mod tests {
         assert_eq!(find_squashfs(Path::new("/dev/zero")), None);
     }
 
+    /// An isohybrid image is a disk, so backup reads its table rather than the SquashFS window.
+    #[test]
+    fn backup_keeps_an_isohybrid_image_whole() {
+        let (mut iso, _, _) = live_iso();
+        let tmp = tempfile::tempdir().unwrap();
+        let plain = tmp.path().join("plain.iso");
+        std::fs::write(&plain, &iso).unwrap();
+        assert_eq!(
+            crate::backup::container_needing_decode(&plain),
+            Some("wrapped"),
+            "a plain live ISO still backs up its SquashFS, as before"
+        );
+        // An MBR in the system area, one partition over the ISO: what isohybrid writes.
+        let sectors = (iso.len() / 512) as u32;
+        iso[0x1BE] = 0x80;
+        iso[0x1BE + 4] = 0x17;
+        iso[0x1BE + 12..0x1BE + 16].copy_from_slice(&sectors.to_le_bytes());
+        iso[510] = 0x55;
+        iso[511] = 0xAA;
+        let hybrid = tmp.path().join("hybrid.iso");
+        std::fs::write(&hybrid, &iso).unwrap();
+        assert!(
+            find_squashfs(&hybrid).is_some(),
+            "browsing still takes the shortcut"
+        );
+        assert_eq!(crate::backup::container_needing_decode(&hybrid), None);
+    }
+
     /// A plain data ISO with no SquashFS must not be mistaken for one, so the
     /// generic open path is never hijacked away from normal ISO browsing.
     #[test]

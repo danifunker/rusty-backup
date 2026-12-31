@@ -818,6 +818,10 @@ pub(crate) fn container_needing_decode(path: &std::path::Path) -> Option<&'stati
     if !path.is_file() {
         return None; // a device, or nothing we can stat - leave it alone
     }
+    // An isohybrid image is a disk: backing up its SquashFS window dropped the table and the ISO.
+    if crate::model::source_reader::is_squashfs_bearing_iso(path) && has_partition_table(path) {
+        return None;
+    }
     if crate::model::source_reader::is_container_path(path) {
         return Some("wrapped");
     }
@@ -834,6 +838,15 @@ pub(crate) fn container_needing_decode(path: &std::path::Path) -> Option<&'stati
         crate::rbformats::ImageFormat::VmdkFlat { .. } => Some("flat VMDK"),
         _ => Some("wrapped"),
     }
+}
+
+/// Whether the raw bytes of the image file at `path` begin with a partition table.
+fn has_partition_table(path: &std::path::Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let table = PartitionTable::detect(&mut std::io::BufReader::new(file));
+    matches!(table, Ok(t) if !matches!(t, PartitionTable::None { .. }))
 }
 
 /// Decode a container source to a local scratch file, so the ordinary local
