@@ -1,6 +1,7 @@
 use super::super::tests_write::{blank, check, check_with, child, noise, put, with_root_slot};
 use super::*;
 use disk_core::filesystem::{CreateDirectoryOptions, EditableFilesystem, Filesystem};
+use std::collections::BTreeSet;
 use std::io::Cursor;
 
 /// Blocks a test disk's cylinder holds (4 x 2).
@@ -90,6 +91,42 @@ fn pv_field(d: &[u8], o: usize) -> u64 {
     be32(d, o) as u64
 }
 
+/// Each zone chains its VTOCE blocks as salvol expects: empty ones, then those with two free slots, high to low.
+fn assert_salvol_chains(d: &[u8], bs: usize) {
+    let (_, per_block) = vtoce_geometry(bs as u64).unwrap();
+    let block = |n: u64| &d[(n as usize + 1) * bs..(n as usize + 2) * bs];
+    let label = block(0);
+    let mut chained = BTreeSet::new();
+    for p in 0..be16(label, L_NPART) as usize {
+        let mut b = (be32(label, L_PARTS + 8 * p + 4) & 0xFF_FFFF) as u64;
+        let mut last: Option<(usize, u64)> = None;
+        while b != 0 {
+            let n = be16(block(b), 4) as usize;
+            assert!(n + 2 <= per_block, "block {b} with {n} entries on a chain");
+            if let Some((ln, lb)) = last {
+                assert!(
+                    (ln == 0 && n != 0) || (ln == n.min(1) && lb > b),
+                    "chain order at {b}"
+                );
+            }
+            assert!(chained.insert(b), "block {b} chained twice");
+            last = Some((n.min(1), b));
+            b = be32(block(b), 0) as u64;
+        }
+    }
+    for b in 1..(d.len() / bs - 1) as u64 {
+        let v = block(b);
+        if be32(v, bs - 8) == VTOCE_BLOCK_MAGIC && be32(v, bs - 4) as u64 == b {
+            let n = be16(v, 4) as usize;
+            assert_eq!(
+                chained.contains(&b),
+                n + 2 <= per_block,
+                "block {b}, {n} entries"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_shrink_moves_the_high_files_and_the_tail_and_stays_consistent() {
     let bs = 1024;
@@ -122,6 +159,7 @@ fn a_shrink_moves_the_high_files_and_the_tail_and_stays_consistent() {
         check_domain_disk(&mut Cursor::new(&out)).unwrap(),
         Vec::<String>::new()
     );
+    assert_salvol_chains(&out, bs);
     let mut fs = lv(out, bs);
     check(&mut fs);
     read_back(&mut fs, &files);
@@ -156,8 +194,10 @@ fn a_shrink_then_a_grow_round_trips() {
     let (d, files) = populated(bs, 2042);
     let b = domain_disk_bounds(&mut Cursor::new(d.clone())).unwrap();
     let small = resized(d.clone(), b.floor);
+    assert_salvol_chains(&small, bs);
     let back = resized(small, d.len() as u64);
     assert_eq!(back.len(), d.len());
+    assert_salvol_chains(&back, bs);
     let mut fs = lv(back, bs);
     check(&mut fs);
     read_back(&mut fs, &files);

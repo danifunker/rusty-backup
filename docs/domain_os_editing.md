@@ -193,8 +193,15 @@ when they are below the new end and are dropped past it.
 
 **Zones** are rebuilt for the new size: the same start (0xFE), the zone size doubled until at
 most 64 zones cover the volume, free counts from the new BAT, each zone's chain of VTOCE blocks
-with free slots relinked in block order, and the zones marked for VTOCEs (status 2) re-centred
+relinked as Domain/OS leaves it (below), and the zones marked for VTOCEs (status 2) re-centred
 in the same proportion invol left (31 of 62 on the HP 425 disk). Both label copies are written.
+
+A zone's chain holds its empty VTOCE blocks first, then those with at least two free slots, from
+the highest block down. That is the list SALVOL builds: a block with one free slot is not on it,
+and a chain in any other order or with such a block between two listed ones gets relinked (the
+first resize chained every block with a free slot, lowest first, and SALVOL would have rewritten
+39 blocks). Domain/OS itself leaves a block that fills to 7 of 8 on its chain, so a disk that has
+been used since can show a few such rewrites; that is its own state, not the resize's.
 
 **Limits.** One logical volume, no block headers, SR10 (label version 1) with hash type 2, no
 zone extension block (0x104), and no object with a third file-map level. The largest disk made
@@ -211,4 +218,14 @@ blocks for runs, in whole cylinders.
   untouched disk.
 - All 22,536 files extracted byte-identical to the original's.
 
-Not yet tried: Domain/OS booting a resized disk, and SALVOL on one.
+Then on the MiSTer HP 9000/425 core (Domain mode, `DOM` at the HP boot ROM):
+
+- The shrunk disk boots to the display manager with no salvage question; a file copies, compares
+  and deletes, and `df` gives the space back.
+- Offline SALVOL (`-v -a -s`, verify only) on the shrunk disk reports the same 11,687 objects,
+  220,796 KB, 6,001 buckets and 39 partly filled VTOCE blocks as on the untouched disk, and writes
+  nothing. The one 4 KB block it finds free but marked in use, and its "2 catalogued objects not
+  found", are on the untouched disk too.
+- The grown disk boots, shows 1,335,476 KB free and takes two 482 MB files, more than the
+  untouched disk had free. SALVOL (`-v -s`) afterwards is clean apart from the leak above and
+  three chain rewrites from Domain/OS's own use (a block filled to 7 of 8 left on its chain).

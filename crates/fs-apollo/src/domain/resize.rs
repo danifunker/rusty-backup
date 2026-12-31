@@ -615,14 +615,18 @@ pub fn resize_domain_disk<F: Read + Write + Seek + Send>(
         _ => ((vtoce_zones * nz + old_n as u64 / 2) / old_n as u64).clamp(1, nz),
     };
     let mark_from = (nz - marked) / 2;
+    // As Domain/OS leaves them: blocks with two or more free slots, highest first, empty ones at the head.
     let mut heads = vec![0u64; nz as usize];
-    let mut blocks: Vec<u64> = c.vtoce_blocks.iter().map(|&b| m(b)).collect();
-    blocks.sort_unstable_by(|a, b| b.cmp(a));
-    for nb in blocks {
+    let mut blocks = Vec::new();
+    for &b in &c.vtoce_blocks {
+        let nb = m(b);
+        blocks.push((be16(&fs.block_vec(nb)?, 4) as usize, nb));
+    }
+    blocks.sort_unstable_by_key(|&(n, b)| (n == 0, b));
+    for (n, nb) in blocks {
         let mut d = fs.block_vec(nb)?;
-        let z = zone(nb);
-        let next = match (be16(&d, 4) as usize) < per_block {
-            true => std::mem::replace(&mut heads[z], nb),
+        let next = match n + 2 <= per_block {
+            true => std::mem::replace(&mut heads[zone(nb)], nb),
             false => 0,
         };
         put32(&mut d, 0, next as u32);
