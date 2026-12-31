@@ -1143,11 +1143,10 @@ fn open_read_dispatch(
         Ok(Box::new(
             crate::rbformats::payload_slice::PayloadSlice::tail(file, offset),
         ))
-    } else if let Some((offset, len)) = squashfs_bearing_iso_payload(path) {
+    } else if let Some((file, offset, len)) = squashfs_bearing_iso(path) {
         // A live CD's `casper/filesystem.squashfs`: a contiguous file inside a
         // plain ISO, presented as a bounded window at its extent. Bounded, not
         // tail, because the payload sits between other files on the disc.
-        let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
         Ok(Box::new(
             crate::rbformats::payload_slice::PayloadSlice::bounded(file, offset, len),
         ))
@@ -1888,9 +1887,20 @@ pub fn open_container_rw(path: &Path) -> Result<ContainerRw> {
 /// than the `optical`-gated `IsoSquashfs` type, so this signature is the same in
 /// both builds.
 fn squashfs_bearing_iso_payload(path: &Path) -> Option<(u64, u64)> {
+    squashfs_bearing_iso(path).map(|(_, offset, len)| (offset, len))
+}
+
+/// As [`squashfs_bearing_iso_payload`], with the handle the probe read, for the open to reuse.
+/// A regular file only: a device is a disk, and is never reopened by path.
+fn squashfs_bearing_iso(path: &Path) -> Option<(File, u64, u64)> {
     #[cfg(feature = "optical")]
     {
-        crate::rbformats::iso_squashfs::find_squashfs(path).map(|i| (i.offset, i.len))
+        if !path.is_file() {
+            return None;
+        }
+        let file = File::open(path).ok()?;
+        let found = crate::rbformats::iso_squashfs::find_squashfs_in(&file)?;
+        Some((file, found.offset, found.len))
     }
     #[cfg(not(feature = "optical"))]
     {

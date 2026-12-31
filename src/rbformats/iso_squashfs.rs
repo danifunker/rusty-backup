@@ -19,6 +19,19 @@
 //!   the size budget refuses a rebuild that would overrun it — exactly the
 //!   refusal an AppImage's tail never needs.
 //!
+//! How it reads the disc:
+//!
+//! - **Handles, not paths.** The walk reads duplicates of one open file, and a
+//!   path is opened only when it is a regular file. A device is a disk, not a
+//!   disc image: elevation grants a descriptor, not a privileged process, so a
+//!   reopen by path would succeed or fail on permissions alone.
+//! - **Content, then verification.** The gate is `CD001` at byte 0x8001, cheap
+//!   because the source router asks it of every path; a BIN/CUE (2352-byte
+//!   sectors) or a CHD has none there, which keeps them, and MAME's throwing CHD
+//!   probe, away from the walk. The walk enumerates every file, since the payload
+//!   moves between distributions (`casper/`, `live/`, `LiveOS/`), and trusts an
+//!   offset only once a SquashFS superblock parses there.
+//!
 //! Only a **plain** `.iso` (2048-byte cooked sectors) is handled, because there
 //! the file byte offset of a file is simply its LBA times 2048. A BIN/CUE or CHD
 //! optical image interleaves sync/header bytes into every 2352-byte sector, so
@@ -27,29 +40,22 @@
 
 #![cfg(feature = "optical")]
 
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use opticaldiscs::browse::entry::EntryType;
-use opticaldiscs::browse::open_disc_filesystem;
-use opticaldiscs::detect::DiscImageInfo;
-use opticaldiscs::formats::DiscFormat;
+use opticaldiscs::browse::open_filesystem_from_reader;
+use opticaldiscs::formats::FilesystemType;
+
+use crate::fs::optical_fs::ReadSeekSectors;
 
 /// ISO 9660 logical sector size. A plain `.iso` stores exactly this per sector
 /// with no per-sector overhead, so a file's byte offset is `lba * SECTOR`.
 const ISO_SECTOR: u64 = 2048;
 
-/// Does `path` open with an ISO 9660 primary volume descriptor?
-///
-/// Reads five bytes: the PVD sits at sector 16 of a 2048-byte-sector image,
-/// so its `CD001` standard identifier is at byte 0x8001. Deliberately a
-/// content check rather than an extension check — a live CD saved as
-/// `.img` is still an ISO — and deliberately cheap, because it runs for
-/// every path the source router looks at.
-fn looks_like_iso9660(path: &Path) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return false;
-    };
+/// `CD001` at byte 0x8001: the PVD of a 2048-byte-sector image, judged by content, not name.
+fn looks_like_iso9660(f: &mut File) -> bool {
     if f.seek(SeekFrom::Start(0x8001)).is_err() {
         return false;
     }
@@ -66,37 +72,22 @@ pub struct IsoSquashfs {
     pub len: u64,
 }
 
-/// Find the first SquashFS payload inside the ISO at `path`.
-///
-/// Enumerates the disc's files rather than looking for a fixed path, because
-/// the location differs across distributions (`casper/` vs `live/` vs
-/// `LiveOS/`). Each candidate's offset is *verified* by parsing a SquashFS
-/// superblock there — the ISO says where a file's bytes are, and this confirms
-/// those bytes are a filesystem before anything downstream trusts them.
-///
-/// `None` when the image is not a plain ISO, holds no SquashFS, or cannot be
-/// read.
+/// [`find_squashfs_in`] for a regular file at `path`; a device is a disk and is never reopened.
 pub fn find_squashfs(path: &Path) -> Option<IsoSquashfs> {
-    // Confirm this is an ISO 9660 image *before* handing the path to
-    // opticaldiscs. `DiscImageInfo::open` sniffs every container it knows,
-    // and its CHD probe reaches MAME's `cdrom_file` constructor, which
-    // THROWS for a CHD carrying no CD metadata — an ordinary hard-disk CHD.
-    // A C++ exception cannot unwind into Rust, so the process aborts rather
-    // than returning an error. Since this function only ever succeeds on a
-    // plain ISO (the `DiscFormat` check below), the gate costs no coverage.
-    if !looks_like_iso9660(path) {
+    if !path.is_file() {
         return None;
     }
-    let info = DiscImageInfo::open(path).ok()?;
-    // Only a plain ISO has file offset == lba * 2048; see the module docs.
-    if info.format != DiscFormat::Iso {
-        return None;
-    }
-    let mut fs = open_disc_filesystem(&info).ok()?;
+    find_squashfs_in(&File::open(path).ok()?)
+}
 
-    // A read handle onto the raw ISO for the superblock probe. Opening it once
-    // and reusing it keeps the walk from reopening the file per candidate.
-    let mut raw = std::fs::File::open(path).ok()?;
+/// The first file in the ISO open as `file` that parses as a SquashFS, read through its duplicates.
+pub fn find_squashfs_in(file: &File) -> Option<IsoSquashfs> {
+    let mut raw = file.try_clone().ok()?;
+    if !looks_like_iso9660(&mut raw) {
+        return None;
+    }
+    let sectors = ReadSeekSectors::new(file.try_clone().ok()?, 0, None);
+    let mut fs = open_filesystem_from_reader(Box::new(sectors), FilesystemType::Iso9660).ok()?;
 
     // Iterative directory walk; live-CD trees are shallow but this avoids any
     // recursion-depth worry on a hostile image.
@@ -138,16 +129,9 @@ pub fn is_squashfs_bearing_iso(path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    /// Build a minimal but valid plain ISO 9660 with one file — a real SquashFS
-    /// — in the root directory, and confirm the locator finds it at the right
-    /// offset with the right length.
-    ///
-    /// This exercises the whole path through opticaldiscs' own ISO parser, so a
-    /// change in how it reports a file's `location` would be caught here.
-    #[test]
-    fn finds_a_squashfs_file_in_a_plain_iso() {
+    /// A minimal plain ISO 9660 whose one root file, at sector 19, is a real SquashFS.
+    fn live_iso() -> (Vec<u8>, u32, usize) {
         use fs_squashfs::squashfs_write::{write_squashfs, BuildNode, BuildOptions};
-        use std::io::Write;
 
         // The payload we will embed.
         let payload = {
@@ -210,6 +194,19 @@ mod tests {
         }
         iso[base..base + payload.len()].copy_from_slice(&payload);
 
+        (iso, PAYLOAD_LBA, payload.len())
+    }
+
+    /// Build a minimal but valid plain ISO 9660 with one file — a real SquashFS
+    /// — in the root directory, and confirm the locator finds it at the right
+    /// offset with the right length.
+    ///
+    /// This exercises the whole path through opticaldiscs' own ISO parser, so a
+    /// change in how it reports a file's `location` would be caught here.
+    #[test]
+    fn finds_a_squashfs_file_in_a_plain_iso() {
+        use std::io::Write;
+        let (iso, payload_lba, payload_len) = live_iso();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("live.iso");
         std::fs::File::create(&path)
@@ -218,8 +215,8 @@ mod tests {
             .unwrap();
 
         let found = find_squashfs(&path).expect("locator must find the payload");
-        assert_eq!(found.offset, PAYLOAD_LBA as u64 * ISO_SECTOR);
-        assert_eq!(found.len, payload.len() as u64);
+        assert_eq!(found.offset, u64::from(payload_lba) * ISO_SECTOR);
+        assert_eq!(found.len, payload_len as u64);
         assert!(is_squashfs_bearing_iso(&path));
 
         // And the offset really opens as a filesystem.
@@ -235,6 +232,20 @@ mod tests {
             .map(|e| e.name)
             .collect();
         assert!(names.contains(&"hello".to_string()), "got: {names:?}");
+    }
+
+    /// The locator reads an open handle, and never opens a device by path.
+    #[test]
+    fn the_locator_reads_a_handle_and_skips_devices() {
+        let (iso, payload_lba, payload_len) = live_iso();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live.img");
+        std::fs::write(&path, &iso).unwrap();
+        let found = find_squashfs_in(&File::open(&path).unwrap()).expect("found by handle");
+        assert_eq!(found.offset, u64::from(payload_lba) * ISO_SECTOR);
+        assert_eq!(found.len, payload_len as u64);
+        #[cfg(unix)]
+        assert_eq!(find_squashfs(Path::new("/dev/zero")), None);
     }
 
     /// A plain data ISO with no SquashFS must not be mistaken for one, so the
@@ -292,7 +303,10 @@ mod tests {
         )
         .expect("build a hard-disk CHD");
         let chd = base.with_extension("chd");
-        assert!(!looks_like_iso9660(&chd), "a CHD is not an ISO");
+        assert!(
+            !looks_like_iso9660(&mut File::open(&chd).unwrap()),
+            "a CHD is not an ISO"
+        );
         assert_eq!(find_squashfs(&chd), None);
         assert!(!is_squashfs_bearing_iso(&chd));
         // And the shared guard refuses it rather than letting C++ throw.
@@ -308,12 +322,12 @@ mod tests {
         let mut iso = vec![0u8; 0x8006];
         iso[0x8001..0x8006].copy_from_slice(b"CD001");
         std::fs::write(&named_img, &iso).unwrap();
-        assert!(looks_like_iso9660(&named_img));
+        assert!(looks_like_iso9660(&mut File::open(&named_img).unwrap()));
 
         let not_iso = tmp.path().join("random.iso");
         std::fs::write(&not_iso, vec![0u8; 0x9000]).unwrap();
         assert!(
-            !looks_like_iso9660(&not_iso),
+            !looks_like_iso9660(&mut File::open(&not_iso).unwrap()),
             "extension alone must not pass"
         );
     }
