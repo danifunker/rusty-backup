@@ -586,6 +586,76 @@ fn fs_display_name(detected: &str) -> &'static str {
 // Moved to `disk-core` (filesystem crates return it); re-exported so `crate::fs::CompactResult` keeps working.
 pub use disk_core::filesystem::CompactResult;
 
+/// The name an ISO 9660 volume inside a partition goes by, in every row and label.
+pub const ISO9660_NAME: &str = "ISO 9660";
+
+/// An ISO 9660 volume descriptor at sector 16 of the volume at `partition_offset`.
+pub fn looks_like_iso9660_at<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> bool {
+    // 512 bytes, so a raw device read stays sector-aligned.
+    let mut vd = [0u8; 512];
+    let ok = reader
+        .seek(SeekFrom::Start(partition_offset + 0x8000))
+        .and_then(|_| reader.read_exact(&mut vd))
+        .is_ok();
+    ok && &vd[1..6] == b"CD001" && vd[6] == 1 && matches!(vd[0], 0..=3 | 0xFF)
+}
+
+/// Is the partition an ISO 9660 volume no driver of ours claims (an isohybrid stick's 0x17)?
+pub fn is_iso9660_partition<R: Read + Seek>(reader: &mut R, partition_offset: u64) -> bool {
+    // The one-sector probe first, so a row that is not an ISO costs one read.
+    looks_like_iso9660_at(reader, partition_offset)
+        && detect_filesystem_type(reader, partition_offset) == "unknown"
+}
+
+/// Open the ISO 9660 volume at `partition_offset` read-only, through the handle given.
+fn open_iso9660_partition<R: Read + Seek + Send + 'static>(
+    reader: R,
+    partition_offset: u64,
+    partition_size: Option<u64>,
+) -> Result<Box<dyn Filesystem>, FilesystemError> {
+    #[cfg(feature = "optical")]
+    {
+        Ok(Box::new(optical_fs::OpticalFilesystem::open_iso9660_at(
+            reader,
+            partition_offset,
+            partition_size,
+        )?))
+    }
+    #[cfg(not(feature = "optical"))]
+    {
+        let _ = (reader, partition_offset, partition_size);
+        Err(FilesystemError::Unsupported(
+            "this partition holds an ISO 9660 volume, and this build has no optical support \
+             to read it (it was built without the `optical` feature)"
+                .into(),
+        ))
+    }
+}
+
+/// The refusal an edit of an ISO 9660 partition gets: the volume is mastered, not maintained.
+fn iso9660_read_only() -> FilesystemError {
+    FilesystemError::Unsupported(
+        "this partition holds an ISO 9660 volume, which opens read-only: \
+         copy files out of it instead"
+            .into(),
+    )
+}
+
+/// Name rows by an ISO 9660 volume found in them, whatever the type byte says.
+pub fn relabel_iso9660_rows<R: Read + Seek>(
+    reader: &mut R,
+    rows: &mut [crate::partition::PartitionInfo],
+) {
+    for row in rows.iter_mut() {
+        if row.is_extended_container || row.partition_type_string.is_some() {
+            continue;
+        }
+        if is_iso9660_partition(reader, row.byte_offset()) {
+            row.type_name = ISO9660_NAME.to_string();
+        }
+    }
+}
+
 /// Probe the filesystem inside an MBR type-0x83 partition.
 ///
 /// 0x83 is officially "Linux native" but some MSX HDD formatters (Nextor
@@ -1212,6 +1282,9 @@ pub fn fs_name_for(partition_type: u8, partition_type_string: Option<&str>) -> &
         0x83 => "ext/btrfs/xfs/reiserfs/UFS/JFS",
         0xA8 => "ProDOS",
         0x07 => "NTFS/exFAT/HPFS",
+        // Hidden NTFS by definition, but isohybrid images stamp their ISO 9660 partition with it.
+        0x17 => "NTFS/ISO 9660",
+        0x96 => ISO9660_NAME,
         // 0x11 is hidden FAT12; 0xEF is an EFI System Partition on an MBR disk.
         0x01 | 0x04 | 0x06 | 0x0E | 0x11 | 0x14 | 0x16 | 0x1E | 0x0B | 0x0C | 0x1B | 0x1C
         | 0xEF => "FAT",
@@ -1998,6 +2071,9 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
                     partition_offset,
                     passphrase,
                 )?)),
+                _ if looks_like_iso9660_at(&mut reader, partition_offset) => {
+                    open_iso9660_partition(reader, partition_offset, partition_size)
+                }
                 // No filesystem recognized. Rather than erroring, fall back to
                 // the synthetic carve view so the user can still pull a raw
                 // copy and any recoverable text/JSON content off the image.
@@ -2240,6 +2316,10 @@ pub fn open_filesystem_full<R: Read + Seek + Send + 'static>(
         // than silently handing back the carve view auto-detect would end at.
         _ => {
             if detect_filesystem_type(&mut reader, partition_offset) == "unknown" {
+                // An isohybrid stick stamps its ISO partition 0x17 (or 0x00, or 0x96).
+                if looks_like_iso9660_at(&mut reader, partition_offset) {
+                    return open_iso9660_partition(reader, partition_offset, partition_size);
+                }
                 return Err(FilesystemError::Unsupported(format!(
                     "filesystem type 0x{:02X} not supported for browsing",
                     partition_type
@@ -2777,6 +2857,9 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
                     reader,
                     partition_offset,
                 )?)),
+                _ if looks_like_iso9660_at(&mut reader, partition_offset) => {
+                    Err(iso9660_read_only())
+                }
                 _ => {
                     // Name it the way the read path does. Detection returns
                     // "unknown" for filesystems identified by their container
@@ -2939,6 +3022,9 @@ pub fn open_editable_filesystem_with<R: Read + Write + Seek + Send + 'static>(
         // a volume is read-only.
         _ => {
             if detect_filesystem_type(&mut reader, partition_offset) == "unknown" {
+                if looks_like_iso9660_at(&mut reader, partition_offset) {
+                    return Err(iso9660_read_only());
+                }
                 return Err(FilesystemError::Unsupported(format!(
                     "editing not yet supported for filesystem type 0x{partition_type:02X}"
                 )));
@@ -3445,6 +3531,9 @@ pub fn is_browsable_type(ptype: u8) -> bool {
             | 0x1B
             | 0x1C
             | 0x1E
+            // Hidden NTFS or an isohybrid ISO 9660, and CHRP's ISO 9660: opened by content.
+            | 0x17
+            | 0x96
             | 0x83
             | 0xA0
             | 0xA1
@@ -3728,6 +3817,7 @@ pub fn partition_is_browsable(ptype: u8, type_string: Option<&str>, type_name: &
     // An ICON / LEXICON disk types its QNX 2 partitions 07, 08 and 09; the table names them.
     let unavailable = type_string.is_some_and(|s| s.starts_with(crate::partition::LVM_UNAVAILABLE));
     type_name == "QNX 2"
+        || type_name == ISO9660_NAME
         || ((type_name.starts_with(crate::partition::LVM2_ROW)
             || type_name.starts_with(crate::partition::MD_ROW))
             && !unavailable)
@@ -5605,3 +5695,6 @@ mod human68k_dispatch_tests {
 
 #[cfg(test)]
 mod moved_tests;
+
+#[cfg(test)]
+mod iso9660_partition_tests;

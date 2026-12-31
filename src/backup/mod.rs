@@ -1455,6 +1455,11 @@ fn run_backup_inner(
         }
     }
 
+    // An isohybrid stick's ISO partition says 0x17 (hidden NTFS); name it by what is there.
+    if let Ok(clone) = factory.open() {
+        fs::relabel_iso9660_rows(&mut std::io::BufReader::new(clone), &mut partitions);
+    }
+
     if is_superfloppy {
         log(
             &progress,

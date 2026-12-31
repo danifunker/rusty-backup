@@ -22,6 +22,16 @@ use {
     std::io::{Read, Seek, SeekFrom},
 };
 
+/// The crate's rows (table, then LVM / RAID volumes), with ISO 9660 partitions named by content.
+pub fn partitions_with_volumes<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    table: &PartitionTable,
+) -> Vec<PartitionInfo> {
+    let mut rows = rb_detection::table::partitions_with_volumes(reader, table);
+    crate::fs::relabel_iso9660_rows(reader, &mut rows);
+    rows
+}
+
 pub use alignment::{detect_alignment, AlignmentType, PartitionAlignment};
 pub use free::{
     free_regions, free_regions_from_ranges, largest_free_region, parse_size, FreeRegion,

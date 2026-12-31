@@ -109,7 +109,8 @@ support the disk types (floppy / hard disk / CD-ROM) of the outstanding cores.
   + Joliet / Rock Ridge, High Sierra, UDF, HFS, HFS+, SGI EFS, UFS/FFS,
   VMS ODS-2, plus the video-game console filesystems Nintendo GameCube / Wii,
   Philips CD-i, and 3DO Opera — browse/extract, see **Optical / CD-ROM**
-  below).
+  below). ISO 9660 also opens read-only inside a hard-disk partition, the
+  `0x17` partition of an isohybrid live USB stick, found by content.
 - **Partition tables:** MBR, GPT, APM, Amiga RDB, Atari AHDI, Sun SMI VTOC,
   SGI volume header, Sharp X68000, BSD disklabel (read; incl. Tru64 / Digital
   UNIX disks, whose AdvFS domains read and edit too, checked by Tru64 5.1B's verify on the AlphaStation core), Apollo Domain/OS volume label (read), HP-UX LVM, AIX LVM
