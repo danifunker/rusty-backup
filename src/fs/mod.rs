@@ -377,8 +377,13 @@ fn idedos_plus3_dpb<R: Read + Seek>(
 /// The most bytes the volume at `partition_offset` grows to in place, and why, where it has a
 /// ceiling short of its partition: a cluster size it keeps, a field width. `tos` is an AHDI disk.
 /// The smallest size a filesystem that moves its own data on a shrink reaches, when it is one.
-pub fn shrink_floor_for(file: &mut (impl Read + Seek), partition_offset: u64) -> Option<u64> {
+pub fn shrink_floor_for(
+    file: &mut (impl Read + Seek + Send),
+    partition_offset: u64,
+) -> Option<u64> {
     fs_dec::ods::shrink::ods_shrink_floor(file, partition_offset)
+        .or_else(|| fs_unix::ufs_resize::ufs_shrink_floor(file, partition_offset))
+        .or_else(|| ntfs::ntfs_shrink_floor(&mut *file, partition_offset))
 }
 
 pub fn grow_limit_for(

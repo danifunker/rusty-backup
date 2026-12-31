@@ -36,16 +36,44 @@ pub fn table_tail(table: &PartitionTable) -> u64 {
     }
 }
 
+/// An MBR disk with a PReP boot partition: one the MiSTer RS/6000 7248 core boots.
+fn is_prep_disk(table: &PartitionTable, partitions: &[PartitionInfo]) -> bool {
+    matches!(table, PartitionTable::Mbr(_))
+        && partitions
+            .iter()
+            .any(|p| p.partition_type_byte == part_tables::mbr::PREP_BOOT_TYPE)
+}
+
+/// The last byte partitions may reach on a disk of `disk` bytes. See docs/resize_image_wizard_plan.md § 6.
+pub fn usable_end(table: &PartitionTable, partitions: &[PartitionInfo], disk: u64) -> u64 {
+    let end = disk.saturating_sub(table_tail(table));
+    match is_prep_disk(table, partitions) {
+        true => part_tables::mbr::prep_ide_reported_sectors(disk / SECTOR)
+            .map_or(end, |s| end.min(s * SECTOR)),
+        false => end,
+    }
+}
+
+/// The smallest disk whose [`usable_end`] reaches `end`.
+pub fn disk_needed(table: &PartitionTable, partitions: &[PartitionInfo], end: u64) -> u64 {
+    let plain = end + table_tail(table);
+    match is_prep_disk(table, partitions) {
+        true => part_tables::mbr::prep_ide_disk_sectors(end.div_ceil(SECTOR))
+            .map_or(plain, |s| plain.max(s * SECTOR)),
+        false => plain,
+    }
+}
+
 /// A bare volume (a superfloppy, an `.hfv`): no table, the one volume is the whole disk.
 pub fn is_bare(table: &PartitionTable) -> bool {
     matches!(table, PartitionTable::None { .. })
 }
 
-/// An AIX or HP-UX volume group: the physical volume is the whole disk, resized as one.
+/// An AIX or HP-UX volume group, or a Domain/OS disk: the whole disk resizes as one.
 pub fn is_volume_group(table: &PartitionTable) -> bool {
     matches!(
         table,
-        PartitionTable::AixLvm(_) | PartitionTable::HpuxLvm(_)
+        PartitionTable::AixLvm(_) | PartitionTable::HpuxLvm(_) | PartitionTable::Apollo(_)
     )
 }
 
@@ -65,11 +93,16 @@ pub fn volume_group_row(
     let (count, kind) = match table {
         PartitionTable::AixLvm(l) => (l.volumes.len(), "AIX LVM"),
         PartitionTable::HpuxLvm(l) => (l.volumes.len(), "HP-UX LVM"),
+        PartitionTable::Apollo(l) => (l.volumes.len(), "Domain/OS"),
         _ => return None,
     };
+    let domain = matches!(table, PartitionTable::Apollo(_));
     let row = PartitionInfo {
         index: 0,
-        type_name: format!("{kind} volume group"),
+        type_name: match domain {
+            true => "Domain/OS disk".to_string(),
+            false => format!("{kind} volume group"),
+        },
         partition_type_byte: 0,
         start_lba: 0,
         start_byte: None,
@@ -82,7 +115,11 @@ pub fn volume_group_row(
         rdb_part_block: None,
         drv_name: None,
     };
-    Some((row, format!("volume group, {count} logical volumes"), kind))
+    let label = match domain {
+        true => "logical volume and reserved area".to_string(),
+        false => format!("volume group, {count} logical volumes"),
+    };
+    Some((row, label, kind))
 }
 
 /// What a volume group's LVs need afterwards, said once in the wizard.
@@ -93,6 +130,9 @@ pub fn volume_group_hint(table: &PartitionTable) -> Option<&'static str> {
         ),
         PartitionTable::HpuxLvm(_) => Some(
             "The disk is one HP-UX volume group: size its logical volumes below, or keep them and the new extents stay free for lvextend in HP-UX",
+        ),
+        PartitionTable::Apollo(_) => Some(
+            "The disk is one Domain/OS logical volume: it takes the disk's size, in whole cylinders, and a shrink moves its files below the new end",
         ),
         _ => None,
     }
@@ -205,6 +245,13 @@ pub fn volume_group_bounds<R: Read + Seek + Send>(
                 .collect();
             part_tables::lvm::hpux::pv_bounds_with(file, &cut)?
         }
+        PartitionTable::Apollo(_) => {
+            let b = fs_apollo::domain::domain_disk_bounds(file)?;
+            part_tables::lvm::pv_resize::PvBounds {
+                floor: b.floor,
+                ceiling: b.ceiling,
+            }
+        }
         _ => bail!("not a volume group"),
     };
     // Whole MiB, so the smallest and largest sizes can be typed back as they read.
@@ -303,6 +350,12 @@ fn resize_volume_group(
             }
             part_tables::lvm::hpux::resize_pv(file, new, log)?
         }
+        PartitionTable::Apollo(_) => {
+            let made = fs_apollo::domain::resize_domain_disk(file, new, log)?;
+            if made != new {
+                bail!("the Domain/OS disk came out at {made} bytes, not {new}");
+            }
+        }
         _ => bail!("not a volume group"),
     }
     Ok(())
@@ -331,6 +384,7 @@ fn records_disk_size(table: &PartitionTable) -> bool {
             | PartitionTable::Rdb(_)
             | PartitionTable::Ahdi(_)
             | PartitionTable::X68k { .. }
+            | PartitionTable::SolarisX86 { .. }
     )
 }
 
@@ -412,6 +466,10 @@ fn check_volume_group(path: &Path) -> Verdict {
     let incomplete = match &table {
         PartitionTable::AixLvm(l) => l.volumes.iter().filter(|(_, v)| !v.complete).count(),
         PartitionTable::HpuxLvm(l) => l.volumes.iter().filter(|(_, v)| !v.complete).count(),
+        PartitionTable::Apollo(_) => match fs_apollo::domain::check_domain_disk(&mut file) {
+            Ok(p) => p.len(),
+            Err(e) => return Verdict::Failed(format!("{e:#}")),
+        },
         _ => 0,
     };
     match volume_group_bounds(&table, &mut file, len) {
@@ -819,7 +877,7 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
         })
         .max()
         .unwrap_or(0);
-    let needed = data_end + table_tail(&req.table);
+    let needed = disk_needed(&req.table, &req.partitions, data_end);
     if req.disk_size < needed {
         bail!(
             "the partitions need {} but the disk would be {}",
@@ -880,6 +938,15 @@ pub fn plan(req: &ResizeImageRequest) -> Result<Layout> {
         )?;
     } else if is_volume_group(&req.table) {
         let b = volume_group_bounds(&req.table, &mut file, old_disk_size)?;
+        if matches!(req.table, PartitionTable::Apollo(_)) {
+            let cyl = fs_apollo::domain::domain_disk_bounds(&mut file)?.cylinder;
+            if req.disk_size % cyl != 0 {
+                bail!(
+                    "a Domain/OS disk is a whole number of cylinders: {} each",
+                    format_size(cyl)
+                );
+            }
+        }
         if req.disk_size < b.floor || req.disk_size > b.ceiling {
             bail!(
                 "the volume group fits a disk of {} to {}",
@@ -1150,10 +1217,11 @@ fn run_step(
                 &mut log,
             )?;
             ctx.set_can_cancel(true);
-            Ok(format!(
-                "the volume group, to {}",
-                format_size(req.disk_size)
-            ))
+            let what = match req.table {
+                PartitionTable::Apollo(_) => "the Domain/OS disk",
+                _ => "the volume group",
+            };
+            Ok(format!("{what}, to {}", format_size(req.disk_size)))
         }
         Step::Partitions if is_bare(&req.table) => {
             // No table to edit: the volume itself takes the new size (the file grew first).
@@ -1473,6 +1541,9 @@ fn finish(
         let table = PartitionTable::detect(&mut file).context("read the resized table")?;
         crate::partition::editor::apply_edits(&mut file, &table, &[], new, log)?;
     }
+    if matches!(req.table, PartitionTable::Sgi(_)) {
+        fit_sgi_header(&mut file, new, log)?;
+    }
     // An ICON disk's drive record holds the disk's size and geometry: its driver reads both.
     if let Some(mut s0) = icon_record(&req.table, &mut file)? {
         icon_hd::resize_record(&mut s0, new / SECTOR).map_err(|e| anyhow::anyhow!(e))?;
@@ -1489,6 +1560,34 @@ fn finish(
     }
     file.flush()?;
     log(&format!("Disk size set to {}", format_size(new)));
+    Ok(())
+}
+
+/// Rewrite an SGI volume header for a disk of `new` bytes, and clear any swap slot it moved.
+fn fit_sgi_header(file: &mut std::fs::File, new: u64, log: &mut impl FnMut(&str)) -> Result<()> {
+    let mut s0 = [0u8; 512];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut s0)?;
+    let mut vh = part_tables::sgi::SgiVolumeHeader::parse(&s0)?;
+    let moved = part_tables::sgi::fit_to_disk(&mut vh, new / SECTOR)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&vh.to_bytes())?;
+    for m in moved {
+        // Swap keeps nothing across a move, and its new blocks held the old volume's data.
+        file.seek(SeekFrom::Start(m.first * SECTOR))?;
+        let zero = vec![0u8; COPY_CHUNK];
+        let mut left = m.blocks * SECTOR;
+        while left > 0 {
+            let n = left.min(COPY_CHUNK as u64) as usize;
+            file.write_all(&zero[..n])?;
+            left -= n as u64;
+        }
+        log(&format!(
+            "SGI swap slot {} now at block {} for {} blocks, cleared",
+            m.index, m.first, m.blocks
+        ));
+    }
+    log("SGI volume header written for the new disk size");
     Ok(())
 }
 

@@ -1247,7 +1247,7 @@ fn apply_solaris_x86_edits(
     let mut mbr0 = [0u8; 512];
     file.seek(SeekFrom::Start(0))?;
     file.read_exact(&mut mbr0)?;
-    let grown = grow_solaris_partition(mbr, label, &mut sector, mbr0, disk_size_bytes / 512)?;
+    let grown = fit_solaris_partition(mbr, label, &mut sector, mbr0, disk_size_bytes / 512)?;
     // The label's own `dkl_ncyl` stops short of the alternate cylinders, so it
     // is the tighter bound; fall back to what the MBR entry says.
     let part_sectors = grown.map_or(label.partition_sectors, |g| u64::from(g.0));
@@ -1402,9 +1402,9 @@ fn apply_solaris_x86_edits(
     Ok(())
 }
 
-/// The Solaris MBR partition's new size and MBR sector, when the disk has room past it and no
-/// other MBR entry follows; the label's geometry in `sector` is updated to match.
-fn grow_solaris_partition(
+/// The Solaris MBR partition's new size and MBR sector when it should end with the disk (no other
+/// MBR entry follows it); the label's geometry in `sector` is updated to match.
+fn fit_solaris_partition(
     mbr: &Mbr,
     label: &crate::solaris_x86::SolarisX86Label,
     sector: &mut [u8; 512],
@@ -1423,7 +1423,7 @@ fn grow_solaris_partition(
         .enumerate()
         .any(|(i, e)| i != label.mbr_slot && !e.is_empty() && u64::from(e.start_lba) >= end);
     let new_sectors = (disk_sectors.saturating_sub(start) / spc) * spc;
-    if follows || new_sectors <= label.partition_sectors {
+    if follows || new_sectors == label.partition_sectors || new_sectors == 0 {
         return Ok(None);
     }
     let new32 = u32::try_from(new_sectors)

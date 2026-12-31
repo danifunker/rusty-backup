@@ -565,9 +565,210 @@ pub fn type_from_text(text: &str) -> Option<u32> {
     }
 }
 
+/// A RAW (swap) slot [`fit_to_disk`] moved, in 512-byte blocks; `blocks == 0` means it was cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovedSlot {
+    pub index: usize,
+    pub first: u64,
+    pub blocks: u64,
+}
+
+/// Make `vh` describe a disk of `disk_blocks`: VOLUME slot, cylinder count, and swap moved off the end.
+/// The rules are in docs/backup_partition_schemes.md § SGI volume header on a new disk size.
+pub fn fit_to_disk(
+    vh: &mut SgiVolumeHeader,
+    disk_blocks: u64,
+) -> Result<Vec<MovedSlot>, PartitionError> {
+    let fit = |v: u64| {
+        u32::try_from(v)
+            .map_err(|_| PartitionError::Layout(format!("{v} blocks do not fit an SGI slot")))
+    };
+    let span = |e: &SgiPartitionEntry| (e.first as u64, e.first as u64 + e.blocks as u64);
+    let holds_data = |e: &SgiPartitionEntry| {
+        !e.is_empty()
+            && !matches!(
+                e.partition_type(),
+                SgiPartitionType::Raw | SgiPartitionType::Volume
+            )
+    };
+    let data_end = vh
+        .partitions
+        .iter()
+        .filter(|e| holds_data(e))
+        .map(|e| span(e).1)
+        .max()
+        .unwrap_or(0);
+    if data_end > disk_blocks {
+        return Err(PartitionError::Layout(format!(
+            "the data ends at block {data_end}, past the new disk's {disk_blocks}"
+        )));
+    }
+    let dp = &mut vh.device_parameters;
+    let cyl = dp.trks0 as u64 * dp.secs as u64;
+    let mut volume = disk_blocks;
+    if let Some(c) = disk_blocks.checked_div(cyl).filter(|c| *c > 0) {
+        let c = c.min(0xFF_FFFF) as u32;
+        dp.cyls = (c & 0xFFFF) as u16;
+        dp.cylshi = (c >> 16) as u8;
+        volume = c as u64 * cyl;
+    }
+    // Swap moves under the lowest RAW slot that already fits, so two never overlap.
+    let mut top = vh
+        .partitions
+        .iter()
+        .filter(|e| e.partition_type() == SgiPartitionType::Raw && !e.is_empty())
+        .map(span)
+        .filter(|(first, end)| *end <= volume && *first >= data_end)
+        .map(|(first, _)| first)
+        .min()
+        .unwrap_or(volume);
+    let mut moved = Vec::new();
+    for (index, e) in vh.partitions.iter_mut().enumerate() {
+        if e.is_empty() {
+            continue;
+        }
+        let kind = e.partition_type();
+        if kind == SgiPartitionType::Volume {
+            e.first = 0;
+            e.blocks = fit(volume)?;
+            continue;
+        }
+        let end = span(e).1;
+        if kind != SgiPartitionType::Raw {
+            if end > disk_blocks {
+                return Err(PartitionError::Layout(format!(
+                    "SGI slot {index} ({}) ends at block {end}, past the new disk's {disk_blocks}",
+                    kind.display_name()
+                )));
+            }
+            continue;
+        }
+        if end <= volume {
+            continue;
+        }
+        let want = e.blocks as u64;
+        let (first, blocks) = match top.checked_sub(data_end) {
+            Some(room) if room >= want => (top - want, want),
+            Some(room) if room > 0 => (data_end, room),
+            _ => (0, 0),
+        };
+        if blocks == 0 {
+            *e = SgiPartitionEntry {
+                blocks: 0,
+                first: 0,
+                partition_type_raw: 0,
+            };
+        } else {
+            e.first = fit(first)?;
+            e.blocks = fit(blocks)?;
+            top = first;
+        }
+        moved.push(MovedSlot {
+            index,
+            first,
+            blocks,
+        });
+    }
+    Ok(moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn header(cyls: u32, slots: &[(usize, u32, u32, SgiPartitionType)]) -> SgiVolumeHeader {
+        let mut vh = SgiVolumeHeader::parse(&load_irix_volhdr_fixture()).unwrap();
+        vh.device_parameters = SgiDeviceParameters::for_geometry(cyls, 16, 63);
+        vh.partitions = (0..SGI_NUM_PARTITIONS)
+            .map(|_| SgiPartitionEntry {
+                blocks: 0,
+                first: 0,
+                partition_type_raw: 0,
+            })
+            .collect();
+        for &(i, first, blocks, kind) in slots {
+            vh.partitions[i] = SgiPartitionEntry {
+                blocks,
+                first,
+                partition_type_raw: kind.as_u32(),
+            };
+        }
+        vh
+    }
+
+    /// The IRIX 5.3 Indy layout: EFS, then swap at the end, on a 4161-cylinder disk.
+    fn indy() -> SgiVolumeHeader {
+        header(
+            4161,
+            &[
+                (0, 4032, 4_108_608, SgiPartitionType::Efs),
+                (1, 4_112_640, 81_648, SgiPartitionType::Raw),
+                (8, 0, 4032, SgiPartitionType::VolHdr),
+                (10, 0, 4_194_288, SgiPartitionType::Volume),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_shrunk_disk_moves_its_swap_to_the_new_end() {
+        let mut vh = indy();
+        vh.partitions[0].blocks = 2_328_576;
+        let moved = fit_to_disk(&mut vh, 2_457_600).unwrap();
+        // 2,457,600 blocks is 2438 whole 1008-block cylinders.
+        assert_eq!(vh.device_parameters.cylinders(), 2438);
+        assert_eq!(vh.partitions[10].blocks, 2438 * 1008);
+        let swap = &vh.partitions[1];
+        assert_eq!(swap.blocks, 81_648);
+        assert_eq!(swap.first as u64 + swap.blocks as u64, 2438 * 1008);
+        assert_eq!(
+            moved,
+            vec![MovedSlot {
+                index: 1,
+                first: swap.first as u64,
+                blocks: 81_648
+            }]
+        );
+    }
+
+    #[test]
+    fn swap_shrinks_into_what_follows_the_data_and_goes_when_nothing_does() {
+        let mut vh = indy();
+        vh.partitions[0].blocks = 2_328_576;
+        let data_end = 4032 + 2_328_576;
+        fit_to_disk(&mut vh, data_end + 20_000).unwrap();
+        let swap = &vh.partitions[1];
+        assert_eq!(swap.first as u64, data_end);
+        assert!(swap.first as u64 + swap.blocks as u64 <= data_end + 20_000);
+
+        let mut vh = indy();
+        vh.partitions[0].blocks = 2_328_576;
+        fit_to_disk(&mut vh, data_end).unwrap();
+        assert!(vh.partitions[1].is_empty());
+        assert_eq!(vh.partitions[10].blocks as u64, data_end / 1008 * 1008);
+    }
+
+    #[test]
+    fn a_grown_disk_keeps_its_swap_and_widens_the_volume() {
+        let mut vh = indy();
+        assert!(fit_to_disk(&mut vh, 8_388_608).unwrap().is_empty());
+        assert_eq!(vh.partitions[1].first, 4_112_640);
+        assert_eq!(vh.partitions[10].blocks, (8_388_608 / 1008) as u32 * 1008);
+    }
+
+    #[test]
+    fn a_data_slot_past_the_end_is_refused() {
+        let mut vh = indy();
+        assert!(fit_to_disk(&mut vh, 2_000_000).is_err());
+        let mut vh = header(
+            4161,
+            &[
+                (0, 4032, 1_000_000, SgiPartitionType::Efs),
+                (6, 3_000_000, 50_000, SgiPartitionType::XfsLog),
+                (10, 0, 4_194_288, SgiPartitionType::Volume),
+            ],
+        );
+        assert!(fit_to_disk(&mut vh, 2_000_000).is_err());
+    }
 
     fn load_irix_volhdr_fixture() -> Vec<u8> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

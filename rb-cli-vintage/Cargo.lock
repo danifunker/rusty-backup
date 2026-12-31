@@ -862,7 +862,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -885,7 +885,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
 dependencies = [
  "cfg-if",
  "rustix 1.1.4",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "fs-apollo"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "disk-core",
 ]
@@ -1033,7 +1033,7 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "part-tables"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "byteorder",
  "crc32fast",
@@ -2108,7 +2108,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2121,7 +2121,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -2459,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "fs-apollo"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "disk-core",
 ]
@@ -2531,14 +2531,14 @@ version = "0.2.1"
 
 [[package]]
 name = "fs-pc"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "anyhow",
  "byteorder",
  "disk-core",
  "encoding_rs",
  "tempfile",
- "zstd 0.14.5",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "fs-unix"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -2591,7 +2591,7 @@ dependencies = [
  "fs-mac",
  "log",
  "tempfile",
- "zstd 0.14.5",
+ "zstd 0.13.6",
 ]
 
 [[package]]
@@ -4910,7 +4910,7 @@ checksum = "d4dcf6494b3c3efb17296ea83ed6b0040d857785b2806e66d61ef3f73f5e03ef"
 
 [[package]]
 name = "part-tables"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "byteorder",
  "crc32fast",

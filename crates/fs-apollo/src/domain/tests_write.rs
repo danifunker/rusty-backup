@@ -2,14 +2,14 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
-const ROOT_UID: [u8; 8] = [0xAA, 0xE0, 0x00, 0x00, 0x00, 0x01, 0x23, 0x45];
+pub(super) const ROOT_UID: [u8; 8] = [0xAA, 0xE0, 0x00, 0x00, 0x00, 0x01, 0x23, 0x45];
 const BAT_BLOCK: u64 = 11;
 const BUCKET_BLOCK: u64 = 12;
 const VTOCE_BLOCK: u64 = 13;
 const ROOT_PAGE: u64 = 14;
 
 /// A small empty SR10 volume: label, BAT at 11, one bucket block, the root's VTOCE and page.
-fn blank(bs: usize, blocks: usize, hash_size: u16) -> Vec<u8> {
+pub(super) fn blank(bs: usize, blocks: usize, hash_size: u16) -> Vec<u8> {
     let (esize, _) = vtoce_geometry(bs as u64).unwrap();
     let mut d = vec![0u8; bs * blocks];
     let rep = (blocks - 11) as u32;
@@ -91,7 +91,7 @@ fn blank(bs: usize, blocks: usize, hash_size: u16) -> Vec<u8> {
 }
 
 /// Index the root UID in its bucket.
-fn with_root_slot(mut d: Vec<u8>, bs: usize) -> Vec<u8> {
+pub(super) fn with_root_slot(mut d: Vec<u8>, bs: usize) -> Vec<u8> {
     let mut fs = DomainFilesystem::open(Cursor::new(d.clone()), 0).unwrap();
     fs.edit_state().unwrap();
     fs.insert_slot(&ROOT_UID, (VTOCE_BLOCK as u32) << 4)
@@ -121,7 +121,12 @@ fn headered(flat: &[u8], bs: usize) -> Vec<u8> {
     out
 }
 
-fn volume(bs: usize, blocks: usize, hdr: bool, hash: u16) -> DomainFilesystem<Cursor<Vec<u8>>> {
+pub(super) fn volume(
+    bs: usize,
+    blocks: usize,
+    hdr: bool,
+    hash: u16,
+) -> DomainFilesystem<Cursor<Vec<u8>>> {
     let flat = with_root_slot(blank(bs, blocks, hash), bs);
     let img = if hdr { headered(&flat, bs) } else { flat };
     DomainFilesystem::open_editable(Cursor::new(img), 0).expect("open_editable")
@@ -137,7 +142,12 @@ fn header(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>, n: u64) -> ([u8; 8], u32, 
 }
 
 /// What SALVOL checks: every block owned once and the BAT agreeing, counts, hash slots, refcounts.
-fn check(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>) {
+pub(super) fn check(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>) {
+    assert_eq!(check_with(fs, false), 0);
+}
+
+/// [`check`], counting (with `unowned_ok`) blocks the BAT marks in use that nothing owns.
+pub(super) fn check_with(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>, unowned_ok: bool) -> usize {
     fs.edit = None;
     fs.edit_state().unwrap();
     let st = fs.edit.take().unwrap();
@@ -206,8 +216,15 @@ fn check(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>) {
     }
     // Walk the tree from the root.
     let mut seen = 0;
-    let mut stack = vec![(be32(&st.label, LV_VTOC_ROOT), ROOT_UID)];
+    let root_vx = be32(&st.label, LV_VTOC_ROOT);
+    let mut root_uid = [0u8; 8];
+    root_uid.copy_from_slice(&fs.vtoce_bytes(root_vx).unwrap()[E_UID..E_UID + 8]);
+    let mut stack = vec![(root_vx, root_uid)];
+    let mut visited = BTreeSet::new();
     while let Some((vx, uid)) = stack.pop() {
+        if unowned_ok && (vx & 0x8000_0000 != 0 || !visited.insert(vx)) {
+            continue;
+        }
         seen += 1;
         assert_eq!(slots.get(&uid), Some(&vx), "hash slot of {vx:#x}");
         let e = fs.vtoce_bytes(vx).unwrap();
@@ -224,7 +241,10 @@ fn check(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>) {
         let v = fs.vtoce(vx).unwrap();
         let pages = v.length.div_ceil(fs.block);
         for p in 0..pages {
-            let b = fs.page_block(&v, p).unwrap().expect("no holes");
+            let Some(b) = fs.page_block(&v, p).unwrap() else {
+                assert!(unowned_ok, "a hole in {vx:#x}");
+                continue;
+            };
             if fs.hdr != 0 {
                 let (huid, page, _, daddr) = header(fs, b);
                 assert_eq!((huid, page as u64, daddr as u64), (uid, p, b));
@@ -239,26 +259,43 @@ fn check(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>) {
             assert_eq!(names, sorted, "directory names sorted and unique");
             let mut subdirs = 0;
             for ent in c.entries.iter().filter(|e| e.kind() == 2) {
-                let cvx = be32(&ent.body, 0x0C);
                 let cuid = ent.uid().unwrap();
+                let cvx = match be32(&ent.body, 0x0C) {
+                    0 if unowned_ok => match slots.get(&cuid) {
+                        Some(&v) => v,
+                        None => continue,
+                    },
+                    v => v,
+                };
                 let ce = fs.vtoce_bytes(cvx).unwrap();
-                assert_eq!(ce[E_PARENT..E_PARENT + 8], uid, "parent of {cvx:#x}");
+                if !unowned_ok {
+                    assert_eq!(ce[E_PARENT..E_PARENT + 8], uid, "parent of {cvx:#x}");
+                }
                 if fs.vtoce(cvx).unwrap().is_dir() {
                     subdirs += 1;
                 }
                 stack.push((cvx, cuid));
             }
-            assert_eq!(be16(&e, E_REFCOUNT), 1 + subdirs, "refcount of dir {vx:#x}");
-        } else {
+            if !unowned_ok {
+                assert_eq!(be16(&e, E_REFCOUNT), 1 + subdirs, "refcount of dir {vx:#x}");
+            }
+        } else if !unowned_ok {
             assert_eq!(be16(&e, E_REFCOUNT), 1);
         }
     }
-    assert_eq!(seen, slots.len(), "orphans in the VTOC");
-    assert_eq!(seen, in_use, "VTOCEs in use");
+    if !unowned_ok {
+        assert_eq!(seen, slots.len(), "orphans in the VTOC");
+        assert_eq!(seen, in_use, "VTOCEs in use");
+    }
     let mut free = 0u64;
+    let mut unowned = 0;
     let mut part = vec![0u64; be16(&st.label, L_NPART) as usize];
     for b in st.first_bit()..st.first_bit() + rep {
         let is_free = st.is_free(b);
+        if unowned_ok && !is_free && !owned.contains_key(&b) {
+            unowned += 1;
+            continue;
+        }
         assert_eq!(is_free, !owned.contains_key(&b), "BAT bit of block {b}");
         if is_free {
             free += 1;
@@ -276,9 +313,15 @@ fn check(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>) {
         );
     }
     fs.edit = Some(st);
+    unowned
 }
 
-fn put(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>, dir: &FileEntry, name: &str, data: &[u8]) {
+pub(super) fn put(
+    fs: &mut DomainFilesystem<Cursor<Vec<u8>>>,
+    dir: &FileEntry,
+    name: &str,
+    data: &[u8],
+) {
     fs.create_file(
         dir,
         name,
@@ -289,7 +332,11 @@ fn put(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>, dir: &FileEntry, name: &str, 
     .unwrap();
 }
 
-fn child(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>, dir: &FileEntry, name: &str) -> FileEntry {
+pub(super) fn child(
+    fs: &mut DomainFilesystem<Cursor<Vec<u8>>>,
+    dir: &FileEntry,
+    name: &str,
+) -> FileEntry {
     fs.list_directory(dir)
         .unwrap()
         .into_iter()
@@ -297,7 +344,7 @@ fn child(fs: &mut DomainFilesystem<Cursor<Vec<u8>>>, dir: &FileEntry, name: &str
         .unwrap_or_else(|| panic!("{name} missing"))
 }
 
-fn noise(n: usize, seed: u32) -> Vec<u8> {
+pub(super) fn noise(n: usize, seed: u32) -> Vec<u8> {
     let mut x = seed.wrapping_mul(2_654_435_761) | 1;
     (0..n)
         .map(|_| {

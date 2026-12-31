@@ -21,7 +21,10 @@ const NTFS_BLOCK_SIZE: usize = 512;
 #[path = "ntfs_convert.rs"]
 pub mod convert;
 
+const MFT_RECORD_MFT: u64 = 0;
+const MFT_RECORD_MFTMIRR: u64 = 1;
 const MFT_RECORD_LOGFILE: u64 = 2;
+const MFT_RECORD_BADCLUS: u64 = 8;
 const MFT_RECORD_BOOT: u64 = 7;
 const MFT_RECORD_VOLUME: u64 = 3;
 const MFT_RECORD_ROOT: u64 = 5;
@@ -6009,6 +6012,7 @@ pub fn resize_ntfs_in_place(
 
     // Bits at or past the old cluster count are the end-of-volume mark, not data.
     let old_volume_clusters = old_total * bytes_per_sector / cluster_size;
+    let new_volume_clusters = new_total_sectors * bytes_per_sector / cluster_size;
     if let Ok(last_cluster) = read_last_used_cluster_from_bitmap(
         file,
         bitmap_offset,
@@ -6017,14 +6021,16 @@ pub fn resize_ntfs_in_place(
         cluster_size,
         old_volume_clusters,
     ) {
-        let last_data_byte = (last_cluster + 1) * cluster_size;
-        let new_size = new_total_sectors * bytes_per_sector;
-        if last_data_byte > new_size {
-            bail!(
-                "NTFS resize rejected: data extends to byte {} but new size is {} bytes",
-                last_data_byte,
-                new_size
-            );
+        // Data past the new end moves below it first (docs/ntfs_shrink.md).
+        if last_cluster >= new_volume_clusters {
+            let mut fs = NtfsFilesystem::open(&mut *file, partition_offset)
+                .map_err(|e| anyhow::anyhow!("NTFS: cannot open the volume to shrink it: {e}"))?;
+            fs.relocate_past(new_volume_clusters, log_cb)
+                .map_err(|e| anyhow::anyhow!("NTFS resize rejected: {e}"))?;
+            drop(fs);
+            // The mirror may have moved, and the boot sector with it.
+            file.seek(SeekFrom::Start(partition_offset))?;
+            file.read_exact(&mut vbr)?;
         }
     }
 
@@ -6064,8 +6070,10 @@ pub fn resize_ntfs_in_place(
             .map_err(|e| anyhow::anyhow!("NTFS: cannot reopen the resized volume: {e}"))?;
         fs.resize_volume_bitmap(old_total, new_total_sectors)
             .map_err(|e| anyhow::anyhow!("NTFS: cannot resize $Bitmap: {e}"))?;
+        fs.resize_bad_clusters(new_volume_clusters)
+            .map_err(|e| anyhow::anyhow!("NTFS: cannot resize $BadClus: {e}"))?;
     }
-    log_cb("NTFS: $Bitmap brought in step with the new cluster count");
+    log_cb("NTFS: $Bitmap and $BadClus brought in step with the new cluster count");
 
     Ok(true)
 }
@@ -8420,3 +8428,7 @@ mod review_fix_tests {
         assert_eq!(img, before);
     }
 }
+
+#[path = "ntfs_shrink.rs"]
+mod shrink;
+pub use shrink::ntfs_shrink_floor;

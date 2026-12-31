@@ -616,9 +616,52 @@ pub fn build_minimal_mbr(
     mbr
 }
 
+/// The MBR type of a PReP boot partition, which RS/6000 and Power Series firmware loads.
+pub const PREP_BOOT_TYPE: u8 = 0x41;
+
+/// Sectors a cylinder of the MiSTer RS/6000 7248 core's IDE disk holds: 16 heads x 63.
+const PREP_IDE_CYLINDER: u64 = 16 * 63;
+/// IDENTIFY's cylinder field tops out here; past it the core's IDE disk is a fixed size.
+const PREP_IDE_MAX_CYLINDERS: u64 = 16383;
+
+/// The sectors the RS/6000 7248 core's IDE disk reports for an image of `disk` sectors, or `None`
+/// past its 16,383 cylinders. It counts cylinders as `disk >> 10`, so OS/2 sees 1.6% less.
+pub fn prep_ide_reported_sectors(disk: u64) -> Option<u64> {
+    let cylinders = disk >> 10;
+    (cylinders <= PREP_IDE_MAX_CYLINDERS).then_some(cylinders * PREP_IDE_CYLINDER)
+}
+
+/// The smallest image whose [`prep_ide_reported_sectors`] reaches `end` sectors, or `None` past
+/// the core's 16,383 cylinders.
+pub fn prep_ide_disk_sectors(end: u64) -> Option<u64> {
+    let cylinders = end.div_ceil(PREP_IDE_CYLINDER);
+    (cylinders <= PREP_IDE_MAX_CYLINDERS).then_some(cylinders << 10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rs6k_cores_ide_disk_reports_whole_short_cylinders() {
+        // The OS/2 Warp disk: a 339 MiB partition ending at sector 697,536.
+        assert_eq!(prep_ide_reported_sectors(697_536), Some(681 * 1008));
+        assert_eq!(prep_ide_disk_sectors(697_536), Some(708_608));
+        assert_eq!(prep_ide_reported_sectors(708_608), Some(697_536));
+        // 2 GiB, as the OS/2 installer partitioned it on this core.
+        assert_eq!(prep_ide_reported_sectors(4_194_304), Some(4_128_768));
+        // An image is never smaller than its end, and a smaller one never reaches it.
+        for end in [1, 1007, 1008, 1009, 697_535, 4_128_769] {
+            let disk = prep_ide_disk_sectors(end).unwrap();
+            assert!(disk >= end && prep_ide_reported_sectors(disk).unwrap() >= end);
+            assert!(
+                prep_ide_reported_sectors(disk - 1024).unwrap_or(0) < end,
+                "{end}"
+            );
+        }
+        assert_eq!(prep_ide_reported_sectors(16_384 << 10), None);
+        assert_eq!(prep_ide_disk_sectors(16_384 * 1008), None);
+    }
 
     fn make_mbr_bytes(entries: &[(u8, u8, u32, u32)], signature: u16) -> [u8; 512] {
         let mut data = [0u8; 512];

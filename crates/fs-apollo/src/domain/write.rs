@@ -1440,6 +1440,13 @@ impl<R: Read + Write + Seek + Send> EditableFilesystem for DomainFilesystem<R> {
     }
 }
 
+#[path = "resize.rs"]
+mod resize;
+pub use resize::{
+    check_domain_disk, domain_disk_bounds, resize_domain_disk, DomainDiskBounds,
+    DOMAIN_MAX_DISK_BYTES,
+};
+
 #[cfg(test)]
 #[path = "tests_write.rs"]
 mod tests_write;

@@ -294,8 +294,19 @@ pub fn grow_efs<R: Read + Write + Seek>(
     // bitmap has enough bits for the new volume size, leave it where
     // it is. Otherwise find a free contiguous run in the current
     // volume (now with new CG inode regions reserved) and relocate.
-    let bitmap_bits = sb.bmsize as u64 * 8;
-    let sb = if (fit.fs_size as u64) <= bitmap_bits {
+    // A bitmap at block 2 owns blocks 2..firstcg (mkfs sized them), so it lengthens there first.
+    let room = match fs.effective_bmblock() {
+        2 => sb
+            .bmsize
+            .max(sb.firstcg.saturating_sub(2) * EFS_BLOCKSIZE as u32),
+        _ => sb.bmsize,
+    };
+    let exact = fit.fs_size.div_ceil(8);
+    let sb = if exact <= room {
+        // New bytes start in use; the tail loop below frees what the volume gains.
+        fs.staged_bitmap_mut()?.resize(exact as usize, 0);
+        let mut sb = sb;
+        sb.bmsize = exact;
         sb
     } else {
         relocate_bitmap(&mut fs, &sb, fit.fs_size, log)?
@@ -554,13 +565,17 @@ pub fn shrink_efs_conservative<R: Read + Write + Seek>(
     // whole bitmap, not just `[0, fs_size)`) can't place a file past
     // the end of the shrunk volume. A later grow re-frees the range it
     // takes back.
+    // IRIX's fsck wants the bitmap exactly `howmany(fs_size, 8)` long, so it shortens in place.
+    let new_bmsize = new_fs_size.div_ceil(8);
     {
         let bm = fs.staged_bitmap_mut()?;
+        bm.truncate(new_bmsize as usize);
         reserve_above_fs_size(bm, new_fs_size);
     }
 
     let mut new_sb = sb.clone();
     new_sb.fs_size = new_fs_size;
+    new_sb.bmsize = new_bmsize;
     new_sb.replsb = fit.replsb;
     new_sb.ncg = new_ncg as u16;
     // Every inode in a dropped group is free by construction (the
@@ -1099,15 +1114,13 @@ mod tests {
 
     #[test]
     fn grow_relocates_bitmap_when_beyond_capacity() {
-        // Volume 512, bitmap 768 bits. Grow to 1000 → exceeds
-        // bitmap capacity AND adds 8 new CGs. The relocate path
-        // moves the bitmap to a fresh location with enough bits.
+        // Blocks 2..18 hold a bitmap for 65,536 blocks: 70,000 is past them, so it relocates.
         let img = build_test_volume();
         let cur = Cursor::new(img);
         let mut log_lines: Vec<String> = Vec::new();
-        let new_size = grow_efs(cur, 0, 1000, &mut |s| log_lines.push(s.into()))
+        let new_size = grow_efs(cur, 0, 70_000, &mut |s| log_lines.push(s.into()))
             .expect("grow with bitmap relocation");
-        assert_eq!(new_size, expect_fs_size(1000));
+        assert_eq!(new_size, expect_fs_size(70_000));
         assert!(
             log_lines.iter().any(|l| l.contains("relocating bitmap")),
             "missing relocate log line in: {log_lines:?}"
@@ -1121,10 +1134,10 @@ mod tests {
         // readable at sb.bmblock and addresses the full new volume.
         let img = build_test_volume();
         let mut buf = img;
-        grow_efs(Cursor::new(&mut buf), 0, 1000, &mut |_| {}).expect("grow + relocate");
+        grow_efs(Cursor::new(&mut buf), 0, 70_000, &mut |_| {}).expect("grow + relocate");
         let mut fs = EfsFilesystem::open(Cursor::new(buf), 0).expect("reopen");
         let sb = fs.sb_clone();
-        assert_eq!(sb.fs_size, expect_fs_size(1000));
+        assert_eq!(sb.fs_size, expect_fs_size(70_000));
         assert!(
             (sb.bmsize as u64) * 8 >= sb.fs_size as u64,
             "new bitmap ({} bits) does not cover new fs_size {}",
@@ -1192,6 +1205,20 @@ mod tests {
         );
         assert_eq!(sb.firstcg + sb.ncg as u32 * sb.cgfsize, sb.fs_size);
         assert_eq!(sb.replsb, 199);
+        // IRIX's fsck: "bitmap size X should be Y" unless it is exactly howmany(fs_size, 8).
+        assert_eq!(sb.bmsize, sb.fs_size.div_ceil(8));
+        drop(fs);
+        grow_efs(Cursor::new(&mut buf), 0, 400, &mut |_| {}).expect("grow back");
+        let sb = EfsFilesystem::open(Cursor::new(&mut buf), 0)
+            .unwrap()
+            .sb_clone();
+        assert_eq!(sb.bmsize, sb.fs_size.div_ceil(8));
+        let mut fs = EfsFilesystem::open(Cursor::new(&mut buf), 0).unwrap();
+        let fsck = crate::efs_fsck::fsck_efs(&mut fs).unwrap();
+        assert!(
+            fsck.errors.is_empty() && fsck.warnings.is_empty(),
+            "{fsck:?}"
+        );
     }
 
     #[test]

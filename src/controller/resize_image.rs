@@ -711,10 +711,18 @@ impl ResizeImageController {
             .is_some_and(|s| engine::is_whole_disk(&s.plan.table))
     }
 
-    fn tail(&self) -> u64 {
-        self.source
-            .as_ref()
-            .map_or(0, |s| engine::table_tail(&s.plan.table))
+    /// The last byte partitions may reach on a disk of `disk` bytes (a table's tail, a core's limit).
+    fn usable_end(&self, disk: u64) -> u64 {
+        self.source.as_ref().map_or(disk, |s| {
+            engine::usable_end(&s.plan.table, self.partitions(), disk)
+        })
+    }
+
+    /// The smallest disk whose partitions may reach `end`.
+    fn disk_needed(&self, end: u64) -> u64 {
+        self.source.as_ref().map_or(end, |s| {
+            engine::disk_needed(&s.plan.table, self.partitions(), end)
+        })
     }
 
     /// Each logical volume's new size at a disk of `disk`, a Fill row taking the free extents.
@@ -783,7 +791,7 @@ impl ResizeImageController {
         let mut sizes = self.typed_sizes()?;
         let room = disk.max(self.old_disk);
         let end = self.data_end(sizes.as_slice(), room)?;
-        let free = (disk - self.tail()).saturating_sub(end);
+        let free = self.usable_end(disk).saturating_sub(end);
         if let Some(fill) = self.rows.iter().find(|r| r.mode == PartMode::Fill) {
             let align = self
                 .source
@@ -831,9 +839,9 @@ impl ResizeImageController {
             Err(e) => return Some(e),
         };
         match self.data_end(sizes.as_slice(), disk.max(self.old_disk)) {
-            Ok(end) if end + self.tail() > disk => Some(format!(
+            Ok(end) if end > self.usable_end(disk) => Some(format!(
                 "The partitions need {}; the disk is {}.",
-                format_size(end + self.tail()),
+                format_size(self.disk_needed(end)),
                 format_size(disk)
             )),
             Ok(_) => None,
@@ -848,7 +856,7 @@ impl ResizeImageController {
         let end = self
             .data_end(sizes.as_slice(), disk.max(self.old_disk))
             .ok()?;
-        (disk - self.tail()).checked_sub(end)
+        self.usable_end(disk).checked_sub(end)
     }
 
     /// The disk before and after, in each partition's layout colour, then free space.

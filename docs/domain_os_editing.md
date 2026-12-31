@@ -152,3 +152,80 @@ headers), three rounds of edits were checked:
 
 SALVOL also reports 5 to 7 blocks marked in use that no object owns, on the
 unedited volume as well: they come from the install.
+
+## Resizing
+
+`fs_apollo::domain::resize_domain_disk` grows and shrinks a whole disk: the PV label, its one
+logical volume and the reserved tail after it. Resize Image shows such a disk as one row, the
+way it shows an AIX or HP-UX volume group, and its check afterwards runs `check_domain_disk`.
+
+**The disk.** The PV label (block 0) keeps the LV label at `lv_list[0]` (0x3C), the volume's end
+`TotalBlocksInVolume` (0x34), the alternate LV label in the volume's last block (0x64), the
+diagnostic area (0x90) and badspot list (0x8C) after the volume, and the disk's last block
+`addr_end` (0xA0). invol sizes the tail from the drive class (3 cylinders + 1 block for class
+0x700, the HP 9000/400 SCSI disks). A resize keeps the tail's length and its offsets from the
+end, so all five fields move by the same amount. The disk stays a whole number of cylinders
+(`BlocksPerTrack` x `TracksPerCylinder`, 0x38 / 0x3A: 2 MiB on the HP 425 disk).
+
+**The badspot area** holds five runs, each a header block (magic `FFDFC625`, the run count, the
+bad-spot count, then every run's first block as an absolute address), an empty list block, and
+a full copy of the PV label as the run's last block. The run starts move with the area and the
+PV copies get the new label. A list that records bad spots is refused: its addresses would name
+blocks of the old disk.
+
+**The volume.** Domain/OS keeps its core structures in the middle of the volume: on the 1000 MB
+HP 425 disk the 700 VTOC bucket blocks start at 127,301, the 8-block BAT at 128,001 and the
+root's VTOCE block at 128,014. A shrink moves everything at or past the new alternate label's
+block below it:
+
+- the primary bucket blocks as contiguous runs, keeping their hash order (ten extents at most
+  in the label at 0x64);
+- overflow bucket blocks and VTOCE blocks near the new middle, data pages and file maps from
+  the start;
+- the BAT, when its blocks for the new size don't fit where it is, to a run near the middle.
+
+Every reference is then rewritten through the old-to-new map: direct page pointers and the two
+file-map levels (bit 31 of a pointer is kept), every pointer in a map block, bucket chains and
+slots, the VTOCX hints of directory entries (types 2 and 3, at +0x0C), the label's four
+well-known VTOCXes (0x54 to 0x60) and its current overflow bucket (0xA0), and each moved
+structural block's own address at B-4. Blocks the BAT marks in use that nothing owns stay so
+when they are below the new end and are dropped past it.
+
+**Zones** are rebuilt for the new size: the same start (0xFE), the zone size doubled until at
+most 64 zones cover the volume, free counts from the new BAT, each zone's chain of VTOCE blocks
+relinked as Domain/OS leaves it (below), and the zones marked for VTOCEs (status 2) re-centred
+in the same proportion invol left (31 of 62 on the HP 425 disk). Both label copies are written.
+
+A zone's chain holds its empty VTOCE blocks first, then those with at least two free slots, from
+the highest block down. That is the list SALVOL builds: a block with one free slot is not on it,
+and a chain in any other order or with such a block between two listed ones gets relinked (the
+first resize chained every block with a free slot, lowest first, and SALVOL would have rewritten
+39 blocks). Domain/OS itself leaves a block that fills to 7 of 8 on its chain, so a disk that has
+been used since can show a few such rewrites; that is its own state, not the resize's.
+
+**Limits.** One logical volume, no block headers, SR10 (label version 1) with hash type 2, no
+zone extension block (0x104), and no object with a third file-map level. The largest disk made
+is 2 GiB, as nothing bigger has been tried. The smallest is what the BAT holds plus 1% and 16
+blocks for runs, in whole cylinders.
+
+**How it was checked.** The 1000 MB SR10.4 disk from the MiSTer HP 9000/425 core was shrunk to
+234 MiB (57,382 blocks moved, the BAT and every bucket block among them) and grown back to
+1.5 GiB (48 zones of 8,192 blocks, the BAT moved to the new middle). After each:
+
+- `check_domain_disk` was clean: every owned block allocated once, the counts and both labels
+  agreeing.
+- The write tests' SALVOL-style walk was clean, with the same 281 blocks it can't place on the
+  untouched disk.
+- All 22,536 files extracted byte-identical to the original's.
+
+Then on the MiSTer HP 9000/425 core (Domain mode, `DOM` at the HP boot ROM):
+
+- The shrunk disk boots to the display manager with no salvage question; a file copies, compares
+  and deletes, and `df` gives the space back.
+- Offline SALVOL (`-v -a -s`, verify only) on the shrunk disk reports the same 11,687 objects,
+  220,796 KB, 6,001 buckets and 39 partly filled VTOCE blocks as on the untouched disk, and writes
+  nothing. The one 4 KB block it finds free but marked in use, and its "2 catalogued objects not
+  found", are on the untouched disk too.
+- The grown disk boots, shows 1,335,476 KB free and takes two 482 MB files, more than the
+  untouched disk had free. SALVOL (`-v -s`) afterwards is clean apart from the leak above and
+  three chain rewrites from Domain/OS's own use (a block filled to 7 of 8 left on its chain).

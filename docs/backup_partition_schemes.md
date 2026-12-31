@@ -54,6 +54,26 @@ NeXT disk) is refused before anything is written. The head is written *after*
 the bodies, so a label that lives inside its first slice (SunOS at cylinder 0)
 still lands.
 
+### SGI volume header on a new disk size
+
+An SGI header names the disk twice: the VOLUME slot (type 6) and the
+cylinder count in `vh_dp`. Its swap is a RAW slot (type 3), which no listing
+shows as a partition, so a resize never plans it. `part_tables::sgi::fit_to_disk`
+brings all three in step; restore (through `relabel`) and Resize Image both
+call it.
+
+- The VOLUME slot covers the disk in whole cylinders, as `fx` lays it out; a
+  filesystem that runs into the last partial cylinder keeps its blocks.
+- A RAW slot that ends past the new end moves down to end there. When the
+  space after the data is too small for it, it shrinks into that space, and
+  when there is none it is cleared. Two moved RAW slots never overlap, and
+  none lands on a RAW slot that already fits.
+- Any other slot past the end of the disk (XFS log, XLV, XVM, a filesystem)
+  is an error: moving it means moving data.
+
+Resize Image zeroes a moved swap slot: swap keeps nothing across a reboot,
+and its new blocks held the end of the old volume.
+
 ## What cannot be backed up
 
 - **`.dsd`** (double-sided Acorn DFS): two sides track-interleaved in one
