@@ -90,6 +90,8 @@ impl MbrPartitionEntry {
             0x11 => "Hidden FAT12",
             0x14 => "Hidden FAT16 (<32MB)",
             0x16 => "Hidden FAT16 (>32MB)",
+            // Hidden NTFS by definition; isohybrid images (xorriso) give their ISO 9660 this byte.
+            0x17 => "Hidden NTFS / ISO 9660",
             0x1B => "Hidden FAT32 (CHS)",
             0x1C => "Hidden FAT32 (LBA)",
             0x1E => "Hidden FAT16 (LBA)",

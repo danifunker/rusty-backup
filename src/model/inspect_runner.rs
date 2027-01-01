@@ -299,6 +299,9 @@ pub fn inspect_source(
         relabel_apm_hfs(&mut partitions, &probe);
     }
     relabel_linux_types(&mut partitions, &probe);
+    if let Some(mut br) = probe() {
+        crate::fs::relabel_iso9660_rows(&mut br, &mut partitions);
+    }
     probe_hfs_block_sizes(&mut partitions, &table, &probe);
 
     if let PartitionTable::None { fs_hint, .. } = &table {

@@ -1,0 +1,16 @@
+# An isohybrid USB stick: the MBR types its one partition 0x17 (hidden NTFS), but the
+# partition holds ISO 9660. The row is named by content and browses read-only.
+name = "Inspect: ISO 9660 in an MBR partition"
+vm = "inspect"
+requires = ["optical"]
+
+[[step]]
+action = "OpenImage"
+arg = "$isohybrid"
+settle = true
+expect = { partitions = 1, superfloppy = false, row_type = "ISO 9660", browse_choices = 1 }
+
+[[step]]
+action = "Browse"
+arg = 0
+expect = { requests = "open", browse_root = "DOCS,HELLO.TXT" }

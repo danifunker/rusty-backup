@@ -248,6 +248,8 @@ impl Target for JobProbeController {
 /// The source and the list: `ChooseImage`, `ChooseBackupFolder`, `Select` (a partition index);
 /// probes `selected` (-1 for none), `row_number`, `row_volume` (row 0), `layout_segments`.
 /// `$lvm2` is tests/fixtures/test_lvm2.img.zst, `$md` tests/fixtures/md/parts.img.zst; probes `rows` and `last_row_number` read the list.
+/// `$isohybrid` is an MBR stick whose 0x17 partition is ISO 9660; probes `row_type` (row 0's
+/// type) and `browse_root` (the root of the last browse the shell was asked to open).
 /// The browse view's partition switcher: `OpenImage` `$two_fat` (two FAT16 partitions),
 /// `Browse` / `SwitchBrowse` (a row); probes `browse_choices`, `browsing` (a row, -1 for none),
 /// `requests` (the host requests of the last action: `close`, `open`, comma-separated).
@@ -259,6 +261,8 @@ struct InspectTarget {
     can_add: bool,
     layout_segments: usize,
     requests: Vec<&'static str>,
+    /// The root of the last browse the controller asked the shell to open, or its error.
+    browse_root: String,
 }
 
 impl InspectTarget {
@@ -277,6 +281,7 @@ impl InspectTarget {
             can_add: false,
             layout_segments: 0,
             requests: Vec::new(),
+            browse_root: String::new(),
         }
     }
 
@@ -296,14 +301,84 @@ impl InspectTarget {
         self.layout_segments = self.ctl.layout().len();
         use rusty_backup::controller::inspect::HostRequest;
         let reqs = self.ctl.take_requests().into_iter();
+        let mut root = None;
         self.requests = reqs
             .filter_map(|r| match r {
                 HostRequest::CloseBrowse => Some("close"),
-                HostRequest::OpenBrowse(_) => Some("open"),
+                HostRequest::OpenBrowse(open) => {
+                    root = Some(list_session_root(&open.session));
+                    Some("open")
+                }
                 _ => None,
             })
             .collect();
+        if let Some(root) = root {
+            self.browse_root = root;
+        }
         fx
+    }
+
+    /// An isohybrid stick: one 0x17 partition at LBA 64 holding ISO 9660 (HELLO.TXT, DOCS), with
+    /// a decoy whole-disk descriptor set at its sector 0, as xorriso writes one.
+    fn isohybrid(&self) -> Result<PathBuf, String> {
+        const S: usize = 2048;
+        let record = |name: &[u8], lba: u32, size: u32, dir: bool| {
+            let len = 33 + name.len() + (1 - name.len() % 2);
+            let mut r = vec![0u8; len];
+            r[0] = len as u8;
+            r[2..6].copy_from_slice(&lba.to_le_bytes());
+            r[6..10].copy_from_slice(&lba.to_be_bytes());
+            r[10..14].copy_from_slice(&size.to_le_bytes());
+            r[14..18].copy_from_slice(&size.to_be_bytes());
+            r[25] = if dir { 2 } else { 0 };
+            r[32] = name.len() as u8;
+            r[33..].copy_from_slice(&[name, &[0u8][..1 - name.len() % 2]].concat());
+            r
+        };
+        let pvd = |id: &[u8], root: u32, space: u32| {
+            let mut v = vec![0u8; S];
+            v[0] = 1;
+            v[1..7].copy_from_slice(b"CD001\x01");
+            v[40..72].fill(b' ');
+            v[40..40 + id.len()].copy_from_slice(id);
+            v[80..84].copy_from_slice(&space.to_le_bytes());
+            v[84..88].copy_from_slice(&space.to_be_bytes());
+            v[128..130].copy_from_slice(&(S as u16).to_le_bytes());
+            v[130..132].copy_from_slice(&(S as u16).to_be_bytes());
+            v[156..190].copy_from_slice(&record(&[0], root, S as u32, true));
+            v
+        };
+        let hello = b"hello\n";
+        let mut vol = vec![0u8; 21 * S];
+        vol[..S].copy_from_slice(&pvd(b"WHOLEDISK", 99, 9999));
+        vol[16 * S..17 * S].copy_from_slice(&pvd(b"ISOPART", 18, 21));
+        vol[17 * S..17 * S + 7].copy_from_slice(b"\xFFCD001\x01");
+        let root = [
+            record(&[0], 18, S as u32, true),
+            record(&[1], 18, S as u32, true),
+            record(b"DOCS", 20, S as u32, true),
+            record(b"HELLO.TXT;1", 19, hello.len() as u32, false),
+        ]
+        .concat();
+        vol[18 * S..18 * S + root.len()].copy_from_slice(&root);
+        vol[19 * S..19 * S + hello.len()].copy_from_slice(hello);
+        let docs = [
+            record(&[0], 20, S as u32, true),
+            record(&[1], 18, S as u32, true),
+        ]
+        .concat();
+        vol[20 * S..20 * S + docs.len()].copy_from_slice(&docs);
+        let mut bytes = vec![0u8; 64 * 512];
+        bytes[0x1BE] = 0x80;
+        bytes[0x1BE + 4] = 0x17;
+        bytes[0x1BE + 8..0x1BE + 12].copy_from_slice(&64u32.to_le_bytes());
+        bytes[0x1BE + 12..0x1BE + 16].copy_from_slice(&((vol.len() / 512) as u32).to_le_bytes());
+        bytes[510] = 0x55;
+        bytes[511] = 0xAA;
+        bytes.extend_from_slice(&vol);
+        let p = self.dir.path().join("isohybrid.img");
+        std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+        Ok(p)
     }
 
     /// A 16 MiB MBR disk with two 6 MiB FAT16 partitions, ONE and TWO.
@@ -484,6 +559,8 @@ impl Target for InspectTarget {
                     self.mbr_gap()?
                 } else if arg == "$two_fat" {
                     self.two_fat()?
+                } else if arg == "$isohybrid" {
+                    self.isohybrid()?
                 } else if arg == "$lvm2" || arg == "$md" {
                     let file = match arg {
                         "$md" => "../fixtures/md/parts.img.zst",
@@ -566,6 +643,8 @@ impl Target for InspectTarget {
             "selected" => Value::Integer(self.ctl.selected_partition().map_or(-1, |i| i as i64)),
             "row_number" => Value::String(self.first_row()?.number),
             "row_volume" => Value::String(self.first_row()?.volume),
+            "row_type" => Value::String(self.first_row()?.type_name),
+            "browse_root" => Value::String(self.browse_root.clone()),
             "layout_segments" => Value::Integer(self.layout_segments as i64),
             "can_close" => Value::Boolean(self.ctl.can_close()),
             "export_format" | "export_whole_disk" | "export_modes" | "export_size_mib" => {
@@ -2790,4 +2869,20 @@ fn every_ui_scenario_passes() {
         .filter_map(|p| run(p).err().map(|e| format!("{}: {e}", p.display())))
         .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// The names in the root of a browse session, sorted and comma-joined, or the open's error.
+fn list_session_root(session: &rusty_backup::model::browse_session::BrowseSession) -> String {
+    let listed = session.open().and_then(|mut fs| {
+        let root = fs.root()?;
+        fs.list_directory(&root)
+    });
+    match listed {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
+            names.sort();
+            names.join(",")
+        }
+        Err(e) => format!("error: {e}"),
+    }
 }

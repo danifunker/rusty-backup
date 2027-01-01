@@ -104,7 +104,8 @@ pub fn scan_source(path: &Path, is_device: bool, ctx: &JobCtx) -> anyhow::Result
             None => table.type_name().to_string(),
         }
     };
-    let partitions = table.partitions();
+    let mut partitions = table.partitions();
+    crate::fs::relabel_iso9660_rows(&mut reader, &mut partitions);
     let owned = path.to_path_buf();
     let handle = source_handle.as_ref();
     let probes = probe_all(&partitions, ctx, |_| {
@@ -187,11 +188,11 @@ pub fn scan_image(path: &Path, ctx: &JobCtx) -> anyhow::Result<SourceScan> {
     } else {
         table.type_name().to_string()
     };
-    let partitions = table.partitions();
+    let mut partitions = table.partitions();
     // Each probe gets its own handle through the container's decoder: a raw read of a VHD, QCOW2
     // or CHD file measured container bytes, not the disk (MSR-005).
     let owned: PathBuf = path.to_path_buf();
-    let probes = probe_all(&partitions, ctx, |_| {
+    let open_probe = |_: usize| {
         let fmt =
             crate::rbformats::detect_image_format_with_path(File::open(&owned).ok()?, Some(&owned));
         // A container that won't wrap is read raw, as the table detection above falls back to.
@@ -202,7 +203,11 @@ pub fn scan_image(path: &Path, ctx: &JobCtx) -> anyhow::Result<SourceScan> {
             Some((r, _)) => Some(Box::new(BufReader::new(r)) as Box<dyn ReadSeek>),
             None => Some(Box::new(BufReader::new(File::open(&owned).ok()?)) as Box<dyn ReadSeek>),
         }
-    })?;
+    };
+    if let Some(mut r) = open_probe(0) {
+        crate::fs::relabel_iso9660_rows(&mut r, &mut partitions);
+    }
+    let probes = probe_all(&partitions, ctx, open_probe)?;
     Ok(SourceScan {
         partitions,
         table_desc,

@@ -15,13 +15,16 @@
 //! [`crate::model::wrapper_tree`].
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use opticaldiscs::browse::entry::{EntryType as OptType, FileEntry as OptEntry};
 use opticaldiscs::browse::filesystem::Filesystem as OptFilesystem;
-use opticaldiscs::browse::open_disc_filesystem;
+use opticaldiscs::browse::{open_disc_filesystem, open_filesystem_from_reader};
 use opticaldiscs::detect::DiscImageInfo;
+use opticaldiscs::formats::FilesystemType;
+use opticaldiscs::iso9660::PrimaryVolumeDescriptor;
+use opticaldiscs::sector_reader::{SectorReader, SECTOR_SIZE};
 
 use disk_core::entry::FileEntry;
 use disk_core::filesystem::{Filesystem, FilesystemError};
@@ -36,6 +39,8 @@ pub struct OpticalFilesystem {
     fs_type: String,
     /// Entries carry Mac dates and POSIX mode / owner ([`Self::with_extract_metadata`]).
     extract_meta: bool,
+    /// The volume's size from its PVD, known only for an ISO 9660 partition.
+    volume_bytes: Option<u64>,
 }
 
 impl OpticalFilesystem {
@@ -83,6 +88,7 @@ impl OpticalFilesystem {
             label,
             fs_type,
             extract_meta: false,
+            volume_bytes: None,
         })
     }
 
@@ -106,7 +112,25 @@ impl OpticalFilesystem {
             label,
             fs_type,
             extract_meta: false,
+            volume_bytes: None,
         })
+    }
+
+    /// The ISO 9660 volume at `offset` in `reader` (a partition), read through the handle given.
+    pub fn open_iso9660_at<R: Read + Seek + Send + 'static>(
+        reader: R,
+        offset: u64,
+        len: Option<u64>,
+    ) -> Result<Self, FilesystemError> {
+        let mut sectors = Box::new(ReadSeekSectors::new(reader, offset, len));
+        let pvd = PrimaryVolumeDescriptor::read_from(sectors.as_mut())
+            .map_err(|e| FilesystemError::Parse(format!("read ISO 9660 PVD: {e}")))?;
+        let volume_bytes = u64::from(pvd.volume_space_size) * u64::from(pvd.logical_block_size);
+        let inner = open_filesystem_from_reader(sectors, FilesystemType::Iso9660)
+            .map_err(|e| FilesystemError::Parse(format!("open ISO 9660 volume: {e}")))?;
+        let mut fs = Self::from_inner(inner, crate::fs::ISO9660_NAME.to_string(), None)?;
+        fs.volume_bytes = Some(volume_bytes).filter(|b| *b > 0);
+        Ok(fs)
     }
 
     /// Look up the cached opticaldiscs entry for one of our entries' paths.
@@ -176,6 +200,39 @@ impl OpticalFilesystem {
 /// `/`-rooted convention). Carries the HFS-on-CD metadata opticaldiscs exposes:
 /// resource-fork size and Finder type/creator/flags. (opticaldiscs' browse API
 /// has no date field, so the Modified column stays blank for optical discs.)
+/// 2048-byte cooked sectors of a volume that starts `base` bytes into an open handle.
+pub struct ReadSeekSectors<R> {
+    inner: R,
+    base: u64,
+    len: Option<u64>,
+}
+
+impl<R: Read + Seek> ReadSeekSectors<R> {
+    pub fn new(inner: R, base: u64, len: Option<u64>) -> Self {
+        Self { inner, base, len }
+    }
+}
+
+impl<R: Read + Seek + Send> SectorReader for ReadSeekSectors<R> {
+    fn read_sector(&mut self, lba: u64) -> opticaldiscs::error::Result<Vec<u8>> {
+        let rel = lba
+            .checked_mul(SECTOR_SIZE)
+            .filter(|r| match self.len {
+                Some(l) => r + SECTOR_SIZE <= l,
+                None => true,
+            })
+            .ok_or_else(|| {
+                opticaldiscs::error::OpticaldiscsError::InvalidData(format!(
+                    "sector {lba} lies outside the volume"
+                ))
+            })?;
+        let mut buf = vec![0u8; SECTOR_SIZE as usize];
+        self.inner.seek(SeekFrom::Start(self.base + rel))?;
+        self.inner.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+}
+
 pub(crate) fn translate(e: &OptEntry) -> FileEntry {
     // opticaldiscs names its root entry "" (empty) with path "/", but rusty-backup's
     // convention — FileEntry::root() and every native fs driver — gives the root the
@@ -330,11 +387,18 @@ impl Filesystem for OpticalFilesystem {
     }
 
     fn total_size(&self) -> u64 {
-        0
+        self.volume_bytes.unwrap_or(0)
     }
 
     fn used_size(&self) -> u64 {
-        0
+        self.volume_bytes.unwrap_or(0)
+    }
+
+    /// A mastered volume is used to its end; with no known size, fail so a backup copies it all.
+    fn last_data_byte(&mut self) -> Result<u64, FilesystemError> {
+        self.volume_bytes.ok_or_else(|| {
+            FilesystemError::Unsupported("an optical volume does not report its size".into())
+        })
     }
 
     /// Delegate to the opticaldiscs backend's allocation/logical block size
@@ -467,6 +531,7 @@ mod tests {
             label: None,
             fs_type: "MockHfs".into(),
             extract_meta: false,
+            volume_bytes: None,
         }
     }
 
